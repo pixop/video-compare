@@ -151,31 +151,6 @@ Set the hardware acceleration type for the left video only:
 
     video-compare --left-hwaccel videotoolbox video1.mp4 video2.mp4
 
-By default, HDR videos are automatically color space converted to sRGB with an initial 500-nit peak light
-level. This default can be overridden with a custom peak light level, such as 850 nits. The specified peak
-light level is then dynamically adjusted during decoding based on any MaxCLL metadata:
-
-    video-compare -R 850 sdr_video.mp4 hdr_video.mp4
-
-Map a 500-nit peak light level HDR video for an sRGB SDR display, and adjust the tone of the SDR video
-to simulate the relative light level difference between the two videos on an actual HDR display:
-
-    video-compare -T rel -L 500 hdr_video.mp4 sdr_video.mp4
-
-### Native HDR (WIP, opt-in)
-
-    video-compare --hdr left_hdr10.mkv right_hdr10.mkv
-    video-compare --hdr left_hlg.mkv right_hlg.mkv
-
-Native HDR requires a supported D3D11 or Metal renderer and an HDR/EDR display.
-It accepts BT.2020 PQ or HLG inputs, with the same transfer function on all inputs.
-HLG uses a fixed 1,000-nit reference display. The flag implies 10-bit processing
-and disables SDR tone mapping; the default SDR path is unchanged.
-
-Mixed SDR/PQ/HLG comparisons and HDR analysis tools are not supported yet.
-Native display output still needs validation on Windows and macOS hardware.
-See [HDR status](docs/HDR_STATUS.md) for implementation and test details.
-
 Apply common filters to both videos and extend them with additional side-specific filters using the
 placeholder resolution functionality. This structure also works for demuxer, decoder, and hardware
 acceleration settings:
@@ -198,6 +173,33 @@ apply to all right videos by default, but can be overridden per-video:
 
 The above features can be combined in any order, of course. Launch `video-compare` without any arguments to
 see all supported options.
+
+## HDR playback
+
+Without `--hdr`, HDR video is tone-mapped for an sRGB display. The default initial peak
+for HDR inputs is 500 nits. Use `-L` or `-R` to set a starting peak for the left or
+right input. The peak can still be updated from MaxCLL metadata:
+
+    video-compare -R 850 sdr_video.mp4 hdr_video.mp4
+
+Use `-T rel` to compare HDR and SDR on an SDR display while preserving their relative
+brightness relationship as an approximation:
+
+    video-compare -T rel -L 500 hdr_video.mp4 sdr_video.mp4
+
+Use `--hdr` to compare two BT.2020 PQ (HDR10) videos on an HDR display without SDR tone mapping:
+
+    video-compare --hdr left_hdr10.mkv right_hdr10.mkv
+
+The same option works with two BT.2020 HLG videos. HLG uses a 1,000-nit reference peak:
+
+    video-compare --hdr left_hlg.mkv right_hlg.mkv
+
+Native HDR is a work in progress. It requires an HDR-capable display and the Metal renderer
+on macOS or the Direct3D 11 renderer on Windows. The option enables 10-bit processing and
+sets `-T off` by default. All inputs must use the same transfer function: PQ and HLG
+cannot be mixed, and SDR inputs are not accepted with `--hdr`. Native HDR output still
+needs testing on real hardware. See [HDR status](docs/HDR_STATUS.md) for current limitations.
 
 ## Configuration file
 
