@@ -20,6 +20,7 @@
 #include "ffmpeg.h"
 #include "format_converter.h"
 #include "hdr_color.h"
+#include "hdr_luminance_metrics.h"
 #include "hdr_metadata.h"
 #include "hdr_native.h"
 #include "frame_metadata.h"
@@ -2787,10 +2788,68 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     print_mouse_position_and_color_ = false;
   }
 
-  // print image similarity metrics (SDR 8-bit codes only; not valid for PQ/HLG native HDR presentation)
+  // print image similarity metrics (SDR: display codes; native HDR: PQ-encoded BT.2020 luminance, luma-only)
   if (print_image_similarity_metrics_) {
     if (native_hdr_) {
-      notify_user("Objective PSNR/SSIM/VMAF metrics are SDR-referred and unavailable in native HDR mode");
+      if (conversion_fit_ == ConversionFit::Native && !metrics_padding_warned_) {
+        const int left_orig_w = FrameMetadata::get_original_width(left_frame, left_frame->width);
+        const int left_orig_h = FrameMetadata::get_original_height(left_frame, left_frame->height);
+        const int right_orig_w = FrameMetadata::get_original_width(right_frame, right_frame->width);
+        const int right_orig_h = FrameMetadata::get_original_height(right_frame, right_frame->height);
+        const bool has_padding = (left_orig_w > 0 && left_orig_h > 0 && (left_orig_w < video_width_ || left_orig_h < video_height_)) ||
+                                 (right_orig_w > 0 && right_orig_h > 0 && (right_orig_w < video_width_ || right_orig_h < video_height_));
+        if (has_padding) {
+          std::cerr << "HDR PQ luminance metrics exclude native-fit canvas padding when possible." << std::endl;
+          metrics_padding_warned_ = true;
+        }
+      }
+
+      SDL_Rect roi = get_visible_roi_in_single_frame_coordinates();
+      const int left_orig_w = FrameMetadata::get_original_width(left_frame, left_frame->width);
+      const int left_orig_h = FrameMetadata::get_original_height(left_frame, left_frame->height);
+      const int right_orig_w = FrameMetadata::get_original_width(right_frame, right_frame->width);
+      const int right_orig_h = FrameMetadata::get_original_height(right_frame, right_frame->height);
+      roi = hdr_luminance_metrics::intersect_native_valid_metrics_roi(conversion_fit_, video_width_, video_height_, left_orig_w, left_orig_h, right_orig_w, right_orig_h, roi);
+
+      if (roi.w <= 0 || roi.h <= 0) {
+        std::cerr << "ROI has no overlapping valid picture content, skipping PQ luminance metrics" << std::endl;
+      } else {
+        SDL_Rect effective_roi_left{};
+        SDL_Rect effective_roi_right{};
+        AVFrame* left_crop = crop_rgb_frame(left_frame, roi, &effective_roi_left);
+        AVFrame* right_crop = crop_rgb_frame(right_frame, roi, &effective_roi_right);
+
+        if (!SDL_RectsEqual(&effective_roi_left, &effective_roi_right)) {
+          std::cerr << "Error: Left and right effective ROIs are different for HDR metrics" << std::endl;
+        } else {
+          const int crop_width = effective_roi_left.w;
+          const int crop_height = effective_roi_left.h;
+          const hdr_luminance_metrics::PqLuminanceCompareResult metrics = hdr_luminance_metrics::compare_rgb48_crops(*left_crop, *right_crop, crop_width, crop_height);
+
+          if (!metrics.ok) {
+            std::cerr << "PQ luminance metrics: " << metrics.error << std::endl;
+          } else {
+            const std::string roi_str =
+                (crop_width < video_width_ || crop_height < video_height_)
+                    ? string_sprintf("  (%d,%d)-(%d,%d) @%dx%d", effective_roi_left.x, effective_roi_left.y, effective_roi_left.x + crop_width - 1, effective_roi_left.y + crop_height - 1, metrics.sample_width,
+                                     metrics.sample_height)
+                    : string_sprintf("  @%dx%d", metrics.sample_width, metrics.sample_height);
+
+            std::cout << string_sprintf("PQ luminance metrics: [%s|%s] PSNR(%s), SSIM(%s), VMAF(n/a)%s  [luma-only BT.2020 Y→PQ; peak=1; on-demand subsample; not chroma or perceptual HDR score]",
+                                        format_position(ffmpeg::pts_in_secs(left_frame), false).c_str(), format_position(ffmpeg::pts_in_secs(right_frame), false).c_str(), metrics.psnr.c_str(), metrics.ssim.c_str(),
+                                        roi_str.c_str())
+                      << std::endl;
+          }
+        }
+
+        if (left_crop) {
+          av_frame_free(&left_crop);
+        }
+        if (right_crop) {
+          av_frame_free(&right_crop);
+        }
+      }
+
       print_image_similarity_metrics_ = false;
     } else {
     if (conversion_fit_ == ConversionFit::Native && !metrics_padding_warned_) {
@@ -3950,7 +4009,7 @@ void Display::handle_event(const SDL_Event& event) {
 
             const std::string mode_name = mode_to_string(mode_);
             notify_user(string_sprintf("Display mode set to '%s'", to_upper_case(mode_name).c_str()));
-          } else if (!reject_native_hdr_unsupported_action("Objective similarity metrics (PSNR/SSIM/VMAF)")) {
+          } else {
             print_image_similarity_metrics_ = true;
           }
           break;

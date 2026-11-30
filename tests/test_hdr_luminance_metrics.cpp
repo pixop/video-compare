@@ -1,0 +1,220 @@
+#include "conversion_geometry.h"
+#include "hdr_color.h"
+#include "hdr_luminance_metrics.h"
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <vector>
+extern "C" {
+#include <libavutil/imgutils.h>
+}
+
+namespace {
+
+bool near(float a, float b, float eps) {
+  return std::fabs(a - b) <= eps;
+}
+
+int fail(const std::string& msg) {
+  std::cerr << "FAIL: " << msg << "\n";
+  return EXIT_FAILURE;
+}
+
+uint16_t pq_sample(float nits) {
+  const float pq = hdr_color::linear_nits_to_pq_signal(nits);
+  return static_cast<uint16_t>(std::lround(std::min(1.0F, std::max(0.0F, pq)) * 65535.0F));
+}
+
+uint16_t hlg_sample(float signal) {
+  return static_cast<uint16_t>(std::lround(std::min(1.0F, std::max(0.0F, signal)) * 65535.0F));
+}
+
+struct FrameHolder {
+  AVFrame* frame{nullptr};
+
+  explicit FrameHolder(const int w, const int h, const AVColorTransferCharacteristic trc) {
+    frame = av_frame_alloc();
+    frame->width = w;
+    frame->height = h;
+    frame->format = AV_PIX_FMT_RGB48LE;
+    frame->color_trc = trc;
+    frame->color_range = AVCOL_RANGE_JPEG;
+    av_frame_get_buffer(frame, 32);
+  }
+
+  ~FrameHolder() { av_frame_free(&frame); }
+
+  void fill_neutral_pq(const float nits) {
+    const uint16_t s = pq_sample(nits);
+    for (int y = 0; y < frame->height; ++y) {
+      uint16_t* row = reinterpret_cast<uint16_t*>(frame->data[0] + y * frame->linesize[0]);
+      for (int x = 0; x < frame->width; ++x) {
+        row[x * 3 + 0] = s;
+        row[x * 3 + 1] = s;
+        row[x * 3 + 2] = s;
+      }
+    }
+  }
+
+  void fill_colored_pq(const float r, const float g, const float b) {
+    for (int y = 0; y < frame->height; ++y) {
+      uint16_t* row = reinterpret_cast<uint16_t*>(frame->data[0] + y * frame->linesize[0]);
+      for (int x = 0; x < frame->width; ++x) {
+        row[x * 3 + 0] = pq_sample(r);
+        row[x * 3 + 1] = pq_sample(g);
+        row[x * 3 + 2] = pq_sample(b);
+      }
+    }
+  }
+};
+
+int test_identical_pairs() {
+  FrameHolder left(32, 32, AVCOL_TRC_SMPTE2084);
+  FrameHolder right(32, 32, AVCOL_TRC_SMPTE2084);
+  left.fill_neutral_pq(203.0F);
+  right.fill_neutral_pq(203.0F);
+  const auto m = hdr_luminance_metrics::compare_rgb48_crops(*left.frame, *right.frame, 32, 32);
+  if (!m.ok || m.psnr != "inf") {
+    return fail("identical PQ luminance PSNR must be inf");
+  }
+  if (m.ssim == "n/a") {
+    return fail("32x32 must support SSIM");
+  }
+  if (std::atof(m.ssim.c_str()) < 0.999F) {
+    return fail("identical PQ luminance SSIM must be ~1");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_known_distortion() {
+  FrameHolder left(32, 32, AVCOL_TRC_SMPTE2084);
+  FrameHolder right(32, 32, AVCOL_TRC_SMPTE2084);
+  left.fill_neutral_pq(200.0F);
+  right.fill_neutral_pq(220.0F);
+  const auto m = hdr_luminance_metrics::compare_rgb48_crops(*left.frame, *right.frame, 32, 32);
+  if (!m.ok || m.psnr == "inf" || m.psnr == "n/a") {
+    return fail("distorted PQ luminance PSNR must be finite");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_symmetry() {
+  FrameHolder left(32, 32, AVCOL_TRC_SMPTE2084);
+  FrameHolder right(32, 32, AVCOL_TRC_SMPTE2084);
+  left.fill_colored_pq(450.0F, 120.0F, 80.0F);
+  right.fill_colored_pq(100.0F, 100.0F, 100.0F);
+  const auto lr = hdr_luminance_metrics::compare_rgb48_crops(*left.frame, *right.frame, 32, 32);
+  const auto rl = hdr_luminance_metrics::compare_rgb48_crops(*right.frame, *left.frame, 32, 32);
+  if (!lr.ok || !rl.ok || lr.psnr != rl.psnr || lr.ssim != rl.ssim) {
+    return fail("PQ luminance metrics must be symmetric");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_colored_luminance_domain() {
+  hdr_color::ensure_pq_rgb48_lut_initialized();
+  const uint16_t rr = pq_sample(450.0F);
+  const uint16_t gg = pq_sample(100.0F);
+  const uint16_t bb = pq_sample(80.0F);
+  const float pq_y = hdr_luminance_metrics::pq_encoded_luminance_from_rgb48(rr, gg, bb, AVCOL_TRC_SMPTE2084);
+  const float photo_y = hdr_color::hdr_rgb48_pixel_photometry(rr, gg, bb, AVCOL_TRC_SMPTE2084).y_bt2020_nits;
+  const float expected = hdr_color::linear_nits_to_pq_signal(photo_y);
+  if (!near(pq_y, expected, 0.002F)) {
+    return fail("colored patch PQ luminance domain");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_pq_hlg_equivalent_neutral_metric_domain() {
+  const uint16_t pq_s = pq_sample(203.0F);
+  const uint16_t hlg_s = hlg_sample(0.75F);
+  const float pq_domain = hdr_luminance_metrics::pq_encoded_luminance_from_rgb48(pq_s, pq_s, pq_s, AVCOL_TRC_SMPTE2084);
+  const float hlg_domain = hdr_luminance_metrics::pq_encoded_luminance_from_rgb48(hlg_s, hlg_s, hlg_s, AVCOL_TRC_ARIB_STD_B67);
+  if (!near(pq_domain, hlg_domain, 0.01F)) {
+    return fail("PQ vs HLG equivalent neutral must match PQ(Y) metric domain");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_small_image_ssim_fail_closed() {
+  FrameHolder left(4, 4, AVCOL_TRC_SMPTE2084);
+  FrameHolder right(4, 4, AVCOL_TRC_SMPTE2084);
+  left.fill_neutral_pq(100.0F);
+  right.fill_neutral_pq(100.0F);
+  std::vector<float> l(16, 0.5F);
+  std::vector<float> r(16, 0.5F);
+  const std::string ssim = hdr_luminance_metrics::pq_luminance_ssim(l.data(), r.data(), 4, 4);
+  if (ssim != "n/a") {
+    return fail("4x4 SSIM must be n/a");
+  }
+  const auto m = hdr_luminance_metrics::compare_rgb48_crops(*left.frame, *right.frame, 4, 4);
+  if (!m.ok || m.ssim != "n/a") {
+    return fail("small crop SSIM fail closed");
+  }
+  if (m.psnr != "inf") {
+    return fail("small identical crop PSNR still inf");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_invalid_transfer() {
+  FrameHolder left(16, 16, AVCOL_TRC_UNSPECIFIED);
+  FrameHolder right(16, 16, AVCOL_TRC_SMPTE2084);
+  left.fill_neutral_pq(100.0F);
+  right.fill_neutral_pq(100.0F);
+  const auto m = hdr_luminance_metrics::compare_rgb48_crops(*left.frame, *right.frame, 16, 16);
+  if (m.ok) {
+    return fail("invalid transfer must not compute metrics");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_native_padding_intersection() {
+  const SDL_Rect roi{0, 0, 1920, 1080};
+  const SDL_Rect valid = hdr_luminance_metrics::intersect_native_valid_metrics_roi(ConversionFit::Native, 1920, 1080, 1280, 720, 1280, 720, roi);
+  if (valid.w != 1280 || valid.h != 720) {
+    return fail("native padding intersection");
+  }
+  const SDL_Rect stretch = hdr_luminance_metrics::intersect_native_valid_metrics_roi(ConversionFit::Stretch, 1920, 1080, 1280, 720, 1280, 720, roi);
+  if (stretch.w != roi.w || stretch.h != roi.h) {
+    return fail("stretch fit keeps full ROI");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_sdr_regression_pq_helper() {
+  if (hdr_color::pq_signal_to_linear_nits(0.0F) != 0.0F) {
+    return fail("PQ zero regression");
+  }
+  return EXIT_SUCCESS;
+}
+
+}  // namespace
+
+int main() {
+  const struct {
+    const char* name;
+    int (*fn)();
+  } cases[] = {
+      {"identical", test_identical_pairs},
+      {"distortion", test_known_distortion},
+      {"symmetry", test_symmetry},
+      {"colored_luma", test_colored_luminance_domain},
+      {"pq_hlg_equiv", test_pq_hlg_equivalent_neutral_metric_domain},
+      {"small_ssim", test_small_image_ssim_fail_closed},
+      {"invalid_trc", test_invalid_transfer},
+      {"padding", test_native_padding_intersection},
+      {"sdr_regression", test_sdr_regression_pq_helper},
+  };
+  for (const auto& c : cases) {
+    if (c.fn() != EXIT_SUCCESS) {
+      std::cerr << "in " << c.name << "\n";
+      return EXIT_FAILURE;
+    }
+  }
+  std::cout << "test_hdr_luminance_metrics: OK\n";
+  std::cout << "  domain: BT.2020 Y nits -> PQ signal [0,1]; PSNR peak=1; SSIM 8x8/stride4; sample cap ~1080p\n";
+  std::cout << "  interactive PQ luminance metrics on macOS/Windows: hardware-unverified\n";
+  return EXIT_SUCCESS;
+}
