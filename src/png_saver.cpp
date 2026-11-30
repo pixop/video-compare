@@ -2,6 +2,7 @@
 #include "hdr_color.h"
 #include <cstring>
 #include <fstream>
+#include <limits>
 extern "C" {
 #include <libavutil/imgutils.h>
 #include <libavutil/intreadwrite.h>
@@ -12,6 +13,15 @@ extern "C" {
 #include "stb_image_write.h"
 
 namespace {
+bool is_supported_native_color(const AVFrame& frame) {
+  const bool sdr = hdr_color::is_sdr_comparison_transfer(frame.color_trc) &&
+                   (frame.color_primaries == AVCOL_PRI_BT709 ||
+                    (frame.color_trc != AVCOL_TRC_IEC61966_2_1 && hdr_color::is_bt601_primaries(frame.color_primaries)));
+  const bool bt2020_hdr = frame.color_primaries == AVCOL_PRI_BT2020 &&
+                         (frame.color_trc == AVCOL_TRC_SMPTE2084 || frame.color_trc == AVCOL_TRC_ARIB_STD_B67);
+  return frame.format == AV_PIX_FMT_RGB48LE && frame.color_range == AVCOL_RANGE_JPEG && (sdr || bt2020_hdr);
+}
+
 bool has_expected_color_tag(const AVPacket& packet, const AVColorPrimaries primaries, const AVColorTransferCharacteristic trc) {
   // PNG signature, then chunks: big-endian length, 4-byte type, data, CRC.
   const uint8_t signature[] = {137, 80, 78, 71, 13, 10, 26, 10};
@@ -50,16 +60,59 @@ void PngSaver::save(const AVFrame* frame, const std::string& filename) {
 }
 
 void PngSaver::save_native_color(const AVFrame* frame, const std::string& filename) {
-  const bool sdr = hdr_color::is_sdr_comparison_transfer(frame->color_trc) &&
-                   (frame->color_primaries == AVCOL_PRI_BT709 ||
-                    (frame->color_trc != AVCOL_TRC_IEC61966_2_1 && hdr_color::is_bt601_primaries(frame->color_primaries)));
-  const bool bt2020_hdr = frame->color_primaries == AVCOL_PRI_BT2020 &&
-                          (frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67);
-  if (frame->format != AV_PIX_FMT_RGB48LE || frame->color_range != AVCOL_RANGE_JPEG || (!sdr && !bt2020_hdr)) {
+  if (!is_supported_native_color(*frame)) {
     throw EncodingException("Native-color PNG requires full-range RGB48 with BT.601/BT.709 SDR, sRGB, or BT.2020 PQ/HLG tags");
   }
   // stb can write the pixels but cannot write the color tags.
   save_with_ffmpeg(frame, filename, true);
+}
+
+AVFrame* PngSaver::concatenate_as_pq(const AVFrame& left, const AVFrame& right, const float sdr_white_nits) {
+  if (!is_supported_native_color(left) || !is_supported_native_color(right) ||
+      !left.data[0] || !right.data[0] || left.width <= 0 || right.width <= 0 ||
+      left.height <= 0 || left.height != right.height || left.width > std::numeric_limits<int>::max() - right.width) {
+    throw EncodingException("Cannot concatenate these native-color RGB48 cutouts");
+  }
+
+  const auto free_frame = [](AVFrame* frame) { av_frame_free(&frame); };
+  std::unique_ptr<AVFrame, decltype(free_frame)> result(av_frame_alloc(), free_frame);
+  if (!result) {
+    throw EncodingException("Could not allocate the combined HDR cutout");
+  }
+  result->width = left.width + right.width;
+  result->height = left.height;
+  result->format = AV_PIX_FMT_RGB48LE;
+  result->colorspace = AVCOL_SPC_RGB;
+  result->color_range = AVCOL_RANGE_JPEG;
+  result->color_primaries = AVCOL_PRI_BT2020;
+  result->color_trc = AVCOL_TRC_SMPTE2084;
+  if (av_frame_get_buffer(result.get(), 0) < 0) {
+    throw EncodingException("Could not allocate pixels for the combined HDR cutout");
+  }
+
+  const auto copy_pane = [&](const AVFrame& pane, const int x_offset) {
+    constexpr int bytes_per_pixel = 6;
+    for (int y = 0; y < pane.height; ++y) {
+      const auto* in = pane.data[0] + static_cast<ptrdiff_t>(y) * pane.linesize[0];
+      auto* out = result->data[0] + static_cast<ptrdiff_t>(y) * result->linesize[0] + static_cast<ptrdiff_t>(x_offset) * bytes_per_pixel;
+      if (pane.color_trc == AVCOL_TRC_SMPTE2084) {
+        // Already full-range BT.2020 PQ: preserve every code value.
+        std::memcpy(out, in, static_cast<size_t>(pane.width) * bytes_per_pixel);
+        continue;
+      }
+      for (int x = 0; x < pane.width; ++x, in += bytes_per_pixel, out += bytes_per_pixel) {
+        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(AV_RL16(in), AV_RL16(in + 2), AV_RL16(in + 4), pane.color_trc,
+                                                                          hdr_color::kHlgReferencePeakNits, sdr_white_nits, pane.color_primaries);
+        const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
+        AV_WL16(out, pq[0]);
+        AV_WL16(out + 2, pq[1]);
+        AV_WL16(out + 4, pq[2]);
+      }
+    }
+  };
+  copy_pane(left, 0);
+  copy_pane(right, left.width);
+  return result.release();
 }
 
 void PngSaver::save_with_ffmpeg(const AVFrame* frame, const std::string& filename, const bool tagged) {

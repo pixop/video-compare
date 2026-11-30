@@ -1,5 +1,7 @@
 #include "png_saver.h"
+#include "hdr_color.h"
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,7 +33,8 @@ constexpr int kWordsPerRow = kWidth * 3;
 const std::array<uint16_t, kWordsPerRow * kHeight> kExpected{
     {0, 1, 65535, 255, 256, 32767, 32768, 0x5a10, 0x5a1f, 13, 65534, 111, 257, 4096, 65408, 500, 33001, 97}};
 
-void verify_png(const std::string& path, AVColorTransferCharacteristic trc, AVColorPrimaries primaries) {
+void verify_png(const std::string& path, AVColorTransferCharacteristic trc, AVColorPrimaries primaries,
+                const std::array<uint16_t, kWordsPerRow * kHeight>& expected = kExpected) {
   std::ifstream input(path, std::ios::binary);
   const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
   check(bytes.size() > 33 && bytes[24] == 16 && bytes[25] == 2, "Expected 16-bit RGB PNG");
@@ -68,10 +71,63 @@ void verify_png(const std::string& path, AVColorTransferCharacteristic trc, AVCo
         "Decoded HDR metadata");
   for (int y = 0; y < kHeight; ++y) {
     for (int x = 0; x < kWordsPerRow; ++x) {
-      check(AV_RB16(frame->data[0] + y * frame->linesize[0] + x * 2) == kExpected[y * kWordsPerRow + x], "HDR sample changed in PNG roundtrip");
+      check(AV_RB16(frame->data[0] + y * frame->linesize[0] + x * 2) == expected[y * kWordsPerRow + x], "HDR sample changed in PNG roundtrip");
     }
   }
 }
+void test_mixed_cutout() {
+  constexpr int pitch = 32;
+  std::array<uint8_t, pitch * kHeight> left_pixels{}, right_pixels{};
+  AVFrame left{}, right{};
+  left.width = 1;
+  left.height = right.height = kHeight;
+  right.width = 2;
+  left.format = right.format = AV_PIX_FMT_RGB48LE;
+  left.color_range = right.color_range = AVCOL_RANGE_JPEG;
+  left.color_primaries = AVCOL_PRI_BT709;
+  left.color_trc = AVCOL_TRC_BT709;
+  right.color_primaries = AVCOL_PRI_BT2020;
+  right.color_trc = AVCOL_TRC_SMPTE2084;
+  left.data[0] = left_pixels.data();
+  right.data[0] = right_pixels.data();
+  left.linesize[0] = right.linesize[0] = pitch;
+  for (int y = 0; y < kHeight; ++y) {
+    for (int c = 0; c < 3; ++c) {
+      AV_WL16(left_pixels.data() + y * pitch + c * 2, y == 0 ? 65535 : 0);
+    }
+    for (int c = 0; c < 6; ++c) {
+      AV_WL16(right_pixels.data() + y * pitch + c * 2, kExpected[y * kWordsPerRow + 3 + c]);
+    }
+  }
+
+  const auto free_frame = [](AVFrame* frame) { av_frame_free(&frame); };
+  const std::unique_ptr<AVFrame, decltype(free_frame)> concat(PngSaver::concatenate_as_pq(left, right, 203.0F), free_frame);
+  check(concat->width == kWidth && concat->height == kHeight && concat->color_primaries == AVCOL_PRI_BT2020 &&
+            concat->color_trc == AVCOL_TRC_SMPTE2084 && concat->colorspace == AVCOL_SPC_RGB && concat->color_range == AVCOL_RANGE_JPEG,
+        "Combined PNG canvas and tags");
+  auto expected = kExpected;
+  for (int c = 0; c < 3; ++c) {
+    const auto white = AV_RL16(concat->data[0] + c * 2);
+    check(std::fabs(hdr_color::pq_rgb48_full_range_sample_to_nits(white) - 203.0F) < 1.0F, "Combined PNG SDR reference white");
+    expected[c] = white;
+    expected[kWordsPerRow + c] = 0;
+  }
+  TempFile file;
+  PngSaver::save_native_color(concat.get(), file.path);
+  verify_png(file.path, AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020, expected);
+
+  // HLG at 75% should approximately match 203-nit SDR white in the combined PQ image.
+  right.color_trc = AVCOL_TRC_ARIB_STD_B67;
+  for (int c = 0; c < 3; ++c) {
+    AV_WL16(right_pixels.data() + c * 2, 49151);
+  }
+  const std::unique_ptr<AVFrame, decltype(free_frame)> hlg_concat(PngSaver::concatenate_as_pq(left, right, 203.0F), free_frame);
+  for (int c = 0; c < 3; ++c) {
+    const auto sample = AV_RL16(hlg_concat->data[0] + (3 + c) * 2);
+    check(std::fabs(hdr_color::pq_rgb48_full_range_sample_to_nits(sample) - 203.0F) < 4.0F, "Combined PNG HLG reference white");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -118,6 +174,7 @@ int main() {
       }
       check(rejected && !std::ifstream(file.path).good(), "Missing HDR tags must not write an SDR PNG");
     }
+    test_mixed_cutout();
     std::puts("test_hdr_png: OK");
     return EXIT_SUCCESS;
   } catch (const std::exception& e) {

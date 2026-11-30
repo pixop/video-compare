@@ -226,9 +226,10 @@ modes set the scale from the sampled 99th percentile of whole-frame differences.
 
 In native HDR, `F` saves the two source frames as tagged 16-bit PNGs and the composited view,
 including visible overlays, as a 16-bit BT.2020 PQ `_osd_` PNG. The screenshot represents the app's
-output before OS or monitor tone mapping. `Shift+F` exports a selected area. Inputs with different
-color tags produce two separately tagged cutouts, without a combined PNG. Export requires
-an FFmpeg PNG encoder that can write the color tags.
+output before OS or monitor tone mapping. `Shift+F` exports a selected area as two individually
+tagged cutouts and a side-by-side PNG without overlays. If their color tags differ, the combined PNG
+uses BT.2020 PQ and the same SDR reference white as playback. Matching inputs are joined without
+conversion. Export requires an FFmpeg PNG encoder that can write the color tags.
 
 ## Configuration file
 

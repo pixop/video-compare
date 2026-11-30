@@ -2594,15 +2594,18 @@ void Display::commit_crop_selection_for_copy() {
 }
 
 void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right_frame, const SDL_Rect& selection_rect) {
-  // PNG has one transfer/primaries/range description for the entire image.
-  const bool combine = !native_hdr_ ||
-                       (left_frame->color_trc == right_frame->color_trc && left_frame->color_primaries == right_frame->color_primaries &&
-                        left_frame->color_range == right_frame->color_range);
+  // A PNG has one set of color tags. Matching inputs can be joined without conversion.
+  const bool convert_concat = native_hdr_ &&
+                              (left_frame->color_trc != right_frame->color_trc || left_frame->color_primaries != right_frame->color_primaries ||
+                               left_frame->color_range != right_frame->color_range);
   std::atomic_bool error_occurred(false);
 
   // Lambda for creating and initializing frames
   auto create_frame = [&](const int width, const int height, const AVFrame* source_frame) -> AVFrame* {
     AVFrame* frame = av_frame_alloc();
+    if (!frame) {
+      return nullptr;
+    }
     frame->format = source_frame->format;
     frame->width = width;
     frame->height = height;
@@ -2610,13 +2613,21 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
     frame->color_range = source_frame->color_range;
     frame->color_primaries = source_frame->color_primaries;
     frame->color_trc = source_frame->color_trc;
-    av_frame_get_buffer(frame, 0);
+    if (av_frame_get_buffer(frame, 0) < 0) {
+      av_frame_free(&frame);
+    }
     return frame;
   };
 
-  AVFrame* left_selected = create_frame(selection_rect.w, selection_rect.h, left_frame);
-  AVFrame* right_selected = create_frame(selection_rect.w, selection_rect.h, right_frame);
-  AVFrame* concatenated = combine ? create_frame(selection_rect.w * 2, selection_rect.h, left_frame) : nullptr;
+  const auto free_frame = [](AVFrame* frame) { av_frame_free(&frame); };
+  using CutoutFramePtr = std::unique_ptr<AVFrame, decltype(free_frame)>;
+  const CutoutFramePtr left_selected(create_frame(selection_rect.w, selection_rect.h, left_frame), free_frame);
+  const CutoutFramePtr right_selected(create_frame(selection_rect.w, selection_rect.h, right_frame), free_frame);
+  CutoutFramePtr concatenated(convert_concat ? nullptr : create_frame(selection_rect.w * 2, selection_rect.h, left_frame), free_frame);
+  if (!left_selected || !right_selected || (!convert_concat && !concatenated)) {
+    notify_user("Could not allocate PNG cutouts.");
+    return;
+  }
 
   const int pixel_size = use_10_bpc_ ? 3 * sizeof(uint16_t) : 3;
 
@@ -2646,33 +2657,30 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
 
   auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred, native_hdr_); };
 
-  std::thread save_left_thread(save_frame, left_selected, left_filename);
-  std::thread save_right_thread(save_frame, right_selected, right_filename);
-  std::thread save_concatenated_thread;
-  if (concatenated) {
-    save_concatenated_thread = std::thread(save_frame, concatenated, concatenated_filename);
-  }
+  std::thread save_left_thread(save_frame, left_selected.get(), left_filename);
+  std::thread save_right_thread(save_frame, right_selected.get(), right_filename);
+  std::thread save_concatenated_thread([&] {
+    if (convert_concat) {
+      try {
+        concatenated.reset(PngSaver::concatenate_as_pq(*left_selected, *right_selected, sdr_white_nits_));
+      } catch (const std::runtime_error& e) {
+        std::cerr << "Error preparing the combined HDR cutout: " << e.what() << std::endl;
+        error_occurred = true;
+        return;
+      }
+    }
+    save_frame(concatenated.get(), concatenated_filename);
+  });
 
   save_left_thread.join();
   save_right_thread.join();
-  if (save_concatenated_thread.joinable()) {
-    save_concatenated_thread.join();
-  }
-
-  av_frame_free(&left_selected);
-  av_frame_free(&right_selected);
-  av_frame_free(&concatenated);
+  save_concatenated_thread.join();
 
   if (!error_occurred) {
-    if (combine) {
-      std::cout << "Saved " << string_sprintf("%s, %s and %s", left_filename.c_str(), right_filename.c_str(), concatenated_filename.c_str()) << std::endl;
-    } else {
-      notify_user(string_sprintf("Saved %s and %s (separate color tags)", left_filename.c_str(), right_filename.c_str()));
-    }
-
+    std::cout << "Saved " << string_sprintf("%s, %s and %s", left_filename.c_str(), right_filename.c_str(), concatenated_filename.c_str()) << std::endl;
     saved_selected_image_number_++;
   } else if (native_hdr_) {
-    notify_user("Could not save HDR cutouts. See terminal for details.");
+    notify_user("Could not save all HDR cutouts. See terminal for details.");
   }
 }
 

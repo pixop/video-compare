@@ -132,6 +132,11 @@ float linear_nits_to_pq_signal(float nits) {
   return std::pow(num / den, kPqM2);
 }
 
+std::array<uint16_t, 3> linear_bt2020_nits_to_pq_rgb48(const std::array<float, 3>& nits) {
+  const auto encode = [](const float value) { return static_cast<uint16_t>(std::lround(65535.0F * linear_nits_to_pq_signal(value))); };
+  return {encode(nits[0]), encode(nits[1]), encode(nits[2])};
+}
+
 float pq_rgb48_full_range_sample_to_nits(uint16_t sample) {
   ensure_pq_rgb48_lut_initialized();
   return g_pq_rgb48_full_to_nits[sample];
@@ -324,10 +329,7 @@ std::array<uint16_t, 3> scrgb_fp16_to_pq_rgb48(const uint16_t r, const uint16_t 
   }};
   // Transform signed scRGB before clipping: negative channels can represent wide gamut colors.
   const auto rgb2020 = mat3_mul(kBt709ToBt2020Matrix, {scrgb_half_to_float(r), scrgb_half_to_float(g), scrgb_half_to_float(b)});
-  const auto encode = [scrgb_content_white_nits](const float linear) {
-    return static_cast<uint16_t>(std::lround(65535.0F * linear_nits_to_pq_signal(linear * scrgb_content_white_nits)));
-  };
-  return {encode(rgb2020[0]), encode(rgb2020[1]), encode(rgb2020[2])};
+  return linear_bt2020_nits_to_pq_rgb48({rgb2020[0] * scrgb_content_white_nits, rgb2020[1] * scrgb_content_white_nits, rgb2020[2] * scrgb_content_white_nits});
 }
 
 }  // namespace hdr_color

@@ -39,6 +39,7 @@ constexpr std::array<float, 9> kBt2020ToBt709Matrix = {{
 
 float pq_signal_to_linear_nits(float pq_signal);
 float linear_nits_to_pq_signal(float nits);
+std::array<uint16_t, 3> linear_bt2020_nits_to_pq_rgb48(const std::array<float, 3>& nits);
 // BT.2100 HLG: inverse OETF + OOTF at `hlg_reference_peak_nits` (default 1000).
 constexpr float kHlgReferencePeakNits = 1000.0F;
 constexpr float kHlgSystemGamma = 1.2F;
