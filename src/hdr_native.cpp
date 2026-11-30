@@ -50,7 +50,7 @@ void validate_native_hdr_cli_options(const VideoCompareConfig& config) {
   }
 
   if (1 + config.right_videos.size() < 2) {
-    throw std::runtime_error{"--hdr requires at least two HDR inputs"};
+    throw std::runtime_error{"--hdr requires at least two inputs"};
   }
 }
 

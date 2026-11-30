@@ -177,6 +177,7 @@ class Display {
   AspectViewMode aspect_view_mode_;
   const bool use_10_bpc_;
   const bool native_hdr_;
+  float sdr_white_nits_{hdr_color::kDefaultSdrWhiteNits};
   float scrgb_content_white_nits_{hdr_color::platform_scrgb_content_white_nits()};
   float sdl_sdr_white_level_{1.0F};
   bool native_hdr_output_active_{false};
@@ -518,7 +519,8 @@ class Display {
           const bool start_in_subtraction_mode,
           const bool start_in_fullscreen,
           const std::string& left_file_name,
-          const std::string& right_file_name);
+          const std::string& right_file_name,
+          float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
   ~Display();
 
   // Reinitialize size-dependent rendering resources while preserving the SDL window.

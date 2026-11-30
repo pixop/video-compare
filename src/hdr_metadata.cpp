@@ -82,42 +82,39 @@ bool is_native_hdr_transfer(const AVColorTransferCharacteristic trc) {
   return trc == AVCOL_TRC_SMPTE2084 || trc == AVCOL_TRC_ARIB_STD_B67;
 }
 
+bool is_native_comparison_transfer(const AVColorTransferCharacteristic trc) {
+  return is_native_hdr_transfer(trc) || trc == AVCOL_TRC_BT709;
+}
+
 void validate_effective_native_hdr_tags(const std::string& side, const EffectiveHdr10Tags& tags) {
-  if (!is_native_hdr_transfer(tags.trc)) {
-    throw std::runtime_error{side + ": --hdr requires smpte2084 (PQ) or arib-std-b67 (HLG)"};
+  if (!is_native_comparison_transfer(tags.trc)) {
+    throw std::runtime_error{side + ": --hdr requires tagged BT.709 SDR, PQ, or HLG"};
   }
-  if (tags.primaries != AVCOL_PRI_BT2020) {
-    throw std::runtime_error{side + ": --hdr requires BT.2020 primaries; effective primaries are not BT.2020"};
-  }
-  if (tags.matrix != AVCOL_SPC_BT2020_NCL && tags.matrix != AVCOL_SPC_UNSPECIFIED) {
-    if (tags.matrix == AVCOL_SPC_BT2020_CL) {
-      throw std::runtime_error{side + ": BT.2020 CL matrix is not supported for --hdr (use bt2020nc)"};
-    }
-    throw std::runtime_error{side + ": --hdr requires bt2020nc color matrix (non-constant luminance)"};
+  const bool sdr = tags.trc == AVCOL_TRC_BT709;
+  const auto primaries = sdr ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020;
+  const auto matrix = sdr ? AVCOL_SPC_BT709 : AVCOL_SPC_BT2020_NCL;
+  if (tags.primaries != primaries) {
+    throw std::runtime_error{side + (sdr ? ": SDR comparison requires BT.709 primaries" : ": --hdr requires BT.2020 primaries for PQ or HLG")};
   }
   const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(tags.pixel_format);
-  if (desc == nullptr) {
+  if (!desc) {
     throw std::runtime_error{side + ": unknown decoder pixel format"};
   }
-  const bool yuv = (desc->flags & AV_PIX_FMT_FLAG_RGB) == 0;
   const bool rgb = (desc->flags & AV_PIX_FMT_FLAG_RGB) != 0;
-  if (!yuv && !rgb) {
-    throw std::runtime_error{side + ": --hdr expects YUV or RGB video; unsupported pixel layout"};
+  if (tags.matrix != matrix && tags.matrix != AVCOL_SPC_UNSPECIFIED && !(rgb && tags.matrix == AVCOL_SPC_RGB)) {
+    throw std::runtime_error{side + (sdr ? ": SDR comparison requires the BT.709 matrix" : ": --hdr requires the bt2020nc matrix for PQ or HLG")};
   }
 }
 
 void validate_hdr_filtered_frame(const std::string& side, const AVFrame& frame) {
-  // Filters can leave the decoded YUV layout intact. The format converter
-  // produces RGB48LE; that invariant is checked on its output below.
-  if (!is_native_hdr_transfer(frame.color_trc) && frame.color_trc != AVCOL_TRC_UNSPECIFIED) {
-    throw std::runtime_error{side + ": filtered frame has unsupported HDR transfer metadata"};
-  }
-  if (frame.colorspace != AVCOL_SPC_BT2020_NCL && frame.colorspace != AVCOL_SPC_BT2020_CL && frame.colorspace != AVCOL_SPC_UNSPECIFIED) {
-    throw std::runtime_error{side + ": filtered frame has unexpected colorspace after filters"};
-  }
-  if (frame.colorspace == AVCOL_SPC_BT2020_CL) {
-    throw std::runtime_error{side + ": filtered frame is BT.2020 CL; not supported on --hdr path"};
-  }
+  // Filters can leave the decoded YUV layout intact; the converter produces RGB48LE.
+  EffectiveHdr10Tags tags;
+  tags.primaries = frame.color_primaries;
+  tags.trc = frame.color_trc;
+  tags.matrix = frame.colorspace;
+  tags.range = frame.color_range;
+  tags.pixel_format = static_cast<AVPixelFormat>(frame.format);
+  validate_effective_native_hdr_tags(side, tags);
 }
 
 void validate_hdr_converted_frame(const std::string& side, const AVFrame& frame) {

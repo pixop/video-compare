@@ -157,6 +157,25 @@ int test_mixed_transfer_compare() {
   return EXIT_SUCCESS;
 }
 
+int test_sdr_midgray_reference_white() {
+  FrameHolder sdr(32, 32, AVCOL_TRC_BT709);
+  FrameHolder pq(32, 32, AVCOL_TRC_SMPTE2084);
+  sdr.fill_neutral(32768);
+  pq.fill_neutral_pq(38.46F);
+  const auto match = hdr_luminance_metrics::compare_rgb48_crops(*sdr.frame, *pq.frame, 32, 32, 203.0F);
+  const auto swap = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *sdr.frame, 32, 32, 203.0F);
+  const auto darker = hdr_luminance_metrics::compare_rgb48_crops(*sdr.frame, *pq.frame, 32, 32);
+  if (!match.ok || !swap.ok || !darker.ok || match.psnr != swap.psnr || match.ssim != swap.ssim ||
+      (match.psnr != "inf" && std::atof(match.psnr.c_str()) < 75.0) || std::atof(darker.psnr.c_str()) > 40.0) {
+    return fail("SDR midgray must match 38.46 nits at 203-nit white, but not at 100-nit white");
+  }
+  const auto hdr_only = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *pq.frame, 32, 32, 203.0F);
+  if (!hdr_only.ok || hdr_only.psnr != "inf") {
+    return fail("SDR white must not change HDR-only comparisons");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_small_image_ssim_fail_closed() {
   FrameHolder left(4, 4, AVCOL_TRC_SMPTE2084);
   FrameHolder right(4, 4, AVCOL_TRC_SMPTE2084);
@@ -223,6 +242,7 @@ int main() {
       {"colored_luma", test_colored_luminance_domain},
       {"pq_hlg_equiv", test_pq_hlg_equivalent_neutral_metric_domain},
       {"mixed_transfer", test_mixed_transfer_compare},
+      {"sdr_midgray", test_sdr_midgray_reference_white},
       {"small_ssim", test_small_image_ssim_fail_closed},
       {"invalid_trc", test_invalid_transfer},
       {"padding", test_native_padding_intersection},

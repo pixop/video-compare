@@ -2,7 +2,7 @@
 
 ## What works (software-verified)
 
-- Opt-in `--hdr` (default SDR path unchanged): PQ HDR10 and HLG can be mixed. Each input is interpreted independently before comparison.
+- Opt-in `--hdr` (default SDR path unchanged): BT.709 SDR, PQ HDR10 and HLG can be mixed. SDR uses ideal-black BT.1886 with configurable reference white (default 100 nits).
 - Decoder/filter tags: BT.2020 primaries, `bt2020nc`, PQ (`smpte2084`) or HLG (`arib-std-b67`); BT.2020 CL rejected.
 - `FormatConverter` with `hdr_force_full_range_rgb_output`: limited-range YUV → **full-range RGB48** with preserved transfer metadata (`tests/test_hdr_yuv_fixture`).
 - Per-input presentation to absolute linear nits, then BT.2020→709 and **platform scRGB content white** (80 nits Windows nominal; 100 nits macOS nominal) for `SDL_PIXELFORMAT_RGBA64_FLOAT` upload.
@@ -23,7 +23,6 @@ Set `SDL34_SOURCE` to an SDL 3.4.20 source checkout when running `make check` to
 | Item | Notes |
 |------|--------|
 | Linux interactive `--hdr` | Expected startup failure (no D3D11/Metal + HDR display). |
-| Mixed HDR + SDR compare | SDR does not yet have a reference-white mapping in native HDR mode. |
 | Per-input mixed reference peaks (HLG) | Single `kHlgReferencePeakNits` (1000) for OOTF; no per-file override yet. |
 | HDR VMAF | Not implemented (libvmaf lacks HDR color metadata). PQ luminance PSNR/SSIM only. |
 | HDR vectorscope / histogram | Not implemented; legacy FFmpeg scopes would misread RGB48/scRGB. |

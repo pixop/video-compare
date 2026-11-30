@@ -31,11 +31,11 @@ constexpr int kWordsPerRow = kWidth * 3;
 const std::array<uint16_t, kWordsPerRow * kHeight> kExpected{
     {0, 1, 65535, 255, 256, 32767, 32768, 0x5a10, 0x5a1f, 13, 65534, 111, 257, 4096, 65408, 500, 33001, 97}};
 
-void verify_png(const std::string& path, AVColorTransferCharacteristic trc) {
+void verify_png(const std::string& path, AVColorTransferCharacteristic trc, AVColorPrimaries primaries) {
   std::ifstream input(path, std::ios::binary);
   const std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
   check(bytes.size() > 33 && bytes[24] == 16 && bytes[25] == 2, "Expected 16-bit RGB PNG");
-  const std::array<uint8_t, 8> expected_cicp{{'c', 'I', 'C', 'P', 9, static_cast<uint8_t>(trc), 0, 1}};
+  const std::array<uint8_t, 8> expected_cicp{{'c', 'I', 'C', 'P', static_cast<uint8_t>(primaries), static_cast<uint8_t>(trc), 0, 1}};
   bool tagged = false;
   for (size_t i = 8; i + 12 <= bytes.size();) {
     const auto n = AV_RB32(bytes.data() + i);
@@ -48,7 +48,7 @@ void verify_png(const std::string& path, AVColorTransferCharacteristic trc) {
     }
     i += 12 + n;
   }
-  check(tagged, "Expected correctly tagged HDR cICP");
+  check(tagged, "Expected correctly tagged cICP");
 
   auto free_codec = [](AVCodecContext* p) { avcodec_free_context(&p); };
   auto free_packet = [](AVPacket* p) { av_packet_free(&p); };
@@ -63,7 +63,7 @@ void verify_png(const std::string& path, AVColorTransferCharacteristic trc) {
   std::memcpy(packet->data, bytes.data(), bytes.size());
   check(avcodec_send_packet(codec.get(), packet.get()) >= 0 && avcodec_receive_frame(codec.get(), frame.get()) >= 0, "Decode HDR PNG");
   check(frame->width == kWidth && frame->height == kHeight && frame->format == AV_PIX_FMT_RGB48BE && frame->color_trc == trc &&
-            frame->color_primaries == AVCOL_PRI_BT2020 && frame->color_range == AVCOL_RANGE_JPEG,
+            frame->color_primaries == primaries && frame->color_range == AVCOL_RANGE_JPEG,
         "Decoded HDR metadata");
   for (int y = 0; y < kHeight; ++y) {
     for (int x = 0; x < kWordsPerRow; ++x) {
@@ -90,18 +90,19 @@ int main() {
     frame.color_primaries = AVCOL_PRI_BT2020;
     frame.data[0] = input.data();
     frame.linesize[0] = 32;
-    for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67}) {
+    for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_BT709}) {
       TempFile file;
       frame.color_trc = trc;
-      PngSaver::save_hdr(&frame, file.path);
-      verify_png(file.path, trc);
+      frame.color_primaries = trc == AVCOL_TRC_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020;
+      PngSaver::save_native_color(&frame, file.path);
+      verify_png(file.path, trc, frame.color_primaries);
     }
     {
       TempFile file;
       frame.color_trc = AVCOL_TRC_UNSPECIFIED;
       bool rejected = false;
       try {
-        PngSaver::save_hdr(&frame, file.path);
+        PngSaver::save_native_color(&frame, file.path);
       } catch (const PngSaver::EncodingException&) {
         rejected = true;
       }

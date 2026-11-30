@@ -1,7 +1,9 @@
 #include "format_converter.h"
 #include "hdr_color.h"
 #include "hdr_metadata.h"
+#include <algorithm>
 #include <cmath>
+#include <memory>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -116,6 +118,55 @@ int sample_patch(const AVFrame* rgb48, const int label_x) {
   return EXIT_SUCCESS;
 }
 
+int test_limited_bt709_display() {
+  const auto deleter = [](AVFrame* frame) { av_frame_free(&frame); };
+  const std::unique_ptr<AVFrame, decltype(deleter)> input(av_frame_alloc(), deleter), output(av_frame_alloc(), deleter);
+  if (!input || !output) {
+    return fail("SDR fixture allocation");
+  }
+  input->width = output->width = kW;
+  input->height = output->height = kH;
+  input->format = AV_PIX_FMT_YUV420P10LE;
+  output->format = AV_PIX_FMT_RGB48LE;
+  input->colorspace = AVCOL_SPC_BT709;
+  input->color_primaries = AVCOL_PRI_BT709;
+  input->color_trc = AVCOL_TRC_BT709;
+  input->color_range = AVCOL_RANGE_MPEG;
+  if (av_frame_get_buffer(input.get(), 32) < 0 || av_frame_get_buffer(output.get(), 32) < 0) {
+    return fail("SDR fixture frame buffers");
+  }
+  for (int y = 0; y < kH; ++y) {
+    auto* row = reinterpret_cast<uint16_t*>(input->data[0] + y * input->linesize[0]);
+    for (int x = 0; x < kW; ++x) {
+      row[x] = x < 4 ? 64 : (x < 12 ? 502 : 940);
+    }
+  }
+  for (int plane = 1; plane <= 2; ++plane) {
+    for (int y = 0; y < kH / 2; ++y) {
+      std::fill_n(reinterpret_cast<uint16_t*>(input->data[plane] + y * input->linesize[plane]), kW / 2, 512);
+    }
+  }
+  hdr_metadata::validate_hdr_filtered_frame("BT.709 test", *input);
+  FormatConverter converter(kW, kH, kW, kH, AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG, ConversionFit::Stretch, NONE, SWS_BILINEAR, true);
+  converter(input.get(), output.get());
+  hdr_metadata::validate_hdr_converted_frame("BT.709 test", *output);
+  if (output->color_trc != AVCOL_TRC_BT709 || output->color_primaries != AVCOL_PRI_BT709) {
+    return fail("SDR conversion must preserve BT.709 tags");
+  }
+  const auto* row = reinterpret_cast<const uint16_t*>(output->data[0] + 3 * output->linesize[0]);
+  const auto nits_at = [&](int x, float white) {
+    const auto* px = row + x * 3;
+    return hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(px[0], px[1], px[2], AVCOL_TRC_BT709, kRef, hdr_color::kHlgReferencePeakNits, white)[0] * kRef;
+  };
+  // swscale may leave roughly 1% headroom at nominal white in RGB48.
+  if (!near(nits_at(2, 203.0F), 0.0F, 0.2F) || !near(nits_at(7, 203.0F), 38.46F, 0.5F) ||
+      !near(nits_at(7, 100.0F), 18.95F, 0.3F) || !near(nits_at(14, 203.0F), 203.0F, 2.5F)) {
+    std::cerr << "SDR fixture nits: " << nits_at(2, 203.0F) << ", " << nits_at(7, 203.0F) << ", " << nits_at(7, 100.0F) << ", " << nits_at(14, 203.0F) << "\n";
+    return fail("limited SDR black/midgray/white must map to the BT.1886 reference");
+  }
+  return EXIT_SUCCESS;
+}
+
 }  // namespace
 
 int main() {
@@ -214,6 +265,10 @@ int main() {
   av_frame_free(&dst);
   av_freep(&wrong->data[0]);
   av_frame_free(&wrong);
+
+  if (test_limited_bt709_display() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
 
   std::cout << "test_hdr_yuv_fixture: OK\n";
   return EXIT_SUCCESS;

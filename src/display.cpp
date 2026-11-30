@@ -264,7 +264,8 @@ Display::Display(const int display_number,
                  const bool start_in_subtraction_mode,
                  const bool start_in_fullscreen,
                  const std::string& left_file_name,
-                 const std::string& right_file_name)
+                 const std::string& right_file_name,
+                 const float sdr_white_nits)
     : display_number_{display_number},
       mode_{mode},
       fit_window_to_usable_bounds_{fit_window_to_usable_bounds},
@@ -275,6 +276,7 @@ Display::Display(const int display_number,
       aspect_view_mode_{aspect_view_mode},
       use_10_bpc_{use_10_bpc},
       native_hdr_{native_hdr},
+      sdr_white_nits_{sdr_white_nits},
       fast_input_alignment_{fast_input_alignment},
       bilinear_texture_filtering_{bilinear_texture_filtering},
       conversion_fit_{conversion_fit},
@@ -390,7 +392,8 @@ Display::Display(const int display_number,
     if (pending_verbose_print_) {
       std::cout << "Native HDR:            enabled (SDL_COLORSPACE_SRGB_LINEAR / scRGB)" << std::endl;
       std::cout << "HDR display active:    " << std::boolalpha << native_hdr_output_active_ << std::endl;
-      std::cout << "scRGB content scale: " << scrgb_content_white_nits_ << " nits = 1.0 (platform reference; not SDL_PROP_RENDERER_SDR_WHITE_POINT)" << std::endl;
+      std::cout << "SDR reference white:   " << sdr_white_nits_ << " nits (BT.709, ideal-black BT.1886)" << std::endl;
+      std::cout << "scRGB content scale:   " << scrgb_content_white_nits_ << " nits = 1.0 (platform reference; not SDL_PROP_RENDERER_SDR_WHITE_POINT)" << std::endl;
       std::cout << "SDL SDR white level:   " << sdl_sdr_white_level_ << " (normalized HUD scale; not nits)" << std::endl;
       std::cout << "Renderer HDR headroom: " << hdr_status.hdr_headroom << " x SDR white" << std::endl;
     }
@@ -1276,10 +1279,9 @@ bool Display::reject_native_hdr_scope(const ScopeWindow::Type type) {
 void Display::convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi,
                                                const AVColorTransferCharacteristic trc) {
   const float scrgb_white = scrgb_content_white_nits_;
-  const AVColorTransferCharacteristic effective_trc = hdr_metadata::is_native_hdr_transfer(trc) ? trc : AVCOL_TRC_SMPTE2084;
-  if (effective_trc == AVCOL_TRC_SMPTE2084) {
+  if (trc == AVCOL_TRC_SMPTE2084) {
     hdr_color::ensure_pq_rgb48_lut_initialized();
-  } else if (effective_trc == AVCOL_TRC_ARIB_STD_B67) {
+  } else if (trc == AVCOL_TRC_ARIB_STD_B67) {
     hdr_color::ensure_hlg_rgb48_lut_initialized();
   }
   row_workers_.run_dynamic(
@@ -1290,7 +1292,7 @@ void Display::convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes,
           uint16_t* out_row = reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(out_pixels) + out_pitch_bytes * (roi.y + y) + roi.x * 8);
 
           for (int x = 0; x < roi.w; ++x) {
-            const std::array<float, 3> scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(in_row[0], in_row[1], in_row[2], effective_trc, scrgb_white);
+            const std::array<float, 3> scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(in_row[0], in_row[1], in_row[2], trc, scrgb_white, hdr_color::kHlgReferencePeakNits, sdr_white_nits_);
             out_row[x * 4 + 0] = hdr_color::float_to_fp16(scrgb[0]);
             out_row[x * 4 + 1] = hdr_color::float_to_fp16(scrgb[1]);
             out_row[x * 4 + 2] = hdr_color::float_to_fp16(scrgb[2]);
@@ -1303,14 +1305,12 @@ void Display::convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes,
 }
 
 void Display::update_native_hdr_difference(const AVFrame& left, const AVFrame& right, const int out_pitch_bytes, const SDL_Rect& roi) {
-  const auto effective_transfer = [](const AVFrame& frame) {
-    return hdr_metadata::is_native_hdr_transfer(frame.color_trc) ? frame.color_trc : AVCOL_TRC_SMPTE2084;
-  };
-  const auto left_trc = effective_transfer(left);
-  const auto right_trc = effective_transfer(right);
+  const auto left_trc = left.color_trc;
+  const auto right_trc = right.color_trc;
   const hdr_difference::Settings settings{
       diff_mode_, diff_luma_only_,
-      diff_mode_ == DiffMode::LegacyAbs ? hdr_difference::kWhiteDeltaNits : hdr_difference::estimate_white_delta_nits(left, right, left_trc, right_trc, diff_luma_only_),
+      diff_mode_ == DiffMode::LegacyAbs ? hdr_difference::kWhiteDeltaNits : hdr_difference::estimate_white_delta_nits(left, right, left_trc, right_trc, diff_luma_only_, sdr_white_nits_),
+      sdr_white_nits_,
   };
   row_workers_.run_dynamic(
       roi.h,
@@ -1627,7 +1627,7 @@ void Display::update_difference(std::array<uint8_t*, 3> planes_left, std::array<
 void write_png(const AVFrame* frame, const std::string& filename, std::atomic_bool& error_occurred, const bool native_hdr) {
   try {
     if (native_hdr) {
-      PngSaver::save_hdr(frame, filename);
+      PngSaver::save_native_color(frame, filename);
     } else {
       PngSaver::save(frame, filename);
     }
@@ -1718,11 +1718,11 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
   }
 
   if (!error_occurred) {
-    notify_user(native_hdr_ ? string_sprintf("Saved HDR PNGs: %s and %s", left_filename.c_str(), right_filename.c_str())
+    notify_user(native_hdr_ ? string_sprintf("Saved source PNGs: %s and %s", left_filename.c_str(), right_filename.c_str())
                             : string_sprintf("Saved %s, %s and %s", left_filename.c_str(), right_filename.c_str(), osd_filename.c_str()));
     saved_image_number_++;
   } else if (native_hdr_) {
-    notify_user("Could not save HDR PNGs. See terminal for details.");
+    notify_user("Could not save source PNGs. See terminal for details.");
   }
 }
 
@@ -1953,8 +1953,8 @@ std::string Display::get_and_format_native_hdr_pixel(uint8_t* rgb_plane, const s
   }
 
   const std::array<uint16_t, 3> rgb48 = get_rgb48_pixel(rgb_plane, pitch, x, y);
-  const AVColorTransferCharacteristic trc = hdr_metadata::is_native_hdr_transfer(frame->color_trc) ? frame->color_trc : AVCOL_TRC_UNSPECIFIED;
-  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(rgb48[0], rgb48[1], rgb48[2], trc);
+  const AVColorTransferCharacteristic trc = frame->color_trc;
+  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(rgb48[0], rgb48[1], rgb48[2], trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits_);
   if (photometry_out != nullptr) {
     *photometry_out = photo;
   }
@@ -1964,7 +1964,11 @@ std::string Display::get_and_format_native_hdr_pixel(uint8_t* rgb_plane, const s
     return string_sprintf("RGB48(post-conv raw %u,%u,%u) Yvideo=n/a", rgb48[0], rgb48[1], rgb48[2]);
   }
 
-  return string_sprintf("RGB48(post-conv %s %u,%u,%u) Yvideo=%.2fnits", transfer, rgb48[0], rgb48[1], rgb48[2], photo.y_bt2020_nits);
+  std::string readout = string_sprintf("RGB48(post-conv %s %u,%u,%u) Yvideo=%.2fnits", transfer, rgb48[0], rgb48[1], rgb48[2], photo.y_bt2020_nits);
+  if (trc == AVCOL_TRC_BT709) {
+    readout += string_sprintf(" (SDR white=%.0f nits)", sdr_white_nits_);
+  }
+  return readout;
 }
 
 AVFrame* crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect* out_effective_roi = nullptr) {
@@ -2128,7 +2132,7 @@ std::string Display::compute_psnr(const float* left_plane, const float* right_pl
 
 void Display::render_help() {
   SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
-  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA * 3 / 2);
+  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, native_hdr_ ? 255 : BACKGROUND_ALPHA * 3 / 2);
   SDL_RenderFillRect(renderer_, nullptr);
 
   float y = static_cast<float>(help_y_offset_);
@@ -2149,7 +2153,7 @@ void Display::render_metadata_overlay() {
   ensure_metadata_textures_current();
 
   SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
-  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA * 3 / 2);
+  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, native_hdr_ ? 255 : BACKGROUND_ALPHA * 3 / 2);
   SDL_RenderFillRect(renderer_, nullptr);
 
   const float available_width = static_cast<float>(std::max(0, drawable_width_ - HELP_TEXT_HORIZONTAL_MARGIN * 2));
@@ -2887,7 +2891,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
         } else {
           const int crop_width = effective_roi_left.w;
           const int crop_height = effective_roi_left.h;
-          const hdr_luminance_metrics::PqLuminanceCompareResult metrics = hdr_luminance_metrics::compare_rgb48_crops(*left_crop, *right_crop, crop_width, crop_height);
+          const hdr_luminance_metrics::PqLuminanceCompareResult metrics = hdr_luminance_metrics::compare_rgb48_crops(*left_crop, *right_crop, crop_width, crop_height, sdr_white_nits_);
 
           if (!metrics.ok) {
             std::cerr << "PQ luminance metrics: " << metrics.error << std::endl;

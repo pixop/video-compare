@@ -48,6 +48,18 @@ int main() {
   hlg.trc = AVCOL_TRC_ARIB_STD_B67;
   hdr_metadata::validate_effective_native_hdr_tags("Left", hlg);
 
+  auto sdr = good;
+  sdr.primaries = AVCOL_PRI_BT709;
+  sdr.trc = AVCOL_TRC_BT709;
+  sdr.matrix = AVCOL_SPC_BT709;
+  hdr_metadata::validate_effective_native_hdr_tags("Left", sdr);
+  auto mismatch = sdr;
+  mismatch.matrix = AVCOL_SPC_BT2020_NCL;
+  if (expect_throw([&] { hdr_metadata::validate_effective_native_hdr_tags("Left", mismatch); }) != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+
+
   hdr_metadata::EffectiveHdr10Tags cl = good;
   cl.matrix = AVCOL_SPC_BT2020_CL;
   if (expect_throw([&] { hdr_metadata::validate_effective_native_hdr_tags("Left", cl); }) != EXIT_SUCCESS) {

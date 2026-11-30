@@ -78,8 +78,8 @@ float ssim_block(const float* left_plane, const float* right_plane, const int wi
 
 }  // namespace
 
-float pq_encoded_luminance_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc) {
-  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(r, g, b, trc);
+float pq_encoded_luminance_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits) {
+  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(r, g, b, trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits);
   if (!photo.valid) {
     return 0.0F;
   }
@@ -99,13 +99,13 @@ MetricSampleGrid choose_sample_grid(const int width, const int height) {
   return grid;
 }
 
-bool build_pq_luminance_plane(const AVFrame& frame, const int crop_width, const int crop_height, const MetricSampleGrid& grid, std::vector<float>& plane) {
+bool build_pq_luminance_plane(const AVFrame& frame, const int crop_width, const int crop_height, const MetricSampleGrid& grid, std::vector<float>& plane, const float sdr_white_nits) {
   if (frame.format != AV_PIX_FMT_RGB48LE || crop_width <= 0 || crop_height <= 0 || grid.out_width <= 0 || grid.out_height <= 0) {
     return false;
   }
   const AVColorTransferCharacteristic trc =
-      hdr_metadata::is_native_hdr_transfer(frame.color_trc) ? frame.color_trc : AVCOL_TRC_UNSPECIFIED;
-  if (!hdr_metadata::is_native_hdr_transfer(trc)) {
+      hdr_metadata::is_native_comparison_transfer(frame.color_trc) ? frame.color_trc : AVCOL_TRC_UNSPECIFIED;
+  if (!hdr_metadata::is_native_comparison_transfer(trc)) {
     return false;
   }
 
@@ -120,7 +120,7 @@ bool build_pq_luminance_plane(const AVFrame& frame, const int crop_width, const 
       const int sx = std::min(crop_width - 1, ox * grid.stride_x);
       const uint16_t* px = row + sx * 3;
       plane[static_cast<size_t>(oy) * static_cast<size_t>(grid.out_width) + static_cast<size_t>(ox)] =
-          pq_encoded_luminance_from_rgb48(px[0], px[1], px[2], trc);
+          pq_encoded_luminance_from_rgb48(px[0], px[1], px[2], trc, sdr_white_nits);
     }
   }
   return true;
@@ -171,15 +171,15 @@ std::string pq_luminance_ssim(const float* left, const float* right, const int w
   return std::string(buf);
 }
 
-PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame& right, const int crop_width, const int crop_height) {
+PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame& right, const int crop_width, const int crop_height, const float sdr_white_nits) {
   PqLuminanceCompareResult result;
 
   if (left.format != AV_PIX_FMT_RGB48LE || right.format != AV_PIX_FMT_RGB48LE) {
     result.error = "native HDR metrics require RGB48LE";
     return result;
   }
-  if (!hdr_metadata::is_native_hdr_transfer(left.color_trc) || !hdr_metadata::is_native_hdr_transfer(right.color_trc)) {
-    result.error = "native HDR metrics require PQ or HLG transfer on both inputs";
+  if (!hdr_metadata::is_native_comparison_transfer(left.color_trc) || !hdr_metadata::is_native_comparison_transfer(right.color_trc)) {
+    result.error = "native HDR metrics require tagged BT.709 SDR, PQ, or HLG";
     return result;
   }
   // Build each side using its own transfer before comparing in the shared PQ(Y) domain.
@@ -191,7 +191,7 @@ PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame&
 
   std::vector<float> left_plane;
   std::vector<float> right_plane;
-  if (!build_pq_luminance_plane(left, crop_width, crop_height, grid, left_plane) || !build_pq_luminance_plane(right, crop_width, crop_height, grid, right_plane)) {
+  if (!build_pq_luminance_plane(left, crop_width, crop_height, grid, left_plane, sdr_white_nits) || !build_pq_luminance_plane(right, crop_width, crop_height, grid, right_plane, sdr_white_nits)) {
     result.error = "could not build PQ luminance planes";
     return result;
   }

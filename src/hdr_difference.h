@@ -1,6 +1,7 @@
 #pragma once
 
 #include "difference_view.h"
+#include "hdr_color.h"
 #include <cstdint>
 
 extern "C" {
@@ -17,11 +18,12 @@ struct Settings {
   difference_view::Mode mode{difference_view::Mode::LegacyAbs};
   bool luminance_only{false};
   float white_delta_nits{kWhiteDeltaNits};
+  float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
 };
 
 // Estimate P99 over a bounded sample of the whole frame, independent of split position.
 float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, AVColorTransferCharacteristic left_trc,
-                                AVColorTransferCharacteristic right_trc, bool luminance_only);
+                                AVColorTransferCharacteristic right_trc, bool luminance_only, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
 // Convert full-range RGB48 pairs into a diagnostic RGBA16F scRGB row.
 // Output channels visualize BT.2020 component differences, not a reconstructed

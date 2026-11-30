@@ -33,7 +33,7 @@ class ScopeManager {
   void bump_native_hdr_waveform_epoch();
   void clear_native_hdr_waveform_preview();
   bool submit_native_hdr_waveform_async(const AVFrame* left, const AVFrame* right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h,
-                                        const ScopeWindow::Roi& roi, int pane_width, int pane_height, const std::string& left_key, const std::string& right_key);
+                                        const ScopeWindow::Roi& roi, int pane_width, int pane_height, const std::string& left_key, const std::string& right_key, float sdr_white_nits);
   bool poll_native_hdr_waveform_ready(const std::string& expected_left_key, const std::string& expected_right_key, bool playing, int64_t now_us);
   void render_native_hdr_waveform_if_needed();
 

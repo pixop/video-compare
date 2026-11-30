@@ -354,6 +354,27 @@ int test_mixed_transfer_panes() {
   return EXIT_SUCCESS;
 }
 
+int test_sdr_pane_nits() {
+  FrameHolder sdr(32, 32, AVCOL_TRC_BT709);
+  FrameHolder pq(32, 32, AVCOL_TRC_SMPTE2084);
+  sdr.fill_neutral(32768);
+  pq.fill_neutral_pq(38.46F);
+  std::vector<uint8_t> rgb;
+  hdr_luminance_waveform::HstackLayout layout;
+  std::string title;
+  const auto render = [&](const float white) {
+    return hdr_luminance_waveform::build_hstack_waveform_bitmap(*sdr.frame, *pq.frame, ConversionFit::Stretch, 32, 32, 32, 32,
+                                                                0, 0, 32, 32, 128, 256, rgb, layout, title, white);
+  };
+  if (!render(203.0F) || title.find("L SDR BT.709 / R PQ") == std::string::npos || title.find("L peak=38 R peak=38") == std::string::npos) {
+    return fail("SDR/PQ waveform must share the selected 203-nit reference");
+  }
+  if (!render(100.0F) || title.find("L peak=19 R peak=38") == std::string::npos) {
+    return fail("changing SDR white must move only the SDR waveform");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_invalid_transfer() {
   FrameHolder left(16, 16, AVCOL_TRC_UNSPECIFIED);
   FrameHolder right(16, 16, AVCOL_TRC_SMPTE2084);
@@ -444,6 +465,7 @@ int main() {
       {"lut_graticule", test_plot_y_lut_graticule},
       {"low_nits_exact", test_low_nits_exact_plot_rows},
       {"mixed_transfer", test_mixed_transfer_panes},
+      {"sdr_nits", test_sdr_pane_nits},
       {"invalid_trc", test_invalid_transfer},
       {"row_slice_parity", test_row_slice_bitmap_parity},
   };

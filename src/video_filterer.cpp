@@ -150,29 +150,16 @@ VideoFilterer::VideoFilterer(const Side& side,
     log_info(string_sprintf("%s applied; performing HDR color space conversion at an initial %d nits.", msg, peak_luminance_nits_).c_str());
   }
 
-  // Only insert setparams for missing metadata or explicit overrides. Native HDR
-  // uses BT.2020 defaults rather than the SDR fallback.
+  // Only insert setparams for missing metadata or explicit overrides.
+  const bool native_wide_gamut = native_hdr_presentation_ && is_hdr_trc;
   if (native_hdr_presentation_ || !disable_auto_filters || must_tonemap || !custom_color_space.empty() || !custom_color_range.empty() || !custom_color_primaries.empty() || !custom_color_trc.empty()) {
     std::vector<std::string> notes, setparams_options;
 
-    const auto default_colorspace = [&]() -> std::string {
-      if (native_hdr_presentation_) {
-        return "bt2020nc";
-      }
-      return "bt709";
-    };
-    const auto default_primaries = [&]() -> std::string {
-      if (native_hdr_presentation_) {
-        return "bt2020";
-      }
-      return "bt709";
-    };
+    const auto default_colorspace = [&]() -> std::string { return native_wide_gamut ? "bt2020nc" : "bt709"; };
+    const auto default_primaries = [&]() -> std::string { return native_wide_gamut ? "bt2020" : "bt709"; };
     const auto default_trc = [&]() -> std::string {
-      if (native_hdr_presentation_) {
-        if (dynamic_range_ == DynamicRange::HLG) {
-          return "arib-std-b67";
-        }
-        return "smpte2084";
+      if (native_wide_gamut) {
+        return dynamic_range_ == DynamicRange::HLG ? "arib-std-b67" : "smpte2084";
       }
       return "bt709";
     };
@@ -430,7 +417,12 @@ bool VideoFilterer::receive(AVFrame* filtered_frame) {
       filtered_frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
     } else if (dynamic_range_ == DynamicRange::PQ) {
       filtered_frame->color_trc = AVCOL_TRC_SMPTE2084;
+    } else {
+      filtered_frame->color_trc = AVCOL_TRC_BT709;
     }
+  }
+  if (native_hdr_presentation_ && filtered_frame->color_primaries == AVCOL_PRI_UNSPECIFIED) {
+    filtered_frame->color_primaries = dynamic_range_ == DynamicRange::Standard ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020;
   }
 
   // convert PTS and duration to microseconds

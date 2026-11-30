@@ -11,7 +11,7 @@ extern "C" {
 #include "stb_image_write.h"
 
 namespace {
-bool has_hdr_cicp(const AVPacket& packet, const AVColorTransferCharacteristic trc) {
+bool has_expected_cicp(const AVPacket& packet, const AVColorPrimaries primaries, const AVColorTransferCharacteristic trc) {
   // PNG signature, then chunks: big-endian length, 4-byte type, data, CRC.
   const uint8_t signature[] = {137, 80, 78, 71, 13, 10, 26, 10};
   if (packet.size < 8 || std::memcmp(packet.data, signature, 8) != 0) {
@@ -25,7 +25,7 @@ bool has_hdr_cicp(const AVPacket& packet, const AVColorTransferCharacteristic tr
       return false;
     }
     if (std::memcmp(chunk + 4, "cICP", 4) == 0) {
-      return length == 4 && chunk[8] == AVCOL_PRI_BT2020 && chunk[9] == trc && chunk[10] == 0 && chunk[11] == 1;
+      return length == 4 && chunk[8] == primaries && chunk[9] == trc && chunk[10] == 0 && chunk[11] == 1;
     }
     const size_t chunk_size = 12 + static_cast<size_t>(length);
     chunk += chunk_size;
@@ -45,16 +45,18 @@ void PngSaver::save(const AVFrame* frame, const std::string& filename) {
   }
 }
 
-void PngSaver::save_hdr(const AVFrame* frame, const std::string& filename) {
-  if (frame->format != AV_PIX_FMT_RGB48LE || frame->color_range != AVCOL_RANGE_JPEG || frame->color_primaries != AVCOL_PRI_BT2020 ||
-      (frame->color_trc != AVCOL_TRC_SMPTE2084 && frame->color_trc != AVCOL_TRC_ARIB_STD_B67)) {
-    throw EncodingException("HDR PNG requires full-range RGB48 with BT.2020 primaries and PQ or HLG transfer");
+void PngSaver::save_native_color(const AVFrame* frame, const std::string& filename) {
+  const bool bt709 = frame->color_primaries == AVCOL_PRI_BT709 && frame->color_trc == AVCOL_TRC_BT709;
+  const bool bt2020_hdr = frame->color_primaries == AVCOL_PRI_BT2020 &&
+                          (frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67);
+  if (frame->format != AV_PIX_FMT_RGB48LE || frame->color_range != AVCOL_RANGE_JPEG || (!bt709 && !bt2020_hdr)) {
+    throw EncodingException("Native-color PNG requires full-range RGB48 with BT.709 SDR or BT.2020 PQ/HLG tags");
   }
-  // stb can write the pixels but cannot tag them as HDR.
+  // stb can write the pixels but cannot write the color tags.
   save_with_ffmpeg(frame, filename, true);
 }
 
-void PngSaver::save_with_ffmpeg(const AVFrame* frame, const std::string& filename, const bool hdr) {
+void PngSaver::save_with_ffmpeg(const AVFrame* frame, const std::string& filename, const bool tagged) {
   const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_PNG);
   if (!codec) {
     throw EncodingException("Codec not found");
@@ -67,7 +69,7 @@ void PngSaver::save_with_ffmpeg(const AVFrame* frame, const std::string& filenam
 
   if (frame->format == AV_PIX_FMT_RGB48LE) {
     converted_frame.reset(convert(frame, AV_PIX_FMT_RGB48BE));
-    if (hdr) {
+    if (tagged) {
       // Only byte order changes. The PNG stores full-range RGB, not YCbCr.
       converted_frame->colorspace = AVCOL_SPC_RGB;
       converted_frame->color_range = frame->color_range;
@@ -86,7 +88,7 @@ void PngSaver::save_with_ffmpeg(const AVFrame* frame, const std::string& filenam
   codec_ctx->height = frame_to_save->height;
   codec_ctx->pix_fmt = static_cast<enum AVPixelFormat>(frame_to_save->format);
   codec_ctx->time_base = {1, 25};
-  if (hdr) {
+  if (tagged) {
     codec_ctx->colorspace = frame_to_save->colorspace;
     codec_ctx->color_range = frame_to_save->color_range;
     codec_ctx->color_primaries = frame_to_save->color_primaries;
@@ -110,8 +112,8 @@ void PngSaver::save_with_ffmpeg(const AVFrame* frame, const std::string& filenam
     throw EncodingException("Error during encoding");
   }
 
-  if (hdr && !has_hdr_cicp(*packet, frame_to_save->color_trc)) {
-    throw EncodingException("The FFmpeg PNG encoder did not produce the required HDR cICP chunk");
+  if (tagged && !has_expected_cicp(*packet, frame_to_save->color_primaries, frame_to_save->color_trc)) {
+    throw EncodingException("The FFmpeg PNG encoder did not produce the required cICP color tags");
   }
 
   try {

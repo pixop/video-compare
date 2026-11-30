@@ -97,6 +97,20 @@ void test_mixed_transfer() {
         "mixed HDR subtraction resolves transfers and swap reverses its sign");
 }
 
+void test_sdr_against_pq() {
+  const auto match = pq_sample(38.46F);
+  const std::array<uint16_t, 3> sdr{{32768, 32768, 32768}}, pq{{match, match, match}};
+  std::array<uint16_t, 4> result{};
+  const auto check_at = [&](float white) {
+    hdr_difference::write_row(sdr.data(), pq.data(), result.data(), 1, AVCOL_TRC_BT709, AVCOL_TRC_SMPTE2084,
+                              {Mode::LegacyAbs, true, 100.0F, white});
+    return result[0];
+  };
+  check(check_at(203.0F) < hdr_color::float_to_fp16(0.001F), "203-nit SDR midgray matches PQ 38.46 nits");
+  const auto difference = hdr_color::float_to_fp16((38.46F - 18.95F) / 100.0F);
+  check(std::abs(int(check_at(100.0F)) - int(difference)) <= 3, "100-nit SDR midgray differs by about 19.5 nits");
+}
+
 void test_adaptive_scale() {
   std::array<uint16_t, 300> left{};
   std::array<uint16_t, 300> right{};
@@ -121,6 +135,7 @@ int main() {
     test_cycle_and_mapping();
     test_adaptive_scale();
     test_mixed_transfer();
+    test_sdr_against_pq();
     std::puts("test_hdr_difference: OK");
     return EXIT_SUCCESS;
   } catch (const std::exception& e) {

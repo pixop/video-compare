@@ -71,6 +71,7 @@ struct VideoCompareConfig {
   FontSelection font_selection{};
   bool use_10_bpc{false};
   bool native_hdr{false};
+  unsigned sdr_white_nits{static_cast<unsigned>(hdr_color::kDefaultSdrWhiteNits)};
   bool fast_input_alignment{false};
   bool bilinear_texture_filtering{false};
   bool disable_auto_filters{false};

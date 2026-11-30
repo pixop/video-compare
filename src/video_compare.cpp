@@ -352,7 +352,7 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
 
   display_ = std::make_unique<Display>(config_.display_number, config_.display_mode, config_.verbose, config_.fit_window_to_usable_bounds, config_.high_dpi_allowed, config_.ui_scale, config_.font_selection, config_.aspect_lock_mode,
                                        config_.aspect_view_mode, config_.use_10_bpc, config_.native_hdr, use_fast_input_alignment(config_), config_.bilinear_texture_filtering, config_.conversion_fit, config_.window_size, canvas_width_,
-                                       canvas_height_, shortest_duration_, config_.wheel_sensitivity, config_.start_in_subtraction_mode, config_.start_in_fullscreen, config_.left.file_name, right_file_name);
+                                       canvas_height_, shortest_duration_, config_.wheel_sensitivity, config_.start_in_subtraction_mode, config_.start_in_fullscreen, config_.left.file_name, right_file_name, static_cast<float>(config_.sdr_white_nits));
   display_->set_num_right_videos(right_video_info_.size());
   display_->set_active_right_index(active_right_index_);
   display_->update_metadata(left_video_metadata_, right_video_info_[active_right].metadata);
@@ -1088,7 +1088,7 @@ void VideoCompare::service_native_hdr_scope(const AVFrame* left_display_frame, c
     }
     const ScopeWindow::Roi async_roi{scope_window_roi.x, scope_window_roi.y, scope_window_roi.w, scope_window_roi.h};
     if (scope_manager_->submit_native_hdr_waveform_async(left_display_frame, right_display_frame, config_.conversion_fit, left_cw, left_ch, right_cw, right_ch, async_roi, config_.scopes.width / 2,
-                                                         config_.scopes.height, left_key, right_key)) {
+                                                         config_.scopes.height, left_key, right_key, static_cast<float>(config_.sdr_white_nits))) {
       scope_update_state_.update(scope_sample);
       last_native_hdr_scope_submit_us_ = now_us;
     }

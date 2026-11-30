@@ -17,9 +17,9 @@ bool same_pixel(const uint16_t* left, const uint16_t* right, const AVColorTransf
   return left_trc == right_trc && left[0] == right[0] && left[1] == right[1] && left[2] == right[2];
 }
 
-std::array<float, 3> linear_delta_nits(const uint16_t* left, const uint16_t* right, const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc) {
-  const auto l = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(left[0], left[1], left[2], left_trc);
-  const auto r = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(right[0], right[1], right[2], right_trc);
+std::array<float, 3> linear_delta_nits(const uint16_t* left, const uint16_t* right, const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const float sdr_white_nits) {
+  const auto l = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(left[0], left[1], left[2], left_trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits);
+  const auto r = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(right[0], right[1], right[2], right_trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits);
   return {l[0] - r[0], l[1] - r[1], l[2] - r[2]};
 }
 
@@ -47,7 +47,7 @@ void write_mapped_row(const uint16_t* left, const uint16_t* right, uint16_t* out
       output[0] = output[1] = output[2] = zero_delta;
       continue;
     }
-    const auto delta = linear_delta_nits(left, right, left_trc, right_trc);
+    const auto delta = linear_delta_nits(left, right, left_trc, right_trc, settings.sdr_white_nits);
     if (settings.luminance_only) {
       output[0] = output[1] = output[2] = encode(luminance_delta(delta));
     } else {
@@ -60,7 +60,7 @@ void write_mapped_row(const uint16_t* left, const uint16_t* right, uint16_t* out
 }  // namespace
 
 float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const AVColorTransferCharacteristic left_trc,
-                                const AVColorTransferCharacteristic right_trc, const bool luminance_only) {
+                                const AVColorTransferCharacteristic right_trc, const bool luminance_only, const float sdr_white_nits) {
   constexpr float min_delta_nits = 1.0F;
   constexpr int sample_cols = 256;
   constexpr int sample_rows = 144;
@@ -87,7 +87,7 @@ float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const
         magnitudes.push_back(0.0F);
         continue;
       }
-      const auto delta = linear_delta_nits(lp, rp, left_trc, right_trc);
+      const auto delta = linear_delta_nits(lp, rp, left_trc, right_trc, sdr_white_nits);
       magnitudes.push_back(luminance_only ? std::fabs(luminance_delta(delta)) : std::max({std::fabs(delta[0]), std::fabs(delta[1]), std::fabs(delta[2])}));
     }
   }

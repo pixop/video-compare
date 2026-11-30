@@ -1,6 +1,7 @@
 #pragma once
 
 #include "conversion_geometry.h"
+#include "hdr_color.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -15,7 +16,7 @@ namespace hdr_luminance_waveform {
 constexpr float kFixedAxisMaxNits = 10000.0F;
 
 // BT.2020 photometric Y in nits (PQ EOTF or HLG inverse OETF+OOTF @ 1000 nits peak).
-float absolute_y_nits_from_rgb48(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc);
+float absolute_y_nits_from_rgb48(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
 struct WaveformHorizon {
   int x{0};
@@ -64,7 +65,7 @@ struct PanePlotParams {
 };
 
 void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, int pane_width, int pane_height, AVColorTransferCharacteristic trc,
-                          std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out);
+                          std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
 std::string build_window_title_suffix(AVColorTransferCharacteristic left_trc, AVColorTransferCharacteristic right_trc, const PaneStats& left_stats, const PaneStats& right_stats);
 
@@ -86,7 +87,7 @@ struct HstackLayout {
 HstackLayout hstack_layout(int pane_width, int pane_height);
 
 bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y,
-                                  int roi_w, int roi_h, int pane_width, int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::string& title_suffix_out);
+                                  int roi_w, int roi_h, int pane_width, int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::string& title_suffix_out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
 // Exposed for unit tests (PQ-spaced Y from nits).
 int nits_to_pq_spaced_plot_y(float nits, const PanePlotParams& pane);

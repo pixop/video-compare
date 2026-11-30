@@ -1,6 +1,7 @@
 #pragma once
 
 #include "conversion_geometry.h"
+#include "hdr_color.h"
 #include <cstdint>
 #include <string>
 
@@ -40,6 +41,7 @@ struct NativeHdrWaveformJob {
   int right_content_h{0};
   int pane_width{0};
   int pane_height{0};
+  float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
   FrameRef left;
   FrameRef right;
 };

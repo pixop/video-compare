@@ -197,10 +197,15 @@ The same option works with two BT.2020 HLG videos. HLG uses a 1,000-nit referenc
 
 Native HDR is a work in progress. It requires an HDR-capable display and the Metal renderer
 on macOS or the Direct3D 11 renderer on Windows. The option enables 10-bit processing and
-sets `-T off` by default. PQ and HLG may be mixed in the same session. Each input is
-converted to the same linear-light display space; HLG uses the 1,000-nit reference
-on its side. SDR inputs are not accepted with `--hdr`. Native HDR output still
-needs testing on real hardware. See [HDR status](docs/HDR_STATUS.md) for current limitations.
+sets `-T off` by default. BT.709 SDR, BT.2020 PQ, and BT.2020 HLG can be mixed.
+Each input is converted to the same linear-light display space. HLG assumes a 1,000-nit
+reference display. SDR uses the BT.1886 ideal-black reference (gamma 2.4), with 100-nit
+white unless `--sdr-white-nits` is set. This is a content reference, not a display setting.
+Native HDR output still needs testing on real hardware. See [HDR status](docs/HDR_STATUS.md) for current limitations.
+
+Compare a 203-nit SDR reference against HDR, without tone mapping:
+
+    video-compare --hdr --sdr-white-nits 203 sdr_bt709.mkv hdr10.mkv
 
 In native HDR, press `0` (or start with `-S`) to show absolute linear-light differences on
 the right. Press `Y` to cycle through fixed gain (100 nits maps to white), adaptive linear,
@@ -208,8 +213,8 @@ adaptive square root, and signed differences (equal pixels are neutral gray). Ad
 modes set the scale from the sampled 99th percentile of whole-frame differences. Press
 `U` to compare luminance only.
 
-In native HDR, `F` saves the two source frames as 16-bit HDR PNGs with BT.2020 PQ or HLG
-tags. `Shift+F` exports a selected area. A mixed PQ/HLG pair produces two separately tagged
+In native HDR, `F` saves the two source frames as 16-bit PNGs with their SDR BT.709 or HDR BT.2020
+PQ/HLG tags. `Shift+F` exports a selected area. Inputs with different color tags produce two separately tagged
 cutouts, without a combined PNG. A composited screenshot with the HUD is not saved
 in HDR mode. Export requires an FFmpeg PNG encoder that supports `cICP`.
 
