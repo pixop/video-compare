@@ -242,11 +242,17 @@ int test_low_nits_exact_plot_rows() {
 }
 
 static void set_waveform_row_slices_env(const int slices) {
-  if (slices <= 0) {
-    unsetenv("HDR_WAVEFORM_ROW_SLICES");
-    return;
+  constexpr const char* name = "HDR_WAVEFORM_ROW_SLICES";
+  const std::string value = slices > 0 ? std::to_string(slices) : "";
+#ifdef _WIN32
+  const int result = _putenv_s(name, value.c_str());
+#else
+  const int result = value.empty() ? unsetenv(name) : setenv(name, value.c_str(), 1);
+#endif
+  if (result != 0) {
+    std::cerr << "FAIL: could not update " << name << '\n';
+    std::exit(EXIT_FAILURE);
   }
-  setenv("HDR_WAVEFORM_ROW_SLICES", slices == 2 ? "2" : (slices == 4 ? "4" : "1"), 1);
 }
 
 static bool bitmaps_equal(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
@@ -317,7 +323,7 @@ int test_row_slice_bitmap_parity() {
       }
     }
   }
-  unsetenv("HDR_WAVEFORM_ROW_SLICES");
+  set_waveform_row_slices_env(0);
   return EXIT_SUCCESS;
 }
 
@@ -444,7 +450,7 @@ int bench_4k_if_requested() {
   const auto scope1 = std::chrono::steady_clock::now();
   const double scope_ms = std::chrono::duration<double, std::milli>(scope1 - scope0).count();
   std::cout << "BENCH stand-in Linux: idle-loop " << idle_ms << " ms vs single 4K PQ raster(serial) " << scope_ms << " ms (not Mac/Win playback pacing)\n";
-  unsetenv("HDR_WAVEFORM_ROW_SLICES");
+  set_waveform_row_slices_env(0);
   return EXIT_SUCCESS;
 }
 
