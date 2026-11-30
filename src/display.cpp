@@ -51,6 +51,8 @@ static const SDL_Color ZOOM_COLOR = {255, 165, 0, 0};
 static const SDL_Color PLAYBACK_SPEED_COLOR = {0, 192, 160, 0};
 static const SDL_Color BUFFER_COLOR = {160, 225, 192, 0};
 static const int BACKGROUND_ALPHA = 100;
+// HDR highlights are much brighter than the HUD; let only about 4% through the panels.
+static constexpr Uint8 HDR_OVERLAY_BACKGROUND_ALPHA = 245;
 
 static const int MOUSE_WHEEL_SCROLL_STEPS_TO_DOUBLE = 12;
 static const float ZOOM_STEP_SIZE = pow(2.0F, 1.0F / float(MOUSE_WHEEL_SCROLL_STEPS_TO_DOUBLE));
@@ -2098,7 +2100,7 @@ std::string Display::compute_psnr(const float* left_plane, const float* right_pl
 
 void Display::render_help() {
   SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
-  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, native_hdr_ ? 255 : BACKGROUND_ALPHA * 3 / 2);
+  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, native_hdr_ ? HDR_OVERLAY_BACKGROUND_ALPHA : BACKGROUND_ALPHA * 3 / 2);
   SDL_RenderFillRect(renderer_, nullptr);
 
   float y = static_cast<float>(help_y_offset_);
@@ -2119,7 +2121,7 @@ void Display::render_metadata_overlay() {
   ensure_metadata_textures_current();
 
   SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
-  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, native_hdr_ ? 255 : BACKGROUND_ALPHA * 3 / 2);
+  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, native_hdr_ ? HDR_OVERLAY_BACKGROUND_ALPHA : BACKGROUND_ALPHA * 3 / 2);
   SDL_RenderFillRect(renderer_, nullptr);
 
   const float available_width = static_cast<float>(std::max(0, drawable_width_ - HELP_TEXT_HORIZONTAL_MARGIN * 2));
