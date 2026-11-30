@@ -90,7 +90,7 @@ tests/test_hdr_native_scope_acceptance$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_hdr_scope_async_stress$(EXE): src/hdr_scope_job.o src/core_types.o
 tests/test_hdr_scope_async_stress$(EXE): TEST_LIBS = $(LDLIBS) -pthread
 
-tests/test_hdr_scope_resize$(EXE): src/scope_window.o src/scope_color.o src/sdl_event_info.o src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_color.o src/hdr_metadata.o src/core_types.o
+tests/test_hdr_scope_resize$(EXE): src/scope_window.o src/scope_color.o src/sdl_event_info.o src/hdr_waveform_presentation.o
 tests/test_hdr_scope_resize$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_hdr_metadata$(EXE): tests/test_hdr_metadata.o src/hdr_metadata.o src/core_types.o

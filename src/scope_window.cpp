@@ -1,7 +1,5 @@
 #include "scope_window.h"
-#include "hdr_luminance_waveform.h"
-#include "hdr_scope_job.h"
-#include "hdr_scope_waveform_result.h"
+#include "hdr_waveform_presentation.h"
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -145,7 +143,7 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
       always_on_top_(always_on_top),
       display_number_(display_number),
       use_10_bpc_(use_10_bpc),
-      native_hdr_mode_(native_hdr_mode && type == Type::Waveform),
+      hdr_waveform_(native_hdr_mode && type == Type::Waveform ? std::make_unique<HdrWaveformPresentation>() : nullptr),
       color_mode_(color_mode),
       filter_options_(filter_options) {
   const int window_width = pane_width_ * 2;
@@ -177,7 +175,7 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
 
   const auto& scope_info_title = get_scope_info(type_);
   const char* window_title = scope_info_title.title;
-  base_title_ = native_hdr_mode_ ? std::string("Waveform (HDR WIP live)") : window_title;
+  base_title_ = window_title;
   last_window_title_ = window_title;
 
   window_ = static_cast<SDL_Window*>(sdl_check_ptr(SDL_CreateWindow(window_title, window_width, window_height, window_flags), "SDL_CreateWindow"));
@@ -186,7 +184,7 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
   const SDL_PropertiesID renderer_properties = SDL_CreateProperties();
   SDL_SetPointerProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window_);
   SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
-  SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, native_hdr_mode_ ? 0 : 1);
+  SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, hdr_waveform_ ? 0 : 1);
   renderer_ = static_cast<SDL_Renderer*>(sdl_check_ptr(SDL_CreateRendererWithProperties(renderer_properties), "SDL_CreateRenderer"));
   SDL_DestroyProperties(renderer_properties);
 
@@ -198,6 +196,7 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
 }
 
 ScopeWindow::~ScopeWindow() {
+  hdr_waveform_.reset();  // Destroy the HDR texture before its SDL renderer.
   destroy_graph();
   if (texture_ != nullptr) {
     SDL_DestroyTexture(texture_);
@@ -397,16 +396,20 @@ void ScopeWindow::ensure_texture() {
 }
 
 void ScopeWindow::present_frame(const AVFrame* filtered_frame, const bool allow_cached) {
-  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 100);
-  sdl_check_bool(SDL_RenderClear(renderer_), "SDL_RenderClear");
-
   if (filtered_frame != nullptr) {
     sdl_check_bool(SDL_UpdateTexture(texture_, nullptr, filtered_frame->data[0], filtered_frame->linesize[0]), "SDL_UpdateTexture");
     has_valid_texture_ = true;
   }
 
-  if ((filtered_frame != nullptr) || (allow_cached && has_valid_texture_)) {
-    sdl_check_bool(SDL_RenderTexture(renderer_, texture_, nullptr, nullptr), "SDL_RenderTexture");
+  present_texture((filtered_frame != nullptr || (allow_cached && has_valid_texture_)) ? texture_ : nullptr);
+}
+
+void ScopeWindow::present_texture(SDL_Texture* texture) {
+  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 100);
+  sdl_check_bool(SDL_RenderClear(renderer_), "SDL_RenderClear");
+
+  if (texture) {
+    sdl_check_bool(SDL_RenderTexture(renderer_, texture, nullptr, nullptr), "SDL_RenderTexture");
   }
 
   // The image fills the physical renderer output; align its overlays to
@@ -421,121 +424,30 @@ void ScopeWindow::present_frame(const AVFrame* filtered_frame, const bool allow_
 }
 
 void ScopeWindow::apply_native_hdr_waveform_result(hdr_scope_job::NativeHdrWaveformResult&& result) {
-  if (!native_hdr_mode_ || !result.ok) {
-    return;
-  }
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  native_hdr_pending_rgb_ = std::move(result.rgb);
-  native_hdr_pending_w_ = result.width;
-  native_hdr_pending_h_ = result.height;
-  native_hdr_has_bitmap_ = true;
-  native_hdr_repaint_requested_ = true;
-  if (result.title_suffix != last_published_title_suffix_) {
-    hdr_waveform_title_suffix_ = result.title_suffix;
-    last_published_title_suffix_ = result.title_suffix;
+  if (hdr_waveform_) {
+    hdr_waveform_->apply(std::move(result));
   }
 }
 
 void ScopeWindow::clear_native_hdr_preview() {
-  if (!native_hdr_mode_) {
-    return;
+  if (hdr_waveform_) {
+    hdr_waveform_->clear_preview();
   }
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  native_hdr_pending_rgb_.clear();
-  native_hdr_pending_w_ = 0;
-  native_hdr_pending_h_ = 0;
-  native_hdr_has_bitmap_ = false;
-  native_hdr_repaint_requested_ = true;
-  hdr_waveform_title_suffix_.clear();
-  last_published_title_suffix_.clear();
 }
 
 void ScopeWindow::set_native_hdr_preview_updating(const bool updating) {
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  if (native_hdr_preview_updating_ != updating) {
-    native_hdr_preview_updating_ = updating;
-    native_hdr_repaint_requested_ = true;
+  if (hdr_waveform_) {
+    hdr_waveform_->set_updating(updating);
   }
 }
 
 bool ScopeWindow::native_hdr_should_present() const {
-  if (!native_hdr_mode_) {
-    return true;
-  }
-  return native_hdr_repaint_requested_ || refresh_requested_.load(std::memory_order_relaxed);
-}
-
-bool ScopeWindow::prepare_native_hdr_waveform(const AVFrame* left_frame, const AVFrame* right_frame) {
-  Roi roi_local;
-  bool roi_enabled_local = false;
-  NativeHdrSampling sampling;
-  {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    roi_local = roi_;
-    roi_enabled_local = roi_enabled_;
-    sampling = native_hdr_sampling_;
-    source_width_ = left_frame->width;
-    source_height_ = left_frame->height;
-  }
-
-  if (!roi_enabled_local) {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    if (pending_frame_ != nullptr) {
-      av_frame_free(&pending_frame_);
-      pending_frame_ = nullptr;
-    }
-    hdr_waveform_title_suffix_.clear();
-    return true;
-  }
-
-  const Roi roi_effective = clamp_roi_to_frame(roi_local, left_frame->width, left_frame->height);
-
-  std::vector<uint8_t> bitmap;
-  hdr_luminance_waveform::HstackLayout layout;
-  std::string title_suffix;
-  if (!hdr_luminance_waveform::build_hstack_waveform_bitmap(*left_frame, *right_frame, sampling.fit, sampling.left_content_w, sampling.left_content_h, sampling.right_content_w, sampling.right_content_h, roi_effective.x,
-                                                              roi_effective.y, roi_effective.w, roi_effective.h, pane_width_, pane_height_, bitmap, layout, title_suffix)) {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    if (pending_frame_ != nullptr) {
-      av_frame_free(&pending_frame_);
-      pending_frame_ = nullptr;
-    }
-    hdr_waveform_title_suffix_.clear();
-    return false;
-  }
-
-  AVFrame* out = av_frame_alloc();
-  if (!out) {
-    throw std::runtime_error("av_frame_alloc failed (hdr waveform)");
-  }
-  out->format = AV_PIX_FMT_RGB24;
-  out->width = layout.out_width;
-  out->height = layout.out_height;
-  ffmpeg_check(av_frame_get_buffer(out, 1), "hdr waveform frame buffer");
-
-  for (int y = 0; y < out->height; ++y) {
-    std::memcpy(out->data[0] + y * out->linesize[0], bitmap.data() + static_cast<size_t>(y) * static_cast<size_t>(layout.out_width) * 3, static_cast<size_t>(layout.out_width) * 3);
-  }
-
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  if (pending_frame_ != nullptr) {
-    av_frame_free(&pending_frame_);
-  }
-  pending_frame_ = out;
-  hdr_waveform_title_suffix_ = title_suffix;
-  frame_counter_++;
-  last_pts_left_ = left_frame->pts;
-  last_pts_right_ = right_frame->pts;
-  return true;
+  return hdr_waveform_ && hdr_waveform_->needs_repaint();
 }
 
 bool ScopeWindow::prepare(const AVFrame* left_frame, const AVFrame* right_frame) {
-  if (!left_frame || !right_frame) {
+  if (hdr_waveform_ || !left_frame || !right_frame) {
     return false;
-  }
-
-  if (native_hdr_mode_) {
-    return prepare_native_hdr_waveform(left_frame, right_frame);
   }
 
   bool roi_enabled_local = false;
@@ -630,7 +542,20 @@ bool ScopeWindow::prepare(const AVFrame* left_frame, const AVFrame* right_frame)
   return false;
 }
 
+void ScopeWindow::set_title(const std::string& title) {
+  if (title != last_window_title_) {
+    SDL_SetWindowTitle(window_, title.c_str());
+    last_window_title_ = title;
+  }
+}
+
 void ScopeWindow::render() {
+  if (hdr_waveform_) {
+    set_title(hdr_waveform_->title());
+    present_texture(hdr_waveform_->texture_for_present(renderer_));
+    return;
+  }
+
   Roi roi_local;
   bool roi_enabled_local = false;
   int source_width = 0;
@@ -645,14 +570,6 @@ void ScopeWindow::render() {
 
   // Update title (main thread only) when ROI is smaller than the full frame.
   std::string title = base_title_;
-  if (native_hdr_mode_ && !hdr_waveform_title_suffix_.empty()) {
-    title += " — " + hdr_waveform_title_suffix_;
-    if (native_hdr_preview_updating_) {
-      title += " [updating]";
-    }
-  } else if (native_hdr_mode_ && native_hdr_preview_updating_) {
-    title += " — WIP live [updating]";
-  }
   if (roi_enabled_local && source_width > 0 && source_height > 0) {
     const Roi effective_roi = clamp_roi_to_frame(roi_local, source_width, source_height);
     const bool is_full = (effective_roi.w == source_width && effective_roi.h == source_height);
@@ -660,17 +577,13 @@ void ScopeWindow::render() {
       title += string_sprintf("   (%d,%d)-(%d,%d)", effective_roi.x, effective_roi.y, effective_roi.x + effective_roi.w - 1, effective_roi.y + effective_roi.h - 1);
     }
   }
-  if (title != last_window_title_) {
-    SDL_SetWindowTitle(window_, title.c_str());
-    last_window_title_ = title;
-  }
+  set_title(title);
 
   // Always clear/present to keep the window responsive.
   if (!roi_enabled_local) {
     ensure_texture();
     // Blank the scope when ROI is disabled.
     has_valid_texture_ = false;
-    native_hdr_repaint_requested_ = false;
     refresh_requested_.store(false, std::memory_order_relaxed);
     present_frame(nullptr, false);
     return;
@@ -688,31 +601,6 @@ void ScopeWindow::render() {
   }
 
   ensure_texture();
-
-  if (native_hdr_mode_) {
-    std::vector<uint8_t> bitmap;
-    int bitmap_w = 0;
-    int bitmap_h = 0;
-    bool has_bitmap = false;
-    {
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      if (native_hdr_has_bitmap_) {
-        bitmap = std::move(native_hdr_pending_rgb_);
-        bitmap_w = native_hdr_pending_w_;
-        bitmap_h = native_hdr_pending_h_;
-        has_bitmap = true;
-        native_hdr_has_bitmap_ = false;
-      }
-    }
-    if (has_bitmap && texture_ != nullptr) {
-      SDL_UpdateTexture(texture_, nullptr, bitmap.data(), bitmap_w * 3);
-      has_valid_texture_ = true;
-    }
-    native_hdr_repaint_requested_ = false;
-    refresh_requested_.store(false, std::memory_order_relaxed);
-    present_frame(nullptr, true);
-    return;
-  }
 
   AVFrame* to_present = nullptr;
   {
@@ -747,8 +635,8 @@ bool ScopeWindow::handle_event(const SDL_Event& event) {
       close_requested_ = true;
       return true;
     case SDL_EVENT_WINDOW_EXPOSED:
-      if (native_hdr_mode_) {
-        native_hdr_repaint_requested_ = true;
+      if (hdr_waveform_) {
+        hdr_waveform_->request_repaint();
         return true;
       }
       break;
@@ -756,8 +644,8 @@ bool ScopeWindow::handle_event(const SDL_Event& event) {
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
       // HDR jobs rasterize at the configured size, not the window size.
       // Re-present the existing texture scaled to the new drawable.
-      if (native_hdr_mode_) {
-        native_hdr_repaint_requested_ = true;
+      if (hdr_waveform_) {
+        hdr_waveform_->request_repaint();
         return true;
       }
       const int new_width = event.window.data1;
@@ -797,13 +685,12 @@ bool ScopeWindow::consume_refresh_request() {
 }
 
 void ScopeWindow::set_roi(const Roi& roi) {
+  if (hdr_waveform_) {
+    hdr_waveform_->set_visible(roi.w > 0 && roi.h > 0);
+    return;
+  }
   std::lock_guard<std::mutex> lock(state_mutex_);
   roi_ = roi;
   roi_enabled_ = roi.w > 0 && roi.h > 0;
   graph_reset_pending_ = true;
-}
-
-void ScopeWindow::set_native_hdr_sampling(const NativeHdrSampling& sampling) {
-  std::lock_guard<std::mutex> lock(state_mutex_);
-  native_hdr_sampling_ = sampling;
 }

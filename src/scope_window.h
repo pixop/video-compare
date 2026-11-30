@@ -6,12 +6,9 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <vector>
-#include "conversion_geometry.h"
 #include "scope_color.h"
 
 namespace hdr_scope_job {
-struct NativeHdrWaveformJob;
 struct NativeHdrWaveformResult;
 }
 extern "C" {
@@ -26,6 +23,8 @@ struct SDL_Renderer;
 struct SDL_Texture;
 union SDL_Event;
 
+class HdrWaveformPresentation;
+
 class ScopeWindow {
  public:
   enum class Type { Histogram, Vectorscope, Waveform };
@@ -34,14 +33,6 @@ class ScopeWindow {
   static size_t index(Type t);
   static Type type_for_index(size_t idx);
   static std::array<Type, kNumScopes> all_types();
-
-  struct NativeHdrSampling {
-    ConversionFit fit{ConversionFit::Stretch};
-    int left_content_w{0};
-    int left_content_h{0};
-    int right_content_w{0};
-    int right_content_h{0};
-  };
 
   ScopeWindow(Type type, const int pane_width, const int pane_height, const bool always_on_top, const int display_number, const bool use_10_bpc, const ScopeColorMode color_mode, const std::string& filter_options,
               bool native_hdr_mode = false);
@@ -68,7 +59,6 @@ class ScopeWindow {
     int h;
   };
   void set_roi(const Roi& roi);
-  void set_native_hdr_sampling(const NativeHdrSampling& sampling);
   void apply_native_hdr_waveform_result(hdr_scope_job::NativeHdrWaveformResult&& result);
   void clear_native_hdr_preview();
   void set_native_hdr_preview_updating(bool updating);
@@ -89,7 +79,8 @@ class ScopeWindow {
   static std::string format_filter_args(const AVFrame* frame);
 
   void present_frame(const AVFrame* filtered_frame, bool allow_cached);
-  bool prepare_native_hdr_waveform(const AVFrame* left_frame, const AVFrame* right_frame);
+  void present_texture(SDL_Texture* texture);
+  void set_title(const std::string& title);
 
  private:
   // SDL
@@ -125,20 +116,11 @@ class ScopeWindow {
   bool always_on_top_;
   int display_number_;
   bool use_10_bpc_;
-  bool native_hdr_mode_{false};
-  NativeHdrSampling native_hdr_sampling_;
+  std::unique_ptr<HdrWaveformPresentation> hdr_waveform_;
   ScopeColorMode color_mode_;
   std::string filter_options_;
   std::string base_title_;
   std::string last_window_title_;
-  std::string hdr_waveform_title_suffix_;
-  std::string last_published_title_suffix_;
-  std::vector<uint8_t> native_hdr_pending_rgb_;
-  int native_hdr_pending_w_{0};
-  int native_hdr_pending_h_{0};
-  bool native_hdr_preview_updating_{false};
-  bool native_hdr_has_bitmap_{false};
-  bool native_hdr_repaint_requested_{true};
 
   // PTS tracking to detect non-monotonic browsing and reset the graph
   int64_t last_pts_left_{INT64_MIN};

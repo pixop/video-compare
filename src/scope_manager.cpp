@@ -113,18 +113,6 @@ void ScopeManager::set_roi(const ScopeWindow::Roi& roi) {
   }
 }
 
-void ScopeManager::set_native_hdr_sampling(const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w, const int right_content_h) {
-  if (!native_hdr_) {
-    return;
-  }
-  const ScopeWindow::NativeHdrSampling sampling{fit, left_content_w, left_content_h, right_content_w, right_content_h};
-  for (auto& window : windows_) {
-    if (window) {
-      window->set_native_hdr_sampling(sampling);
-    }
-  }
-}
-
 void ScopeManager::reconcile() {
   for (size_t idx = 0; idx < windows_.size(); ++idx) {
     auto& window = windows_[idx];

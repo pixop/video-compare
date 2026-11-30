@@ -30,7 +30,6 @@ class ScopeManager {
 
   // Update ROI for all open scope windows
   void set_roi(const ScopeWindow::Roi& roi);
-  void set_native_hdr_sampling(ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h);
   void bump_native_hdr_waveform_epoch();
   void clear_native_hdr_waveform_preview();
   bool submit_native_hdr_waveform_async(const AVFrame* left, const AVFrame* right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h,
