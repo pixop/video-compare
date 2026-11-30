@@ -5,6 +5,18 @@
 #include <mutex>
 
 namespace hdr_color {
+
+float hlg_signal_to_relative_linear(const float signal) {
+  const float e = std::max(0.0F, signal);
+  if (e <= 0.5F) {
+    return e * e / 3.0F;
+  }
+  constexpr float a = 0.17883277F;
+  constexpr float b = 0.28466892F;
+  constexpr float c = 0.55991073F;
+  return (std::exp((e - c) / a) + b) / 12.0F;
+}
+
 namespace {
 
 constexpr float kPqC1 = 0.8359375F;
@@ -16,7 +28,9 @@ constexpr float kPqM1 = 0.1593017578125F;
 constexpr float kPqM2 = 78.84375F;
 
 std::array<float, 65536> g_pq_rgb48_full_to_nits{};
+std::array<float, 65536> g_hlg_rgb48_signal_to_relative{};
 std::once_flag g_pq_lut_once;
+std::once_flag g_hlg_lut_once;
 
 void build_pq_rgb48_lut() {
   for (uint32_t i = 0; i < 65536U; ++i) {
@@ -25,6 +39,13 @@ void build_pq_rgb48_lut() {
     const float num = std::max(ypow - kPqC1, 0.0F);
     const float den = kPqC2 - kPqC3 * ypow;
     g_pq_rgb48_full_to_nits[i] = (den > 0.0F) ? (kPqSignalMaxNits * std::pow(num / den, kPqOm1)) : 0.0F;
+  }
+}
+
+void build_hlg_rgb48_lut() {
+  for (uint32_t i = 0; i < 65536U; ++i) {
+    const float signal = static_cast<float>(i) / 65535.0F;
+    g_hlg_rgb48_signal_to_relative[i] = hlg_signal_to_relative_linear(signal);
   }
 }
 
@@ -42,6 +63,15 @@ float platform_scrgb_content_white_nits() {
 
 void ensure_pq_rgb48_lut_initialized() {
   std::call_once(g_pq_lut_once, build_pq_rgb48_lut);
+}
+
+void ensure_hlg_rgb48_lut_initialized() {
+  std::call_once(g_hlg_lut_once, build_hlg_rgb48_lut);
+}
+
+float hlg_rgb48_full_range_sample_to_relative_linear(const uint16_t sample) {
+  ensure_hlg_rgb48_lut_initialized();
+  return g_hlg_rgb48_signal_to_relative[sample];
 }
 
 float pq_signal_to_linear_nits(float pq_signal) {
@@ -83,47 +113,77 @@ std::array<float, 3> linear_nits_bt2020_neutral_to_scrgb(const float nits, const
   return mat3_mul(kBt2020ToBt709Matrix, {v, v, v});
 }
 
-float hlg_signal_to_relative_linear(const float signal) {
-  const float e = std::max(0.0F, signal);
-  if (e <= 0.5F) {
-    return e * e / 3.0F;
-  }
-  constexpr float a = 0.17883277F;
-  constexpr float b = 0.28466892F;
-  constexpr float c = 0.55991073F;
-  return (std::exp((e - c) / a) + b) / 12.0F;
-}
-
-float hlg_signal_to_display_nits(const float signal, const float hlg_reference_peak_nits) {
-  const float relative = hlg_signal_to_relative_linear(signal);
-  return hlg_reference_peak_nits * std::pow(std::max(relative, 0.0F), kHlgSystemGamma);
-}
-
 float hlg_rgb48_full_range_sample_to_signal(const uint16_t sample) {
   return static_cast<float>(sample) / 65535.0F;
 }
 
-float hlg_rgb48_full_range_sample_to_nits(const uint16_t sample, const float hlg_reference_peak_nits) {
-  return hlg_signal_to_display_nits(hlg_rgb48_full_range_sample_to_signal(sample), hlg_reference_peak_nits);
+namespace {
+
+std::array<float, 3> hlg_relative_rgb_to_display_nits(const float rs, const float gs, const float bs, const float hlg_reference_peak_nits) {
+  const float y_scene = kBt2020LumaCoeffR * rs + kBt2020LumaCoeffG * gs + kBt2020LumaCoeffB * bs;
+  const float y_pos = std::max(y_scene, 0.0F);
+  const float gain = hlg_reference_peak_nits * std::pow(y_pos, kHlgSystemGamma - 1.0F);
+  return {gain * rs, gain * gs, gain * bs};
 }
 
-float nits_from_rgb48_channel(const uint16_t sample, const AVColorTransferCharacteristic trc, const float hlg_reference_peak_nits) {
+}  // namespace
+
+std::array<float, 3> hlg_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const float hlg_reference_peak_nits) {
+  const float rs = hlg_rgb48_full_range_sample_to_relative_linear(r);
+  const float gs = hlg_rgb48_full_range_sample_to_relative_linear(g);
+  const float bs = hlg_rgb48_full_range_sample_to_relative_linear(b);
+  return hlg_relative_rgb_to_display_nits(rs, gs, bs, hlg_reference_peak_nits);
+}
+
+std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float hlg_reference_peak_nits) {
   if (trc == AVCOL_TRC_SMPTE2084) {
-    return pq_rgb48_full_range_sample_to_nits(sample);
+    return {pq_rgb48_full_range_sample_to_nits(r), pq_rgb48_full_range_sample_to_nits(g), pq_rgb48_full_range_sample_to_nits(b)};
   }
   if (trc == AVCOL_TRC_ARIB_STD_B67) {
-    return hlg_rgb48_full_range_sample_to_nits(sample, hlg_reference_peak_nits);
+    return hlg_rgb48_pixel_to_display_linear_nits(r, g, b, hlg_reference_peak_nits);
   }
-  return 0.0F;
+  return {0.0F, 0.0F, 0.0F};
+}
+
+float hlg_signal_to_display_nits(const float signal, const float hlg_reference_peak_nits) {
+  const float clamped = std::min(1.0F, std::max(0.0F, signal));
+  const uint16_t sample = static_cast<uint16_t>(std::lround(clamped * 65535.0F));
+  return hlg_rgb48_pixel_to_display_linear_nits(sample, sample, sample, hlg_reference_peak_nits)[0];
+}
+
+float bt2020_photometric_luminance_nits(const float r_nits, const float g_nits, const float b_nits) {
+  return kBt2020LumaCoeffR * r_nits + kBt2020LumaCoeffG * g_nits + kBt2020LumaCoeffB * b_nits;
+}
+
+HdrRgb48PixelPhotometry hdr_rgb48_pixel_photometry(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float hlg_reference_peak_nits) {
+  HdrRgb48PixelPhotometry result;
+  if (trc != AVCOL_TRC_SMPTE2084 && trc != AVCOL_TRC_ARIB_STD_B67) {
+    return result;
+  }
+  result.valid = true;
+  const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hlg_reference_peak_nits);
+  result.r_nits = nits[0];
+  result.g_nits = nits[1];
+  result.b_nits = nits[2];
+  result.y_bt2020_nits = bt2020_photometric_luminance_nits(result.r_nits, result.g_nits, result.b_nits);
+  return result;
+}
+
+const char* native_hdr_transfer_label(const AVColorTransferCharacteristic trc) {
+  if (trc == AVCOL_TRC_SMPTE2084) {
+    return "PQ";
+  }
+  if (trc == AVCOL_TRC_ARIB_STD_B67) {
+    return "HLG";
+  }
+  return "?";
 }
 
 std::array<float, 3> hdr_rgb48_full_range_pixel_to_scrgb_linear(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float scrgb_content_white_nits,
                                                                 const float hlg_reference_peak_nits) {
   const float denom = std::max(scrgb_content_white_nits, 1.0F);
-  const float nr = nits_from_rgb48_channel(r, trc, hlg_reference_peak_nits) / denom;
-  const float ng = nits_from_rgb48_channel(g, trc, hlg_reference_peak_nits) / denom;
-  const float nb = nits_from_rgb48_channel(b, trc, hlg_reference_peak_nits) / denom;
-  return mat3_mul(kBt2020ToBt709Matrix, {nr, ng, nb});
+  const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hlg_reference_peak_nits);
+  return mat3_mul(kBt2020ToBt709Matrix, {nits[0] / denom, nits[1] / denom, nits[2] / denom});
 }
 
 std::array<float, 3> pq_rgb48_full_range_pixel_to_scrgb_linear(const uint16_t r, const uint16_t g, const uint16_t b, const float scrgb_content_white_nits) {

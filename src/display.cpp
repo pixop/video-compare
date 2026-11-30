@@ -1273,6 +1273,8 @@ void Display::convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes,
   const AVColorTransferCharacteristic effective_trc = hdr_metadata::is_native_hdr_transfer(trc) ? trc : AVCOL_TRC_SMPTE2084;
   if (effective_trc == AVCOL_TRC_SMPTE2084) {
     hdr_color::ensure_pq_rgb48_lut_initialized();
+  } else if (effective_trc == AVCOL_TRC_ARIB_STD_B67) {
+    hdr_color::ensure_hlg_rgb48_lut_initialized();
   }
   row_workers_.run_dynamic(
       roi.h,
@@ -1900,6 +1902,34 @@ std::string Display::get_and_format_rgb_yuv_pixel(uint8_t* rgb_plane, const size
   const std::array<int, 3> yuv = convert_rgb_to_yuv(rgb, rgb_format, frame->colorspace, frame->color_range);
 
   return "RGB" + format_pixel(rgb) + ", YUV" + format_pixel(yuv);
+}
+
+std::array<uint16_t, 3> Display::get_rgb48_pixel(uint8_t* rgb_plane, const size_t pitch, const int x, const int y) {
+  const uint16_t* pixel = reinterpret_cast<uint16_t*>(rgb_plane + static_cast<size_t>(y) * pitch + static_cast<size_t>(x) * 6U);
+  return {pixel[0], pixel[1], pixel[2]};
+}
+
+std::string Display::get_and_format_native_hdr_pixel(uint8_t* rgb_plane, const size_t pitch, const AVFrame* frame, const int x, const int y, hdr_color::HdrRgb48PixelPhotometry* photometry_out) {
+  if (frame->format != AV_PIX_FMT_RGB48LE) {
+    if (photometry_out != nullptr) {
+      *photometry_out = {};
+    }
+    return "RGB48(post-conv n/a)";
+  }
+
+  const std::array<uint16_t, 3> rgb48 = get_rgb48_pixel(rgb_plane, pitch, x, y);
+  const AVColorTransferCharacteristic trc = hdr_metadata::is_native_hdr_transfer(frame->color_trc) ? frame->color_trc : AVCOL_TRC_UNSPECIFIED;
+  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(rgb48[0], rgb48[1], rgb48[2], trc);
+  if (photometry_out != nullptr) {
+    *photometry_out = photo;
+  }
+
+  const char* transfer = hdr_color::native_hdr_transfer_label(trc);
+  if (!photo.valid) {
+    return string_sprintf("RGB48(post-conv raw %u,%u,%u) Yvideo=n/a", rgb48[0], rgb48[1], rgb48[2]);
+  }
+
+  return string_sprintf("RGB48(post-conv %s %u,%u,%u) Yvideo=%.2fnits", transfer, rgb48[0], rgb48[1], rgb48[2], photo.y_bt2020_nits);
 }
 
 AVFrame* crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect* out_effective_roi = nullptr) {
@@ -2683,9 +2713,6 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
   // print pixel position in original video coordinates and RGB+YUV color value
   if (print_mouse_position_and_color_) {
-    if (native_hdr_) {
-      print_mouse_position_and_color_ = false;
-    } else {
     const bool print_left_pixel = mouse_video_x >= 0 && mouse_video_x < video_width_ && mouse_video_y >= 0 && mouse_video_y < video_height_;
 
     bool print_right_pixel;
@@ -2710,25 +2737,54 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       auto original_left_dims = get_original_dimensions(left_frame);
       auto original_right_dims = get_original_dimensions(right_frame);
 
+      const auto content_coord_valid = [&](const std::pair<int, int>& original_dims, int* content_x, int* content_y) -> bool {
+        return canvas_point_to_content(conversion_fit_, video_width_, video_height_, original_dims.first, original_dims.second, pixel_video_x, pixel_video_y, content_x, content_y);
+      };
+
       auto format_content_coord = [&](const std::pair<int, int>& original_dims) {
         int content_x = 0;
         int content_y = 0;
-        if (!canvas_point_to_content(conversion_fit_, video_width_, video_height_, original_dims.first, original_dims.second, pixel_video_x, pixel_video_y, &content_x, &content_y)) {
+        if (!content_coord_valid(original_dims, &content_x, &content_y)) {
           return std::string("[padding]");
         }
         return string_sprintf("[%4d,%4d]", content_x, content_y);
       };
 
-      std::cout << "Left:  " << format_content_coord(original_left_dims);
-      std::cout << ", " << get_and_format_rgb_yuv_pixel(planes_left[0], pitches_left[0], left_frame, pixel_video_x, pixel_video_y);
-      std::cout << " - ";
-      std::cout << "Right: " << format_content_coord(original_right_dims);
-      std::cout << ", " << get_and_format_rgb_yuv_pixel(planes_right[0], pitches_right[0], right_frame, pixel_video_x, pixel_video_y);
-      std::cout << std::endl;
+      if (native_hdr_) {
+        int left_cx = 0;
+        int left_cy = 0;
+        int right_cx = 0;
+        int right_cy = 0;
+        const bool left_in_content = content_coord_valid(original_left_dims, &left_cx, &left_cy);
+        const bool right_in_content = content_coord_valid(original_right_dims, &right_cx, &right_cy);
+
+        hdr_color::HdrRgb48PixelPhotometry left_photo{};
+        hdr_color::HdrRgb48PixelPhotometry right_photo{};
+
+        std::cout << "Left:  " << format_content_coord(original_left_dims);
+        if (left_in_content) {
+          std::cout << ", " << get_and_format_native_hdr_pixel(planes_left[0], pitches_left[0], left_frame, pixel_video_x, pixel_video_y, &left_photo);
+        }
+        std::cout << " - ";
+        std::cout << "Right: " << format_content_coord(original_right_dims);
+        if (right_in_content) {
+          std::cout << ", " << get_and_format_native_hdr_pixel(planes_right[0], pitches_right[0], right_frame, pixel_video_x, pixel_video_y, &right_photo);
+        }
+        if (left_in_content && right_in_content && left_photo.valid && right_photo.valid) {
+          std::cout << string_sprintf("  dY(L-R)=%+.2fnits", left_photo.y_bt2020_nits - right_photo.y_bt2020_nits);
+        }
+        std::cout << "  [pre-OS linear content; not measured panel output]" << std::endl;
+      } else {
+        std::cout << "Left:  " << format_content_coord(original_left_dims);
+        std::cout << ", " << get_and_format_rgb_yuv_pixel(planes_left[0], pitches_left[0], left_frame, pixel_video_x, pixel_video_y);
+        std::cout << " - ";
+        std::cout << "Right: " << format_content_coord(original_right_dims);
+        std::cout << ", " << get_and_format_rgb_yuv_pixel(planes_right[0], pitches_right[0], right_frame, pixel_video_x, pixel_video_y);
+        std::cout << std::endl;
+      }
     }
 
     print_mouse_position_and_color_ = false;
-    }
   }
 
   // print image similarity metrics (SDR 8-bit codes only; not valid for PQ/HLG native HDR presentation)
@@ -3873,9 +3929,7 @@ void Display::handle_event(const SDL_Event& event) {
           }
           break;
         case SDLK_P:
-          if (!reject_native_hdr_unsupported_action("Pixel readout")) {
-            print_mouse_position_and_color_ = mouse_is_inside_window_;
-          }
+          print_mouse_position_and_color_ = mouse_is_inside_window_;
           break;
         case SDLK_TAB:
           if (is_shift_down) {

@@ -447,6 +447,9 @@ class Display {
   std::string format_pixel(const std::array<int, 3>& rgb);
   std::string get_and_format_rgb_yuv_pixel(uint8_t* rgb_plane, const size_t pitch, const AVFrame* frame, const int x, const int y);
 
+  std::array<uint16_t, 3> get_rgb48_pixel(uint8_t* rgb_plane, size_t pitch, int x, int y);
+  std::string get_and_format_native_hdr_pixel(uint8_t* rgb_plane, size_t pitch, const AVFrame* frame, int x, int y, hdr_color::HdrRgb48PixelPhotometry* photometry_out = nullptr);
+
   float* rgb_to_grayscale(const uint8_t* plane, const size_t pitch, const int width, const int height);
 
   float compute_ssim_block(const float* left_plane, const float* right_plane, const int width, const int x_offset, const int y_offset, const int block_size);

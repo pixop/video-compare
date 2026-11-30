@@ -27,23 +27,48 @@ constexpr std::array<float, 9> kBt2020ToBt709Matrix = {{
 
 float pq_signal_to_linear_nits(float pq_signal);
 float linear_nits_to_pq_signal(float nits);
-float pq_rgb48_full_range_sample_to_nits(uint16_t sample);
-
 // BT.2100 HLG: inverse OETF + OOTF at `hlg_reference_peak_nits` (default 1000).
 constexpr float kHlgReferencePeakNits = 1000.0F;
 constexpr float kHlgSystemGamma = 1.2F;
 
 float hlg_signal_to_relative_linear(float signal);
+// Neutral gray only (equal R=G=B HLG signals); uses BT.2100-3 OOTF on Y_scene, not per-channel gamma.
 float hlg_signal_to_display_nits(float signal, float hlg_reference_peak_nits = kHlgReferencePeakNits);
 float hlg_rgb48_full_range_sample_to_signal(uint16_t sample);
-float hlg_rgb48_full_range_sample_to_nits(uint16_t sample, float hlg_reference_peak_nits = kHlgReferencePeakNits);
+
+// BT.2100-3 Table 5: inverse OETF per channel, then one OOTF gain peak * Y_scene^(gamma-1) on RGB.
+std::array<float, 3> hlg_rgb48_pixel_to_display_linear_nits(uint16_t r, uint16_t g, uint16_t b, float hlg_reference_peak_nits = kHlgReferencePeakNits);
+std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float hlg_reference_peak_nits = kHlgReferencePeakNits);
+
+void ensure_hlg_rgb48_lut_initialized();
+float hlg_rgb48_full_range_sample_to_relative_linear(uint16_t sample);
 
 std::array<float, 3> linear_nits_bt2020_neutral_to_scrgb(float nits, float scrgb_content_white_nits);
 std::array<float, 3> pq_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, float scrgb_content_white_nits);
 std::array<float, 3> hdr_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float scrgb_content_white_nits,
                                                                 float hlg_reference_peak_nits = kHlgReferencePeakNits);
 
-float nits_from_rgb48_channel(uint16_t sample, AVColorTransferCharacteristic trc, float hlg_reference_peak_nits = kHlgReferencePeakNits);
+float pq_rgb48_full_range_sample_to_nits(uint16_t sample);
+
+// BT.2100 / BT.2020 photometric luminance (linear nits, RGB full-range decoded).
+constexpr float kBt2020LumaCoeffR = 0.2627F;
+constexpr float kBt2020LumaCoeffG = 0.6780F;
+constexpr float kBt2020LumaCoeffB = 0.0593F;
+
+float bt2020_photometric_luminance_nits(float r_nits, float g_nits, float b_nits);
+
+struct HdrRgb48PixelPhotometry {
+  bool valid{false};
+  float r_nits{0.0F};
+  float g_nits{0.0F};
+  float b_nits{0.0F};
+  float y_bt2020_nits{0.0F};
+};
+
+// Same EOTF/inverse OETF+OOTF as playback display upload (full-range RGB48, before FP16/scRGB).
+HdrRgb48PixelPhotometry hdr_rgb48_pixel_photometry(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float hlg_reference_peak_nits = kHlgReferencePeakNits);
+
+const char* native_hdr_transfer_label(AVColorTransferCharacteristic trc);
 
 std::array<float, 3> mat3_mul(const std::array<float, 9>& m, const std::array<float, 3>& v);
 

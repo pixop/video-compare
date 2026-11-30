@@ -116,6 +116,60 @@ int test_hlg_rgb48_scrgb_neutral() {
   return EXIT_SUCCESS;
 }
 
+uint16_t hlg_sig(const float s) {
+  return static_cast<uint16_t>(std::lround(std::min(1.0F, std::max(0.0F, s)) * 65535.0F));
+}
+
+int test_hlg_saturated_red_y_scene() {
+  const uint16_t r = hlg_sig(0.75F);
+  const uint16_t z = hlg_sig(0.0F);
+  const auto photo = hdr_color::hdr_rgb48_pixel_photometry(r, z, z, AVCOL_TRC_ARIB_STD_B67);
+  if (!near(photo.y_bt2020_nits, 40.85F, 1.5F)) {
+    return fail("HLG (0.75,0,0) Y_scene must be ~40.85 nits not per-channel OOTF");
+  }
+  if (near(photo.y_bt2020_nits, 53.37F, 1.0F)) {
+    return fail("HLG saturated Y must not match wrong per-channel gamma");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_hlg_colored_preserves_rgb_ratios() {
+  const uint16_t r = hlg_sig(0.75F);
+  const uint16_t g = hlg_sig(0.50F);
+  const uint16_t b = hlg_sig(0.25F);
+  const auto nits = hdr_color::hlg_rgb48_pixel_to_display_linear_nits(r, g, b);
+  const float rs = hdr_color::hlg_signal_to_relative_linear(0.75F);
+  const float gs = hdr_color::hlg_signal_to_relative_linear(0.50F);
+  const float bs = hdr_color::hlg_signal_to_relative_linear(0.25F);
+  if (gs < 1e-4F || bs < 1e-4F) {
+    return fail("HLG test setup");
+  }
+  const float rg = nits[0] / nits[1];
+  const float rb = nits[0] / nits[2];
+  if (!near(rg, rs / gs, 0.02F) || !near(rb, rs / bs, 0.02F)) {
+    return fail("HLG display nits must preserve scene-linear RGB ratios");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_hlg_black() {
+  const auto photo = hdr_color::hdr_rgb48_pixel_photometry(0U, 0U, 0U, AVCOL_TRC_ARIB_STD_B67);
+  if (photo.y_bt2020_nits > 0.01F || photo.r_nits > 0.01F) {
+    return fail("HLG black");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_pq_unchanged_after_hlg_refactor() {
+  hdr_color::ensure_pq_rgb48_lut_initialized();
+  const uint16_t s = static_cast<uint16_t>(std::lround(hdr_color::linear_nits_to_pq_signal(100.0F) * 65535.0F));
+  const auto photo = hdr_color::hdr_rgb48_pixel_photometry(s, s, s, AVCOL_TRC_SMPTE2084);
+  if (!near(photo.y_bt2020_nits, 100.0F, 0.5F)) {
+    return fail("PQ photometry unchanged");
+  }
+  return EXIT_SUCCESS;
+}
+
 }  // namespace
 
 int main() {
@@ -132,6 +186,10 @@ int main() {
       {"sdr_regression", test_sdr_regression_unchanged},
       {"hlg_ootf", test_hlg_ootf_reference_display},
       {"hlg_scrgb_neutral", test_hlg_rgb48_scrgb_neutral},
+      {"hlg_saturated_y", test_hlg_saturated_red_y_scene},
+      {"hlg_rgb_ratios", test_hlg_colored_preserves_rgb_ratios},
+      {"hlg_black", test_hlg_black},
+      {"pq_unchanged", test_pq_unchanged_after_hlg_refactor},
   };
   for (const auto& c : cases) {
     if (c.fn() != EXIT_SUCCESS) {
