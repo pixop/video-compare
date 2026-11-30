@@ -8,6 +8,9 @@
 #include <string>
 #include <thread>
 #include "config.h"
+#include "conversion_geometry.h"
+#include "hdr_scope_job.h"
+#include "hdr_scope_waveform_result.h"
 #include "scope_window.h"
 extern "C" {
 #include <libavutil/frame.h>
@@ -15,7 +18,7 @@ extern "C" {
 
 class ScopeManager {
  public:
-  ScopeManager(const ScopesConfig& config, bool use_10_bpc, int display_number);
+  ScopeManager(const ScopesConfig& config, bool use_10_bpc, int display_number, bool native_hdr = false);
   ~ScopeManager();
 
   // Dispatch a single SDL event to scope windows; returns true if consumed.
@@ -27,6 +30,13 @@ class ScopeManager {
 
   // Update ROI for all open scope windows
   void set_roi(const ScopeWindow::Roi& roi);
+  void set_native_hdr_sampling(ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h);
+  void bump_native_hdr_waveform_epoch();
+  void clear_native_hdr_waveform_preview();
+  bool submit_native_hdr_waveform_async(const AVFrame* left, const AVFrame* right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h,
+                                        const ScopeWindow::Roi& roi, int pane_width, int pane_height, const std::string& left_key, const std::string& right_key);
+  bool poll_native_hdr_waveform_ready(const std::string& expected_left_key, const std::string& expected_right_key, bool playing, int64_t now_us);
+  void render_native_hdr_waveform_if_needed();
 
   // Start/stop workers to match windows and destroy windows that requested close
   void reconcile();
@@ -69,6 +79,7 @@ class ScopeManager {
  private:
   const bool use_10_bpc_;
   const int display_number_;
+  const bool native_hdr_;
   const ScopesConfig config_;
 
   std::array<std::unique_ptr<ScopeWindow>, ScopeWindow::kNumScopes> windows_;
@@ -78,4 +89,27 @@ class ScopeManager {
   std::atomic_bool fatal_error_{false};
   mutable std::mutex fatal_error_mutex_;
   std::string fatal_error_message_;
+
+  struct NativeHdrWaveformSlot {
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::unique_ptr<hdr_scope_job::NativeHdrWaveformJob> pending_;
+    hdr_scope_job::NativeHdrWaveformResult completed_;
+    bool completed_ready_{false};
+    bool stop_{false};
+    bool in_flight_{false};
+    std::thread thread_;
+    bool scope_busy_locked() const;
+  };
+
+  std::atomic<uint64_t> native_hdr_epoch_{1};
+  std::atomic<uint64_t> native_hdr_submit_seq_{0};
+  uint64_t native_hdr_last_applied_seq_{0};
+  std::unique_ptr<NativeHdrWaveformSlot> native_hdr_slot_;
+
+  void ensure_native_hdr_waveform_worker();
+  void invalidate_native_hdr_waveform_for_close();
+  void shutdown_native_hdr_waveform_worker();
+  void native_hdr_waveform_worker_main();
+  void update_native_hdr_updating_flag();
 };

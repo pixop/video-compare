@@ -15,6 +15,7 @@
 #include "playback_navigation.h"
 #include "playback_seek.h"
 #include "playback_timing.h"
+#include "hdr_native_scope_acceptance.h"
 #include "scope_manager.h"
 #include "scope_window.h"
 #include "sdl_event_info.h"
@@ -356,7 +357,7 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
   display_->set_active_right_index(active_right_index_);
   display_->update_metadata(left_video_metadata_, right_video_info_[active_right].metadata);
 
-  scope_manager_ = std::make_unique<ScopeManager>(config.scopes, config.use_10_bpc, config.display_number);
+  scope_manager_ = std::make_unique<ScopeManager>(config.scopes, config.use_10_bpc, config.display_number, config.native_hdr);
 
   // Move focus to main window if any scope windows are enabled
   if (config.scopes.histogram || config.scopes.vectorscope || config.scopes.waveform) {
@@ -841,6 +842,7 @@ bool VideoCompare::handle_pending_crop_request(const Side& active_right) {
 
   record_crop_operation(affected);
   scope_update_state_.reset();
+  invalidate_native_hdr_scope();
   return true;
 }
 
@@ -879,6 +881,7 @@ bool VideoCompare::undo_last_crop_operation() {
   }
   if (changed) {
     scope_update_state_.reset();
+    invalidate_native_hdr_scope();
   }
   return changed;
 }
@@ -939,6 +942,7 @@ bool VideoCompare::handle_pending_crop_copy() {
 
   record_crop_operation(affected);
   scope_update_state_.reset();
+  invalidate_native_hdr_scope();
   return true;
 }
 
@@ -969,6 +973,7 @@ bool VideoCompare::handle_pending_crop_clear() {
 
   record_crop_operation({dest});
   scope_update_state_.reset();
+  invalidate_native_hdr_scope();
   return true;
 }
 
@@ -1040,6 +1045,72 @@ struct SideState {
   int last_filter_generation_ = -1;
   std::string last_filter_description_;
 };
+
+void VideoCompare::invalidate_native_hdr_scope() {
+  if (!config_.native_hdr || scope_manager_ == nullptr) {
+    return;
+  }
+  scope_manager_->bump_native_hdr_waveform_epoch();
+  last_native_hdr_scope_submit_us_ = 0;
+}
+
+void VideoCompare::service_native_hdr_scope(const AVFrame* left_display_frame, const AVFrame* right_display_frame, const ScopeWindow::Roi& scope_window_roi, const int forward_navigate_frames,
+                                            const bool allow_new_submit) {
+  if (!config_.native_hdr || scope_manager_ == nullptr || left_display_frame == nullptr || right_display_frame == nullptr) {
+    return;
+  }
+  const std::string left_key = FrameMetadata::require_key(left_display_frame);
+  const std::string right_key = FrameMetadata::require_key(right_display_frame);
+  const bool playing = display_->get_play();
+  const bool paused_forward_step = !playing && forward_navigate_frames > 0;
+  const bool pause_edge = !playing && last_native_hdr_scope_playing_;
+  if (pause_edge) {
+    scope_manager_->clear_native_hdr_waveform_preview();
+  }
+  const bool force_paused_submit = !playing && (paused_forward_step || pause_edge);
+  if (force_paused_submit) {
+    last_native_hdr_scope_submit_us_ = 0;
+  }
+  last_native_hdr_scope_playing_ = playing;
+  const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  static constexpr int64_t kNativeHdrLiveScopeMinIntervalUs = 250000;
+  const bool interval_ok = !playing || last_native_hdr_scope_submit_us_ == 0 || (now_us - last_native_hdr_scope_submit_us_) >= kNativeHdrLiveScopeMinIntervalUs;
+  const auto scope_sample = ScopeUpdateState::capture(left_display_frame, right_display_frame, scope_window_roi, display_->get_swap_left_right());
+  const bool scope_state_changed = scope_update_state_.has_changed(scope_sample);
+  if (hdr_scope_job::native_hdr_submit_allowed(allow_new_submit, scope_state_changed, force_paused_submit, interval_ok)) {
+    int left_cw = static_cast<int>(video_filterers_[LEFT]->dest_width());
+    int left_ch = static_cast<int>(video_filterers_[LEFT]->dest_height());
+    int right_cw = static_cast<int>(video_filterers_[RIGHT]->dest_width());
+    int right_ch = static_cast<int>(video_filterers_[RIGHT]->dest_height());
+    if (display_->get_swap_left_right()) {
+      std::swap(left_cw, right_cw);
+      std::swap(left_ch, right_ch);
+    }
+    const ScopeWindow::Roi async_roi{scope_window_roi.x, scope_window_roi.y, scope_window_roi.w, scope_window_roi.h};
+    if (scope_manager_->submit_native_hdr_waveform_async(left_display_frame, right_display_frame, config_.conversion_fit, left_cw, left_ch, right_cw, right_ch, async_roi, config_.scopes.width / 2,
+                                                         config_.scopes.height, left_key, right_key)) {
+      scope_update_state_.update(scope_sample);
+      last_native_hdr_scope_submit_us_ = now_us;
+    }
+  }
+  scope_manager_->poll_native_hdr_waveform_ready(left_key, right_key, playing, now_us);
+  if (scope_manager_->has_fatal_error()) {
+    throw std::runtime_error(scope_manager_->fatal_error_message());
+  }
+  scope_manager_->render_native_hdr_waveform_if_needed();
+}
+
+void VideoCompare::sync_native_hdr_roi_invalid(const ScopeWindow::Roi& roi) {
+  const bool roi_valid = roi.w > 0 && roi.h > 0;
+  if (roi_valid) {
+    last_scope_roi_valid_ = true;
+    return;
+  }
+  if (last_scope_roi_valid_) {
+    invalidate_native_hdr_scope();
+  }
+  last_scope_roi_valid_ = false;
+}
 
 void VideoCompare::compare() {
   try {
@@ -1129,17 +1200,40 @@ void VideoCompare::compare() {
             // Ensure the main window retains keyboard focus after opening a scope
             display_->focus_main_window();
             scope_update_state_.reset();
+            if (config_.native_hdr) {
+              invalidate_native_hdr_scope();
+            }
           }
         }
       }
 
       scope_manager_->set_roi(scope_window_roi);
+      if (config_.native_hdr) {
+        sync_native_hdr_roi_invalid(scope_window_roi);
+        const bool roi_geometry_changed = last_native_hdr_scope_roi_tracked_ && (scope_window_roi.x != last_native_hdr_scope_roi_.x || scope_window_roi.y != last_native_hdr_scope_roi_.y ||
+                                                                               scope_window_roi.w != last_native_hdr_scope_roi_.w || scope_window_roi.h != last_native_hdr_scope_roi_.h);
+        if (roi_geometry_changed && scope_window_roi.w > 0 && scope_window_roi.h > 0) {
+          invalidate_native_hdr_scope();
+        }
+        last_native_hdr_scope_roi_ = scope_window_roi;
+        last_native_hdr_scope_roi_tracked_ = true;
+        const bool swap = display_->get_swap_left_right();
+        if (swap != last_scope_swap_left_right_) {
+          invalidate_native_hdr_scope();
+          last_scope_swap_left_right_ = swap;
+        }
+        scope_manager_->render_native_hdr_waveform_if_needed();
+      }
       scope_manager_->reconcile();
       if (scope_manager_->has_fatal_error()) {
         throw std::runtime_error(scope_manager_->fatal_error_message());
       }
       if (scope_manager_->consume_refresh_request()) {
         scope_update_state_.reset();
+        if (config_.native_hdr) {
+          invalidate_native_hdr_scope();
+          scope_manager_->render_native_hdr_waveform_if_needed();
+        }
       }
 
       if (!keep_running()) {
@@ -1164,6 +1258,9 @@ void VideoCompare::compare() {
 
         display_->update_right_video(right_video_info_[active_right].file_name, right_video_info_[active_right].metadata);
         scope_update_state_.reset();
+        if (config_.native_hdr) {
+          invalidate_native_hdr_scope();
+        }
       }
       // Update format converter flags for all videos
       for (auto& pair : format_converters_) {
@@ -1290,6 +1387,9 @@ void VideoCompare::compare() {
 
         ready_to_seek_.reset_all();
         seeking_ = true;
+        if (config_.native_hdr) {
+          invalidate_native_hdr_scope();
+        }
 
         // drain packet and frame queues
         for (auto& pair : packet_queues_) {
@@ -1522,6 +1622,9 @@ void VideoCompare::compare() {
           // After seek, skip fetch/store so a failed next-frame pop cannot null the
           // post-seek frame before it is put back into the display buffer.
           skip_update = true;
+          if (config_.native_hdr) {
+            invalidate_native_hdr_scope();
+          }
         }
       }
 
@@ -1788,26 +1891,30 @@ void VideoCompare::compare() {
             // conditionally update the display; otherwise, sleep to conserve resources
             display_refresh_timer.update();
 
+            bool display_repaint_gate = false;
             if (display_->possibly_refresh(left_display_frame, right_display_frame, current_total_browsable)) {
-              // Energy-saving gating for scope windows
-              const auto scope_sample = ScopeUpdateState::capture(left_display_frame, right_display_frame, scope_window_roi, display_->get_swap_left_right());
-              const bool scope_state_changed = scope_update_state_.has_changed(scope_sample);
-
-              if (scope_state_changed) {
-                scope_manager_->submit_jobs(left_display_frame, right_display_frame);
-                scope_manager_->wait_all();
-
-                scope_update_state_.update(scope_sample);
-
-                if (scope_manager_->has_fatal_error()) {
-                  throw std::runtime_error(scope_manager_->fatal_error_message());
+              display_repaint_gate = true;
+              if (!config_.native_hdr || !scope_manager_->has_any()) {
+                const auto scope_sample = ScopeUpdateState::capture(left_display_frame, right_display_frame, scope_window_roi, display_->get_swap_left_right());
+                const bool scope_state_changed = scope_update_state_.has_changed(scope_sample);
+                if (scope_state_changed) {
+                  scope_manager_->submit_jobs(left_display_frame, right_display_frame);
+                  scope_manager_->wait_all();
+                  scope_update_state_.update(scope_sample);
+                  if (scope_manager_->has_fatal_error()) {
+                    throw std::runtime_error(scope_manager_->fatal_error_message());
+                  }
+                  scope_manager_->render_all();
                 }
-                scope_manager_->render_all();
               }
 
               refresh_time_deque.push_back(-display_refresh_timer.us_until_target());
             } else {
               sleep_for_ms(refresh_time_deque.average() / 1000);
+            }
+
+            if (config_.native_hdr && scope_manager_->has_any()) {
+              service_native_hdr_scope(left_display_frame, right_display_frame, scope_window_roi, forward_navigate_frames, display_repaint_gate);
             }
 
             ui_refresh_performed = true;
@@ -1817,6 +1924,8 @@ void VideoCompare::compare() {
             const double refresh_time_us = static_cast<double>(refresh_time_deque.average());
 
             next_refresh_at += std::max(1.0 + (frame_number - next_refresh_frame_number), refresh_time_us / target_time_us);
+          } else if (config_.native_hdr && scope_manager_->has_any()) {
+            service_native_hdr_scope(left_display_frame, right_display_frame, scope_window_roi, forward_navigate_frames, false);
           }
 
           // check if sleeping is the best option for accurate playback by taking the average refresh time into account

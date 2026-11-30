@@ -392,7 +392,7 @@ Display::Display(const int display_number,
       std::cout << "SDL SDR white level:   " << sdl_sdr_white_level_ << " (normalized HUD scale; not nits)" << std::endl;
       std::cout << "Renderer HDR headroom: " << hdr_status.hdr_headroom << " x SDR white" << std::endl;
     }
-    set_pending_message("Native HDR: HUD/pixel readout/screenshots/scopes are not HDR-accurate");
+    set_pending_message("Native HDR: HUD/pixel readout/screenshots are not HDR-accurate; F3=WIP Y nits waveform (pre-display)");
   }
   // Use native drawable pixels. Setting SDL's logical size would also remap
   // mouse events to drawable coordinates, while input expects window coordinates.
@@ -1265,6 +1265,17 @@ bool Display::reject_native_hdr_unsupported_action(const std::string& action) {
     return false;
   }
   notify_user(action + " is not available in native HDR mode");
+  return true;
+}
+
+bool Display::reject_native_hdr_scope(const ScopeWindow::Type type) {
+  if (!native_hdr_) {
+    return false;
+  }
+  if (type == ScopeWindow::Type::Waveform) {
+    return false;
+  }
+  notify_user("Only the HDR luminance waveform scope (F3) is available in native HDR mode");
   return true;
 }
 
@@ -3826,7 +3837,7 @@ void Display::handle_event(const SDL_Event& event) {
           set_buffer_play_loop_mode(buffer_play_loop_mode_ != Loop::ForwardOnly ? Loop::ForwardOnly : Loop::Off);
           break;
         case SDLK_F1:
-          if (reject_native_hdr_unsupported_action("Scopes")) {
+          if (reject_native_hdr_scope(ScopeWindow::Type::Histogram)) {
             break;
           }
           toggle_scope_window_requested_[ScopeWindow::index(ScopeWindow::Type::Histogram)] = true;
@@ -3834,7 +3845,7 @@ void Display::handle_event(const SDL_Event& event) {
         case SDLK_1:
         case SDLK_KP_1:
           if (is_shift_down) {
-            if (!reject_native_hdr_unsupported_action("Scopes")) {
+            if (!reject_native_hdr_scope(ScopeWindow::Type::Histogram)) {
               toggle_scope_window_requested_[ScopeWindow::index(ScopeWindow::Type::Histogram)] = true;
             }
           } else {
@@ -3842,7 +3853,7 @@ void Display::handle_event(const SDL_Event& event) {
           }
           break;
         case SDLK_F2:
-          if (reject_native_hdr_unsupported_action("Scopes")) {
+          if (reject_native_hdr_scope(ScopeWindow::Type::Vectorscope)) {
             break;
           }
           toggle_scope_window_requested_[ScopeWindow::index(ScopeWindow::Type::Vectorscope)] = true;
@@ -3850,7 +3861,7 @@ void Display::handle_event(const SDL_Event& event) {
         case SDLK_2:
         case SDLK_KP_2:
           if (is_shift_down) {
-            if (!reject_native_hdr_unsupported_action("Scopes")) {
+            if (!reject_native_hdr_scope(ScopeWindow::Type::Vectorscope)) {
               toggle_scope_window_requested_[ScopeWindow::index(ScopeWindow::Type::Vectorscope)] = true;
             }
           } else {
@@ -3858,7 +3869,7 @@ void Display::handle_event(const SDL_Event& event) {
           }
           break;
         case SDLK_F3:
-          if (reject_native_hdr_unsupported_action("Scopes")) {
+          if (reject_native_hdr_scope(ScopeWindow::Type::Waveform)) {
             break;
           }
           toggle_scope_window_requested_[ScopeWindow::index(ScopeWindow::Type::Waveform)] = true;
@@ -3866,7 +3877,7 @@ void Display::handle_event(const SDL_Event& event) {
         case SDLK_3:
         case SDLK_KP_3:
           if (is_shift_down) {
-            if (!reject_native_hdr_unsupported_action("Scopes")) {
+            if (!reject_native_hdr_scope(ScopeWindow::Type::Waveform)) {
               toggle_scope_window_requested_[ScopeWindow::index(ScopeWindow::Type::Waveform)] = true;
             }
           } else {

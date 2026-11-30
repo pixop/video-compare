@@ -1,0 +1,428 @@
+#include "hdr_color.h"
+#include "hdr_luminance_waveform.h"
+#include "hdr_luminance_waveform_slice.h"
+#include <chrono>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+extern "C" {
+#include <libavutil/imgutils.h>
+}
+
+namespace {
+
+int fail(const std::string& msg) {
+  std::cerr << "FAIL: " << msg << "\n";
+  return EXIT_FAILURE;
+}
+
+uint16_t pq_sample(const float nits) {
+  const float pq = hdr_color::linear_nits_to_pq_signal(nits);
+  return static_cast<uint16_t>(std::lround(std::min(1.0F, std::max(0.0F, pq)) * 65535.0F));
+}
+
+uint16_t hlg_sample(const float signal) {
+  return static_cast<uint16_t>(std::lround(std::min(1.0F, std::max(0.0F, signal)) * 65535.0F));
+}
+
+struct FrameHolder {
+  AVFrame* frame{nullptr};
+
+  explicit FrameHolder(const int w, const int h, const AVColorTransferCharacteristic trc) {
+    frame = av_frame_alloc();
+    frame->width = w;
+    frame->height = h;
+    frame->format = AV_PIX_FMT_RGB48LE;
+    frame->color_trc = trc;
+    frame->color_range = AVCOL_RANGE_JPEG;
+    av_frame_get_buffer(frame, 32);
+  }
+
+  ~FrameHolder() { av_frame_free(&frame); }
+
+  void fill_neutral_pq(const float nits) {
+    const uint16_t s = pq_sample(nits);
+    for (int y = 0; y < frame->height; ++y) {
+      uint16_t* row = reinterpret_cast<uint16_t*>(frame->data[0] + y * frame->linesize[0]);
+      for (int x = 0; x < frame->width; ++x) {
+        row[x * 3 + 0] = s;
+        row[x * 3 + 1] = s;
+        row[x * 3 + 2] = s;
+      }
+    }
+  }
+
+  void set_pixel_pq(const int x, const int y, const float nits) {
+    const uint16_t s = pq_sample(nits);
+    uint16_t* row = reinterpret_cast<uint16_t*>(frame->data[0] + y * frame->linesize[0]);
+    row[x * 3 + 0] = s;
+    row[x * 3 + 1] = s;
+    row[x * 3 + 2] = s;
+  }
+};
+
+int test_pq_patch_y_nits() {
+  hdr_color::ensure_pq_rgb48_lut_initialized();
+  const uint16_t s = pq_sample(400.0F);
+  const float y = hdr_luminance_waveform::absolute_y_nits_from_rgb48(s, s, s, AVCOL_TRC_SMPTE2084);
+  if (std::fabs(y - 400.0F) > 2.0F) {
+    return fail("PQ neutral patch Y nits");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_hlg_neutral_y_nits() {
+  hdr_color::ensure_hlg_rgb48_lut_initialized();
+  const uint16_t s = hlg_sample(0.75F);
+  const float y = hdr_luminance_waveform::absolute_y_nits_from_rgb48(s, s, s, AVCOL_TRC_ARIB_STD_B67);
+  if (std::fabs(y - 203.0F) > 4.0F) {
+    return fail("HLG 0.75 neutral Y nits");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_both_panes_fixed_same_scale() {
+  FrameHolder left(64, 32, AVCOL_TRC_SMPTE2084);
+  FrameHolder right(64, 32, AVCOL_TRC_SMPTE2084);
+  left.fill_neutral_pq(203.0F);
+  right.fill_neutral_pq(4000.0F);
+  std::vector<uint8_t> rgb;
+  hdr_luminance_waveform::HstackLayout layout;
+  std::string title;
+  if (!hdr_luminance_waveform::build_hstack_waveform_bitmap(*left.frame, *right.frame, ConversionFit::Stretch, 64, 32, 64, 32, 0, 0, 64, 32, 128, 64, rgb, layout, title)) {
+    return fail("hstack build");
+  }
+  if (title.find("L peak=203") == std::string::npos || title.find("R peak=4000") == std::string::npos) {
+    return fail("title must label both pane peaks");
+  }
+  if (title.find("fixed 0-10k") == std::string::npos || title.find("trace~1/") == std::string::npos || title.find("peaks=full scan") == std::string::npos ||
+      title.find("WIP live") == std::string::npos) {
+    return fail("title must state fixed axis, dist stride, full peak scan, WIP live");
+  }
+  hdr_luminance_waveform::PanePlotParams params;
+  params.plot_y = 4;
+  params.plot_h = 44;
+  const int y203 = hdr_luminance_waveform::nits_to_pq_spaced_plot_y(203.0F, params);
+  const int y4k = hdr_luminance_waveform::nits_to_pq_spaced_plot_y(4000.0F, params);
+  if (y203 <= y4k) {
+    return fail("PQ-spaced axis: 203 must plot below 4000 on screen");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_black_visible_at_bottom() {
+  FrameHolder frame(32, 32, AVCOL_TRC_SMPTE2084);
+  frame.fill_neutral_pq(0.0F);
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(32, 32, 0, 0, 32, 32);
+  std::vector<uint8_t> rgb;
+  hdr_luminance_waveform::PanePlotParams params;
+  hdr_luminance_waveform::PaneStats stats;
+  hdr_luminance_waveform::raster_waveform_pane(*frame.frame, horizon, ConversionFit::Stretch, 32, 32, 96, 64, AVCOL_TRC_SMPTE2084, rgb, params, stats);
+  const int bottom_y = hdr_luminance_waveform::nits_to_pq_spaced_plot_y(0.0F, params);
+  int marks = 0;
+  for (int x = params.plot_x; x < params.plot_x + params.plot_w; ++x) {
+    const size_t idx = (static_cast<size_t>(bottom_y) * 96 + static_cast<size_t>(x)) * 3;
+    if (rgb[idx] > 100) {
+      marks++;
+    }
+  }
+  if (marks < params.plot_w / 4) {
+    return fail("black (0 nit) trace must be visible along bottom");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_native_padding_column_map() {
+  FrameHolder frame(320, 240, AVCOL_TRC_SMPTE2084);
+  frame.fill_neutral_pq(50.0F);
+  const int content_x = (320 - 64) / 2;
+  const int content_y = (240 - 64) / 2;
+  frame.set_pixel_pq(content_x + 10, content_y + 8, 800.0F);
+
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(320, 240, 0, 0, 320, 240);
+  std::vector<uint8_t> rgb;
+  hdr_luminance_waveform::PanePlotParams params;
+  hdr_luminance_waveform::PaneStats stats;
+  hdr_luminance_waveform::raster_waveform_pane(*frame.frame, horizon, ConversionFit::Native, 64, 64, 128, 64, AVCOL_TRC_SMPTE2084, rgb, params, stats);
+  if (stats.peak_nits < 750.0F) {
+    return fail("padding-excluded peak must include bright content patch");
+  }
+
+  const int canvas_x = content_x + 10;
+  const int ox = params.plot_x + hdr_luminance_waveform::canvas_x_to_plot_column(canvas_x, horizon, params.plot_w);
+  int bright_in_column = 0;
+  for (int y = params.plot_y; y < params.plot_y + params.plot_h; ++y) {
+    const size_t idx = (static_cast<size_t>(y) * 128 + static_cast<size_t>(ox)) * 3;
+    if (rgb[idx] > 200 || rgb[idx + 1] > 170) {
+      bright_in_column++;
+    }
+  }
+  if (bright_in_column < 1) {
+    return fail("canvas-aligned column for padded content");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_single_pixel_outlier_row() {
+  FrameHolder frame(64, 64, AVCOL_TRC_SMPTE2084);
+  frame.fill_neutral_pq(100.0F);
+  const int x = 20;
+  const int y = 37;
+  frame.set_pixel_pq(x, y, 1000.0F);
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(64, 64, 0, 0, 64, 64);
+  std::vector<uint8_t> rgb;
+  hdr_luminance_waveform::PanePlotParams params;
+  hdr_luminance_waveform::PaneStats stats;
+  hdr_luminance_waveform::raster_waveform_pane(*frame.frame, horizon, ConversionFit::Stretch, 64, 64, 128, 72, AVCOL_TRC_SMPTE2084, rgb, params, stats);
+  if (stats.peak_nits < 990.0F) {
+    return fail("full scan must catch single-pixel outlier");
+  }
+  const int ox = params.plot_x + hdr_luminance_waveform::canvas_x_to_plot_column(x, horizon, params.plot_w);
+  const int py = hdr_luminance_waveform::nits_to_pq_spaced_plot_y(1000.0F, params);
+  const size_t idx = (static_cast<size_t>(py) * 128 + static_cast<size_t>(ox)) * 3;
+  if (rgb[idx] < 200 && rgb[idx + 1] < 180) {
+    return fail("outlier must plot at PQ-spaced 1000 nit row");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_graticule_not_erasing_1000_nit_trace() {
+  FrameHolder frame(48, 48, AVCOL_TRC_SMPTE2084);
+  frame.fill_neutral_pq(1000.0F);
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(48, 48, 0, 0, 48, 48);
+  std::vector<uint8_t> rgb;
+  hdr_luminance_waveform::PanePlotParams params;
+  hdr_luminance_waveform::PaneStats stats;
+  hdr_luminance_waveform::raster_waveform_pane(*frame.frame, horizon, ConversionFit::Stretch, 48, 48, 96, 56, AVCOL_TRC_SMPTE2084, rgb, params, stats);
+  const int py = hdr_luminance_waveform::nits_to_pq_spaced_plot_y(1000.0F, params);
+  int bright = 0;
+  for (int x = params.plot_x; x < params.plot_x + params.plot_w; ++x) {
+    const size_t idx = (static_cast<size_t>(py) * 96 + static_cast<size_t>(x)) * 3;
+    if (rgb[idx] > 150) {
+      bright++;
+    }
+  }
+  if (bright < params.plot_w / 2) {
+    return fail("1000 nit flat field must remain visible over graticule");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_plot_y_lut_graticule() {
+  constexpr int kDefaultPlotY = 4;
+  constexpr int kDefaultPlotH = 108;
+  const int err = hdr_luminance_waveform::pq_plot_y_lut_max_graticule_error(kDefaultPlotY, kDefaultPlotH);
+  if (err > 1) {
+    return fail("PQ plot-Y LUT graticule error for nits>=16");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_low_nits_exact_plot_rows() {
+  constexpr int plot_y = 4;
+  constexpr int plot_h = 108;
+  hdr_luminance_waveform::PanePlotParams pane;
+  pane.plot_y = plot_y;
+  pane.plot_h = plot_h;
+  const int y0 = hdr_luminance_waveform::pq_spaced_plot_row_lookup(0.0F, plot_y, plot_h);
+  for (const float nits : {0.1F, 0.5F, 0.9F}) {
+    const int yn = hdr_luminance_waveform::pq_spaced_plot_row_lookup(nits, plot_y, plot_h);
+    if (yn >= y0) {
+      return fail("sub-1 nit luminance must plot above PQ black row");
+    }
+    const int exact = hdr_luminance_waveform::nits_to_pq_spaced_plot_y(nits, pane);
+    if (yn != exact) {
+      return fail("sub-16 nits must use exact PQ-Y mapping");
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
+static void set_waveform_row_slices_env(const int slices) {
+  if (slices <= 0) {
+    unsetenv("HDR_WAVEFORM_ROW_SLICES");
+    return;
+  }
+  setenv("HDR_WAVEFORM_ROW_SLICES", slices == 2 ? "2" : (slices == 4 ? "4" : "1"), 1);
+}
+
+static bool bitmaps_equal(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+  return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size()) == 0);
+}
+
+static int build_hstack_case(const AVFrame& left, const AVFrame& right, ConversionFit fit, int lcw, int lch, int rcw, int rch, int rx, int ry, int rw, int rh, int pw, int ph, std::vector<uint8_t>& rgb,
+                             std::string& title) {
+  hdr_luminance_waveform::HstackLayout layout;
+  return hdr_luminance_waveform::build_hstack_waveform_bitmap(left, right, fit, lcw, lch, rcw, rch, rx, ry, rw, rh, pw, ph, rgb, layout, title);
+}
+
+int test_row_slice_bitmap_parity() {
+  struct Scenario {
+    const char* name;
+    AVColorTransferCharacteristic trc;
+    int fw;
+    int fh;
+    ConversionFit fit;
+    int lcw;
+    int lch;
+    int rcw;
+    int rch;
+    int roi_x;
+    int roi_y;
+    int roi_w;
+    int roi_h;
+    int pane_w;
+    int pane_h;
+  };
+  const Scenario scenarios[] = {
+      {"pq_tiny", AVCOL_TRC_SMPTE2084, 64, 32, ConversionFit::Stretch, 64, 32, 64, 32, 0, 0, 64, 32, 128, 64},
+      {"pq_odd_roi", AVCOL_TRC_SMPTE2084, 96, 72, ConversionFit::Stretch, 96, 72, 96, 72, 13, 17, 55, 41, 140, 68},
+      {"pq_outlier", AVCOL_TRC_SMPTE2084, 64, 64, ConversionFit::Stretch, 64, 64, 64, 64, 0, 0, 64, 64, 128, 72},
+      {"pq_native_pad", AVCOL_TRC_SMPTE2084, 320, 240, ConversionFit::Native, 64, 64, 64, 64, 0, 0, 320, 240, 128, 64},
+      {"pq_slice_rows", AVCOL_TRC_SMPTE2084, 512, 300, ConversionFit::Stretch, 512, 300, 512, 300, 0, 0, 512, 300, 256, 96},
+      {"hlg_slice_rows", AVCOL_TRC_ARIB_STD_B67, 512, 300, ConversionFit::Stretch, 512, 300, 512, 300, 0, 0, 512, 300, 256, 96},
+  };
+
+  for (const Scenario& sc : scenarios) {
+    FrameHolder left(sc.fw, sc.fh, sc.trc);
+    FrameHolder right(sc.fw, sc.fh, sc.trc);
+    left.fill_neutral_pq(sc.trc == AVCOL_TRC_SMPTE2084 ? 203.0F : 400.0F);
+    right.fill_neutral_pq(sc.trc == AVCOL_TRC_SMPTE2084 ? 1000.0F : 700.0F);
+    if (std::strcmp(sc.name, "pq_outlier") == 0) {
+      left.set_pixel_pq(20, 37, 1000.0F);
+    }
+    if (std::strcmp(sc.name, "pq_native_pad") == 0) {
+      const int cx = (sc.fw - 64) / 2;
+      const int cy = (sc.fh - 64) / 2;
+      left.set_pixel_pq(cx + 10, cy + 8, 800.0F);
+    }
+
+    std::vector<uint8_t> reference;
+    std::string title;
+    set_waveform_row_slices_env(0);
+      if (!build_hstack_case(*left.frame, *right.frame, sc.fit, sc.lcw, sc.lch, sc.rcw, sc.rch, sc.roi_x, sc.roi_y, sc.roi_w, sc.roi_h, sc.pane_w, sc.pane_h, reference, title)) {
+      return fail(std::string("slice parity reference build: ") + sc.name);
+    }
+    for (const int slices : {2, 4}) {
+      std::vector<uint8_t> candidate;
+      set_waveform_row_slices_env(slices);
+      if (!build_hstack_case(*left.frame, *right.frame, sc.fit, sc.lcw, sc.lch, sc.rcw, sc.rch, sc.roi_x, sc.roi_y, sc.roi_w, sc.roi_h, sc.pane_w, sc.pane_h, candidate, title)) {
+        return fail(std::string("slice parity build: ") + sc.name);
+      }
+      if (!bitmaps_equal(reference, candidate)) {
+        return fail(std::string("row-slice bitmap mismatch vs serial: ") + sc.name + " slices=" + std::to_string(slices));
+      }
+    }
+  }
+  unsetenv("HDR_WAVEFORM_ROW_SLICES");
+  return EXIT_SUCCESS;
+}
+
+int test_invalid_transfer() {
+  FrameHolder left(16, 16, AVCOL_TRC_UNSPECIFIED);
+  FrameHolder right(16, 16, AVCOL_TRC_SMPTE2084);
+  left.fill_neutral_pq(100.0F);
+  right.fill_neutral_pq(100.0F);
+  std::vector<uint8_t> rgb;
+  hdr_luminance_waveform::HstackLayout layout;
+  std::string title;
+  if (hdr_luminance_waveform::build_hstack_waveform_bitmap(*left.frame, *right.frame, ConversionFit::Stretch, 16, 16, 16, 16, 0, 0, 16, 16, 64, 32, rgb, layout, title)) {
+    return fail("invalid transfer must fail closed");
+  }
+  return EXIT_SUCCESS;
+}
+
+int bench_4k_if_requested() {
+  if (std::getenv("HDR_WAVEFORM_BENCH") == nullptr) {
+    return EXIT_SUCCESS;
+  }
+  auto make_frame = [](const int w, const int h, const AVColorTransferCharacteristic trc) {
+    FrameHolder holder(w, h, trc);
+    for (int y = 0; y < h; ++y) {
+      uint16_t* row = reinterpret_cast<uint16_t*>(holder.frame->data[0] + y * holder.frame->linesize[0]);
+      for (int x = 0; x < w; ++x) {
+        const uint16_t v = static_cast<uint16_t>((x * 19 + y * 37) ^ (x << 2));
+        row[x * 3 + 0] = v;
+        row[x * 3 + 1] = static_cast<uint16_t>(v ^ 0x2c17U);
+        row[x * 3 + 2] = static_cast<uint16_t>((v >> 3) ^ 0x6a31U);
+      }
+    }
+    return holder;
+  };
+  FrameHolder pq_left = make_frame(3840, 2160, AVCOL_TRC_SMPTE2084);
+  FrameHolder pq_right = make_frame(3840, 2160, AVCOL_TRC_SMPTE2084);
+  FrameHolder hlg_left = make_frame(3840, 2160, AVCOL_TRC_ARIB_STD_B67);
+  FrameHolder hlg_right = make_frame(3840, 2160, AVCOL_TRC_ARIB_STD_B67);
+  std::vector<uint8_t> rgb;
+  hdr_luminance_waveform::HstackLayout layout;
+  std::string title;
+  auto run_with_slices = [&](const AVFrame& l, const AVFrame& r, const char* tag, const int slices) {
+    set_waveform_row_slices_env(slices);
+    for (int i = 0; i < 2; ++i) {
+      hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, 3840, 2160, 3840, 2160, 0, 0, 3840, 2160, 512, 128, rgb, layout, title);
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    const int reps = 3;
+    for (int i = 0; i < reps; ++i) {
+      hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, 3840, 2160, 3840, 2160, 0, 0, 3840, 2160, 512, 128, rgb, layout, title);
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / static_cast<double>(reps);
+    const char* slice_tag = slices <= 0 ? "serial" : (slices == 2 ? "slices2" : "slices4");
+    std::cout << "BENCH " << tag << " 3840x2160 hstack " << slice_tag << ": " << ms << " ms (" << title << ")\n";
+  };
+  for (const int slices : {0, 2, 4}) {
+    run_with_slices(*pq_left.frame, *pq_right.frame, "PQ", slices);
+    run_with_slices(*hlg_left.frame, *hlg_right.frame, "HLG", slices);
+  }
+  set_waveform_row_slices_env(0);
+  const auto idle0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 120; ++i) {
+    (void)i;
+  }
+  const auto idle1 = std::chrono::steady_clock::now();
+  const double idle_ms = std::chrono::duration<double, std::milli>(idle1 - idle0).count();
+  const auto scope0 = std::chrono::steady_clock::now();
+  hdr_luminance_waveform::build_hstack_waveform_bitmap(*pq_left.frame, *pq_right.frame, ConversionFit::Stretch, 3840, 2160, 3840, 2160, 0, 0, 3840, 2160, 512, 128, rgb, layout, title);
+  const auto scope1 = std::chrono::steady_clock::now();
+  const double scope_ms = std::chrono::duration<double, std::milli>(scope1 - scope0).count();
+  std::cout << "BENCH stand-in Linux: idle-loop " << idle_ms << " ms vs single 4K PQ raster(serial) " << scope_ms << " ms (not Mac/Win playback pacing)\n";
+  unsetenv("HDR_WAVEFORM_ROW_SLICES");
+  return EXIT_SUCCESS;
+}
+
+}  // namespace
+
+int main() {
+  const struct {
+    const char* name;
+    int (*fn)();
+  } cases[] = {
+      {"pq_patch", test_pq_patch_y_nits},
+      {"hlg_neutral", test_hlg_neutral_y_nits},
+      {"same_scale_lr", test_both_panes_fixed_same_scale},
+      {"black_bottom", test_black_visible_at_bottom},
+      {"padding_map", test_native_padding_column_map},
+      {"outlier_pixel", test_single_pixel_outlier_row},
+      {"graticule_1k", test_graticule_not_erasing_1000_nit_trace},
+      {"lut_graticule", test_plot_y_lut_graticule},
+      {"low_nits_exact", test_low_nits_exact_plot_rows},
+      {"invalid_trc", test_invalid_transfer},
+      {"row_slice_parity", test_row_slice_bitmap_parity},
+  };
+  if (bench_4k_if_requested() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  for (const auto& c : cases) {
+    if (c.fn() != EXIT_SUCCESS) {
+      std::cerr << "in " << c.name << "\n";
+      return EXIT_FAILURE;
+    }
+  }
+  std::cout << "test_hdr_luminance_waveform: OK\n";
+  std::cout << "  axis: fixed 0-10k PQ-Y LUT; peaks=full scan; trace capped ~540 rows/pane\n";
+  std::cout << "  interactive HDR waveform on macOS/Windows: hardware-unverified\n";
+  return EXIT_SUCCESS;
+}

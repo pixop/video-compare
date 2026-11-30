@@ -75,6 +75,21 @@ tests/test_hdr_pixel_readout$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_hdr_luminance_metrics$(EXE): src/hdr_luminance_metrics.o src/hdr_color.o src/hdr_metadata.o src/core_types.o
 tests/test_hdr_luminance_metrics$(EXE): TEST_LIBS = $(LDLIBS)
 
+tests/test_hdr_luminance_waveform$(EXE): src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_color.o src/hdr_metadata.o src/core_types.o
+tests/test_hdr_luminance_waveform$(EXE): TEST_LIBS = $(LDLIBS)
+
+tests/test_hdr_scope_job$(EXE): src/hdr_scope_job.o src/core_types.o
+tests/test_hdr_scope_job$(EXE): TEST_LIBS = $(LDLIBS)
+
+tests/test_hdr_native_scope_mailbox$(EXE): src/hdr_scope_job.o src/core_types.o
+tests/test_hdr_native_scope_mailbox$(EXE): TEST_LIBS = $(LDLIBS)
+
+tests/test_hdr_native_scope_acceptance$(EXE): src/hdr_native_scope_acceptance.o src/hdr_scope_job.o src/core_types.o
+tests/test_hdr_native_scope_acceptance$(EXE): TEST_LIBS = $(LDLIBS)
+
+tests/test_hdr_scope_async_stress$(EXE): src/hdr_scope_job.o src/core_types.o
+tests/test_hdr_scope_async_stress$(EXE): TEST_LIBS = $(LDLIBS) -pthread
+
 tests/test_hdr_metadata$(EXE): tests/test_hdr_metadata.o src/hdr_metadata.o src/core_types.o
 tests/test_hdr_metadata$(EXE): TEST_LIBS = $(LDLIBS)
 

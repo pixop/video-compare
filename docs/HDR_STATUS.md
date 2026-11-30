@@ -6,9 +6,11 @@
 - Decoder/filter tags: BT.2020 primaries, `bt2020nc`, PQ (`smpte2084`) or HLG (`arib-std-b67`); BT.2020 CL rejected.
 - `FormatConverter` with `hdr_force_full_range_rgb_output`: limited-range YUV → **full-range RGB48** with preserved transfer metadata (`tests/test_hdr_yuv_fixture`).
 - Per-input presentation to absolute linear nits, then BT.2020→709 and **platform scRGB content white** (80 nits Windows nominal; 100 nits macOS nominal) for `SDL_PIXELFORMAT_RGBA64_FLOAT` upload.
-- BT.2100 HLG inverse OETF + OOTF at 1000 nits reference peak (`hdr_color`; 0.75 signal → ~203 nits in unit tests).
+- BT.2100 HLG per Table 5: inverse OETF per channel (65536-entry LUT), **one** OOTF gain `1000·Y_scene^0.2` on RGB with `Y_scene=0.2627R+0.678G+0.059B` scene-linear (`hdr_rgb48_pixel_to_display_linear_nits` shared by picker, renderer, metrics). Neutral 0.75 → ~203 nits; saturated (0.75,0,0) → **~40.85** Y nits (not ~53 from per-channel gamma).
 - Fail-closed runtime on Linux: native `--hdr` requires D3D11 or Metal renderer and HDR on renderer, window, and display (`hdr_native::require_viable_native_hdr_output`).
-- SDR-referred overlay metrics (PSNR/SSIM/VMAF) blocked in native HDR mode.
+- **M** in native HDR: **PQ luminance PSNR / SSIM** only (BT.2020 linear Y nits → shared PQ domain; luma-only, peak=1; VMAF n/a — no HDR libvmaf). Computed **on M key only** (not each playback frame), with strided subsample capped ~1920×1080 printed as `@WxH`. SDR **M** unchanged (PSNR/SSIM/VMAF on display codes).
+- **P** pixel readout in native HDR: RGB48 post-conversion samples, per-side PQ/HLG, BT.2020 photometric `Yvideo` in nits (pre-OS texture/scRGB; not panel-measured), signed `dY(L-R)` when both sides hit valid content pixels (`tests/test_hdr_pixel_readout`).
+- **F3** native HDR **WIP live luminance waveform** (persistent async worker **without ScopeWindow** on worker thread; **AVFrame ref** job snapshot → result mailbox with **epoch + monotonic submit_seq**; while **playing**, main accepts latest **current-epoch** result without exact frame-key match (paused/step still requires keys); scope **SDL present** only on new bitmap/title/resize/expose (native waveform renderer **without vsync**); close/reopen **invalidate** without `join`; main never **wait_all** during playback; **~4 Hz** submit while playing; worker raster still **~120–240 ms** for 4K hstack). Histogram/vectorscope (F1/F2) disabled in `--hdr` (`tests/test_hdr_luminance_waveform`, `tests/test_hdr_scope_job`, `tests/test_hdr_native_scope_mailbox`, `tests/test_hdr_native_scope_acceptance`, `tests/test_hdr_scope_async_stress`).
 
 ## SDL 3.4.20 backend audit (source-only)
 
@@ -23,5 +25,6 @@ Set `SDL34_SOURCE` to an SDL 3.4.20 source checkout when running `make check` to
 | Linux interactive `--hdr` | Expected startup failure (no D3D11/Metal + HDR display). |
 | Mixed PQ + HLG compare | Rejected at qualification. |
 | Per-input mixed reference peaks (HLG) | Single `kHlgReferencePeakNits` (1000) for OOTF; no per-file override yet. |
-| HDR objective metrics | Intentionally unavailable; not HDR-referred. |
+| HDR VMAF | Not implemented (libvmaf lacks HDR color metadata). PQ luminance PSNR/SSIM only. |
+| HDR vectorscope / histogram | Not implemented; legacy FFmpeg scopes would misread RGB48/scRGB. |
 | Visual E2E on real HDR panels | Requires Win/mac hardware. |

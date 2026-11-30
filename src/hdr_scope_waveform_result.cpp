@@ -1,0 +1,48 @@
+#include "hdr_scope_waveform_result.h"
+#include "hdr_luminance_waveform.h"
+#include "hdr_scope_job.h"
+#include "scope_window.h"
+
+namespace hdr_scope_job {
+
+namespace {
+
+ScopeWindow::Roi clamp_roi_to_frame(const ScopeWindow::Roi& roi, const int frame_w, const int frame_h) {
+  if (frame_w <= 0 || frame_h <= 0) {
+    return {0, 0, 0, 0};
+  }
+  const int x = std::max(0, std::min(roi.x, frame_w - 1));
+  const int y = std::max(0, std::min(roi.y, frame_h - 1));
+  const int w = std::max(1, std::min(roi.w, frame_w - x));
+  const int h = std::max(1, std::min(roi.h, frame_h - y));
+  return {x, y, w, h};
+}
+
+}  // namespace
+
+bool rasterize_native_hdr_waveform(const NativeHdrWaveformJob& job, NativeHdrWaveformResult& out) {
+  out = NativeHdrWaveformResult{};
+  out.epoch = job.epoch;
+  out.submit_seq = job.submit_seq;
+  out.left_key = job.left_key;
+  out.right_key = job.right_key;
+  if (job.left.frame == nullptr || job.right.frame == nullptr || !job_roi_valid(job)) {
+    return false;
+  }
+  const ScopeWindow::Roi job_roi{job.roi_x, job.roi_y, job.roi_w, job.roi_h};
+  const ScopeWindow::Roi roi_effective = clamp_roi_to_frame(job_roi, job.left.frame->width, job.left.frame->height);
+  if (roi_effective.w <= 0 || roi_effective.h <= 0) {
+    return false;
+  }
+  hdr_luminance_waveform::HstackLayout layout;
+  if (!hdr_luminance_waveform::build_hstack_waveform_bitmap(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, roi_effective.x,
+                                                            roi_effective.y, roi_effective.w, roi_effective.h, job.pane_width, job.pane_height, out.rgb, layout, out.title_suffix)) {
+    return false;
+  }
+  out.width = layout.out_width;
+  out.height = layout.out_height;
+  out.ok = true;
+  return true;
+}
+
+}  // namespace hdr_scope_job

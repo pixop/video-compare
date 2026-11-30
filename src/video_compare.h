@@ -162,6 +162,10 @@ class VideoCompare {
 
   void dump_debug_info(const int frame_number, const int64_t effective_right_time_shift, const int average_refresh_time);
 
+  void invalidate_native_hdr_scope();
+  void sync_native_hdr_roi_invalid(const ScopeWindow::Roi& roi);
+  void service_native_hdr_scope(const AVFrame* left_display_frame, const AVFrame* right_display_frame, const ScopeWindow::Roi& scope_window_roi, int forward_navigate_frames, bool allow_new_submit);
+
   void compare();
 
  private:
@@ -245,6 +249,12 @@ class VideoCompare {
 
   std::unique_ptr<ScopeManager> scope_manager_;
   ScopeUpdateState scope_update_state_;
+  int64_t last_native_hdr_scope_submit_us_{0};
+  bool last_scope_roi_valid_{true};
+  bool last_scope_swap_left_right_{false};
+  bool last_native_hdr_scope_playing_{false};
+  ScopeWindow::Roi last_native_hdr_scope_roi_{0, 0, 0, 0};
+  bool last_native_hdr_scope_roi_tracked_{false};
 
   std::vector<std::thread> stages_;
 

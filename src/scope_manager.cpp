@@ -29,11 +29,12 @@ static ScopeColorMode get_scope_color_mode(const ScopesConfig& config, const Sco
   return config.color_modes.histogram;
 }
 
-static std::unique_ptr<ScopeWindow> make_scope_window(const ScopesConfig& config, bool use_10_bpc, int display_number, ScopeWindow::Type type) {
-  return std::make_unique<ScopeWindow>(type, config.width / 2, config.height, config.always_on_top, display_number, use_10_bpc, get_scope_color_mode(config, type), get_scope_filter_options(config, type));
+static std::unique_ptr<ScopeWindow> make_scope_window(const ScopesConfig& config, bool use_10_bpc, int display_number, ScopeWindow::Type type, bool native_hdr) {
+  return std::make_unique<ScopeWindow>(type, config.width / 2, config.height, config.always_on_top, display_number, use_10_bpc, get_scope_color_mode(config, type), get_scope_filter_options(config, type), native_hdr);
 }
 
-ScopeManager::ScopeManager(const ScopesConfig& config, const bool use_10_bpc, const int display_number) : use_10_bpc_(use_10_bpc), display_number_(display_number), config_(config) {
+ScopeManager::ScopeManager(const ScopesConfig& config, const bool use_10_bpc, const int display_number, const bool native_hdr)
+    : use_10_bpc_(use_10_bpc), display_number_(display_number), native_hdr_(native_hdr), config_(config) {
   auto maybe_add = [&](const bool enabled, const ScopeWindow::Type type) {
     if (!enabled) {
       return;
@@ -46,9 +47,15 @@ ScopeManager::ScopeManager(const ScopesConfig& config, const bool use_10_bpc, co
   maybe_add(config.histogram, ScopeWindow::Type::Histogram);
   maybe_add(config.vectorscope, ScopeWindow::Type::Vectorscope);
   maybe_add(config.waveform, ScopeWindow::Type::Waveform);
+  if (native_hdr_) {
+    ensure_native_hdr_waveform_worker();
+  }
 }
 
 ScopeManager::~ScopeManager() {
+  if (native_hdr_) {
+    shutdown_native_hdr_waveform_worker();
+  }
   for (size_t idx = 0; idx < ScopeWindow::kNumScopes; ++idx) {
     stop_worker(idx);
     destroy_window(idx);
@@ -102,6 +109,18 @@ void ScopeManager::set_roi(const ScopeWindow::Roi& roi) {
   for (auto& window : windows_) {
     if (window) {
       window->set_roi(roi);
+    }
+  }
+}
+
+void ScopeManager::set_native_hdr_sampling(const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w, const int right_content_h) {
+  if (!native_hdr_) {
+    return;
+  }
+  const ScopeWindow::NativeHdrSampling sampling{fit, left_content_w, left_content_h, right_content_w, right_content_h};
+  for (auto& window : windows_) {
+    if (window) {
+      window->set_native_hdr_sampling(sampling);
     }
   }
 }
@@ -180,7 +199,7 @@ bool ScopeManager::has_any() const {
 }
 
 void ScopeManager::create_window(const size_t idx) {
-  windows_[idx] = make_scope_window(config_, use_10_bpc_, display_number_, ScopeWindow::type_for_index(idx));
+  windows_[idx] = make_scope_window(config_, use_10_bpc_, display_number_, ScopeWindow::type_for_index(idx), native_hdr_);
 }
 
 void ScopeManager::destroy_window(const size_t idx) {
@@ -189,6 +208,10 @@ void ScopeManager::destroy_window(const size_t idx) {
 
 void ScopeManager::start_worker(const size_t idx) {
   if (workers_[idx]) {
+    return;
+  }
+  if (native_hdr_ && idx == ScopeWindow::index(ScopeWindow::Type::Waveform)) {
+    ensure_native_hdr_waveform_worker();
     return;
   }
   workers_[idx] = std::make_unique<WorkerState>();
@@ -235,6 +258,10 @@ void ScopeManager::start_worker(const size_t idx) {
 }
 
 void ScopeManager::stop_worker(const size_t idx) {
+  if (native_hdr_ && idx == ScopeWindow::index(ScopeWindow::Type::Waveform)) {
+    invalidate_native_hdr_waveform_for_close();
+    return;
+  }
   auto& worker_state_ptr = workers_[idx];
   if (!worker_state_ptr) {
     return;

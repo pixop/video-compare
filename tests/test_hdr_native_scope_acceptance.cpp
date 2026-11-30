@@ -1,0 +1,167 @@
+#include "hdr_native_scope_acceptance.h"
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <thread>
+
+static int fail(const char* msg) {
+  std::cerr << "FAIL: " << msg << "\n";
+  return EXIT_FAILURE;
+}
+
+static hdr_scope_job::NativeHdrResultAcceptance make_acceptance(const bool playing, const uint64_t epoch, const uint64_t last_applied, const std::string& left, const std::string& right, const int64_t now_us) {
+  hdr_scope_job::NativeHdrResultAcceptance acceptance;
+  acceptance.playing = playing;
+  acceptance.live_epoch = epoch;
+  acceptance.last_applied_submit_seq = last_applied;
+  acceptance.expected_left_key = &left;
+  acceptance.expected_right_key = &right;
+  acceptance.now_us = now_us;
+  acceptance.playing_max_result_age_us = 0;
+  return acceptance;
+}
+
+static int test_play_accepts_stale_keys_current_epoch() {
+  const std::string live_left = "L60";
+  const std::string live_right = "R60";
+  hdr_scope_job::NativeHdrWaveformResult result;
+  result.ok = true;
+  result.epoch = 2;
+  result.submit_seq = 9;
+  result.left_key = "L1";
+  result.right_key = "R1";
+  const auto acceptance = make_acceptance(true, 2, 8, live_left, live_right, 0);
+  if (!hdr_scope_job::accept_native_hdr_waveform_result(result, acceptance)) {
+    return fail("playing must accept latest epoch result despite stale frame keys");
+  }
+  return EXIT_SUCCESS;
+}
+
+static int test_play_rejects_old_epoch() {
+  hdr_scope_job::NativeHdrWaveformResult result;
+  result.ok = true;
+  result.epoch = 1;
+  result.submit_seq = 10;
+  result.left_key = "L";
+  result.right_key = "R";
+  const std::string left = "L";
+  const std::string right = "R";
+  const auto acceptance = make_acceptance(true, 2, 0, left, right, 0);
+  if (hdr_scope_job::accept_native_hdr_waveform_result(result, acceptance)) {
+    return fail("playing must reject old epoch");
+  }
+  return EXIT_SUCCESS;
+}
+
+static int test_paused_requires_exact_keys() {
+  const std::string expect_left = "Lpause";
+  const std::string expect_right = "Rpause";
+  hdr_scope_job::NativeHdrWaveformResult good;
+  good.ok = true;
+  good.epoch = 3;
+  good.submit_seq = 4;
+  good.left_key = expect_left;
+  good.right_key = expect_right;
+  auto acceptance = make_acceptance(false, 3, 3, expect_left, expect_right, 0);
+  if (!hdr_scope_job::accept_native_hdr_waveform_result(good, acceptance)) {
+    return fail("paused must accept matching keys");
+  }
+  hdr_scope_job::NativeHdrWaveformResult wrong_keys = good;
+  wrong_keys.submit_seq = 5;
+  wrong_keys.left_key = "other";
+  if (hdr_scope_job::accept_native_hdr_waveform_result(wrong_keys, acceptance)) {
+    return fail("paused must reject wrong frame keys");
+  }
+  return EXIT_SUCCESS;
+}
+
+static int test_rejects_retrograde_sequence() {
+  const std::string left = "L";
+  const std::string right = "R";
+  hdr_scope_job::NativeHdrWaveformResult result;
+  result.ok = true;
+  result.epoch = 1;
+  result.submit_seq = 4;
+  result.left_key = left;
+  result.right_key = right;
+  const auto acceptance = make_acceptance(true, 1, 6, left, right, 0);
+  if (hdr_scope_job::accept_native_hdr_waveform_result(result, acceptance)) {
+    return fail("must reject retrograde submit_seq");
+  }
+  return EXIT_SUCCESS;
+}
+
+static int test_60fps_simulation_with_200ms_raster() {
+  const uint64_t epoch = 1;
+  uint64_t last_applied = 0;
+  const int64_t frame_period_us = 16667;
+  const int frame_count = 60;
+  const int64_t raster_delay_us = 200000;
+  int64_t now_us = 1000000;
+
+  uint64_t submit_seq = 0;
+  const int submitted_at_frame = 5;
+  for (int frame = 0; frame < frame_count; ++frame) {
+    const std::string left = "L" + std::to_string(frame);
+    const std::string right = "R" + std::to_string(frame);
+    if (frame == submitted_at_frame) {
+      ++submit_seq;
+    }
+    if (frame == submitted_at_frame + 12) {
+      hdr_scope_job::NativeHdrWaveformResult result;
+      result.ok = true;
+      result.epoch = epoch;
+      result.submit_seq = submit_seq;
+      result.left_key = "L" + std::to_string(submitted_at_frame);
+      result.right_key = "R" + std::to_string(submitted_at_frame);
+      result.completed_at_us = now_us - raster_delay_us;
+      const auto acceptance = make_acceptance(true, epoch, last_applied, left, right, now_us);
+      if (!hdr_scope_job::accept_native_hdr_waveform_result(result, acceptance)) {
+        return fail("200ms-late playing result should still apply at current epoch");
+      }
+      last_applied = result.submit_seq;
+    }
+    now_us += frame_period_us;
+  }
+  if (last_applied != submit_seq) {
+    return fail("simulation must apply raster result while advancing at 60fps");
+  }
+  return EXIT_SUCCESS;
+}
+
+static int test_submit_gate_decoupled_from_poll() {
+  if (hdr_scope_job::native_hdr_submit_allowed(false, true, false, true)) {
+    return fail("submit must not run when display repaint gate is false");
+  }
+  if (hdr_scope_job::native_hdr_submit_allowed(false, true, true, true)) {
+    return fail("submit must stay gated when display repaint gate is false even on pause edge");
+  }
+  if (!hdr_scope_job::native_hdr_submit_allowed(true, true, false, true)) {
+    return fail("submit allowed when display refreshed and scope changed");
+  }
+  return EXIT_SUCCESS;
+}
+
+int main() {
+  if (test_submit_gate_decoupled_from_poll() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_play_accepts_stale_keys_current_epoch() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_play_rejects_old_epoch() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_paused_requires_exact_keys() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_rejects_retrograde_sequence() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_60fps_simulation_with_200ms_raster() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  std::cout << "test_hdr_native_scope_acceptance: OK\n";
+  return EXIT_SUCCESS;
+}

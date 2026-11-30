@@ -33,8 +33,8 @@ void validate_native_hdr_cli_options(const VideoCompareConfig& config) {
   if (config.start_in_subtraction_mode) {
     throw std::runtime_error{"--hdr does not support starting in subtraction mode"};
   }
-  if (config.scopes.histogram || config.scopes.vectorscope || config.scopes.waveform) {
-    throw std::runtime_error{"--hdr does not support scope windows at launch"};
+  if (config.scopes.histogram || config.scopes.vectorscope) {
+    throw std::runtime_error{"--hdr does not support histogram or vectorscope at launch (F3 HDR waveform only)"};
   }
 
   const auto reject_tone_map = [&](const InputVideo& video) {
