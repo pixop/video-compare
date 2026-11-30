@@ -423,6 +423,16 @@ bool VideoFilterer::receive(AVFrame* filtered_frame) {
   }
   ffmpeg::check(ret);
 
+  if (native_hdr_presentation_ && filtered_frame->color_trc == AVCOL_TRC_UNSPECIFIED) {
+    // A filter may drop the tag. Restore this input's qualified transfer,
+    // rather than letting a mixed session interpret an untagged HLG frame as PQ.
+    if (dynamic_range_ == DynamicRange::HLG) {
+      filtered_frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
+    } else if (dynamic_range_ == DynamicRange::PQ) {
+      filtered_frame->color_trc = AVCOL_TRC_SMPTE2084;
+    }
+  }
+
   // convert PTS and duration to microseconds
   filtered_frame->pts = av_rescale_q(filtered_frame->pts, av_buffersink_get_time_base(buffersink_ctx_), AV_R_MICROSECONDS) - demuxer_->video_start_time();
   ffmpeg::frame_duration(filtered_frame) = av_rescale_q(ffmpeg::frame_duration(filtered_frame), time_base_, AV_R_MICROSECONDS);

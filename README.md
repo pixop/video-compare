@@ -197,8 +197,9 @@ The same option works with two BT.2020 HLG videos. HLG uses a 1,000-nit referenc
 
 Native HDR is a work in progress. It requires an HDR-capable display and the Metal renderer
 on macOS or the Direct3D 11 renderer on Windows. The option enables 10-bit processing and
-sets `-T off` by default. All inputs must use the same transfer function: PQ and HLG
-cannot be mixed, and SDR inputs are not accepted with `--hdr`. Native HDR output still
+sets `-T off` by default. PQ and HLG may be mixed in the same session. Each input is
+converted to the same linear-light display space; HLG uses the 1,000-nit reference
+on its side. SDR inputs are not accepted with `--hdr`. Native HDR output still
 needs testing on real hardware. See [HDR status](docs/HDR_STATUS.md) for current limitations.
 
 In native HDR, press `0` (or start with `-S`) to show absolute linear-light differences on
@@ -208,7 +209,8 @@ modes set the scale from the sampled 99th percentile of whole-frame differences.
 `U` to compare luminance only.
 
 In native HDR, `F` saves the two source frames as 16-bit HDR PNGs with BT.2020 PQ or HLG
-tags. `Shift+F` exports a selected area. A composited screenshot with the HUD is not saved
+tags. `Shift+F` exports a selected area. A mixed PQ/HLG pair produces two separately tagged
+cutouts, without a combined PNG. A composited screenshot with the HUD is not saved
 in HDR mode. Export requires an FFmpeg PNG encoder that supports `cICP`.
 
 ## Configuration file

@@ -50,7 +50,7 @@ void validate_native_hdr_cli_options(const VideoCompareConfig& config) {
   }
 
   if (1 + config.right_videos.size() < 2) {
-    throw std::runtime_error{"--hdr requires at least two HDR10 inputs"};
+    throw std::runtime_error{"--hdr requires at least two HDR inputs"};
   }
 }
 
@@ -101,8 +101,6 @@ void qualify_hdr10_inputs(const VideoCompareConfig& config, const std::map<Side,
     return;
   }
 
-  AVColorTransferCharacteristic session_trc = AVCOL_TRC_UNSPECIFIED;
-
   const auto qualify_one = [&](const Side& side, const InputVideo& input) {
     const auto it = decoders.find(side);
     if (it == decoders.end() || it->second == nullptr) {
@@ -110,11 +108,6 @@ void qualify_hdr10_inputs(const VideoCompareConfig& config, const std::map<Side,
     }
     const hdr_metadata::EffectiveHdr10Tags tags = effective_hdr10_tags(*it->second, input);
     hdr_metadata::validate_effective_native_hdr_tags(input.side_description, tags);
-    if (session_trc == AVCOL_TRC_UNSPECIFIED) {
-      session_trc = tags.trc;
-    } else if (tags.trc != session_trc) {
-      throw std::runtime_error{"--hdr requires the same HDR transfer on all inputs (do not mix PQ and HLG)"};
-    }
   };
 
   qualify_one(LEFT, config.left);

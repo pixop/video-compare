@@ -2624,11 +2624,10 @@ void Display::commit_crop_selection_for_copy() {
 }
 
 void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right_frame, const SDL_Rect& selection_rect) {
-  if (native_hdr_ && (left_frame->color_trc != right_frame->color_trc || left_frame->color_primaries != right_frame->color_primaries ||
-                      left_frame->color_range != right_frame->color_range)) {
-    notify_user("Could not save HDR cutouts with mismatched color tags");
-    return;
-  }
+  // PNG has one transfer/primaries/range description for the entire image.
+  const bool combine = !native_hdr_ ||
+                       (left_frame->color_trc == right_frame->color_trc && left_frame->color_primaries == right_frame->color_primaries &&
+                        left_frame->color_range == right_frame->color_range);
   std::atomic_bool error_occurred(false);
 
   // Lambda for creating and initializing frames
@@ -2647,7 +2646,7 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
 
   AVFrame* left_selected = create_frame(selection_rect.w, selection_rect.h, left_frame);
   AVFrame* right_selected = create_frame(selection_rect.w, selection_rect.h, right_frame);
-  AVFrame* concatenated = create_frame(selection_rect.w * 2, selection_rect.h, left_frame);
+  AVFrame* concatenated = combine ? create_frame(selection_rect.w * 2, selection_rect.h, left_frame) : nullptr;
 
   const int pixel_size = use_10_bpc_ ? 3 * sizeof(uint16_t) : 3;
 
@@ -2661,9 +2660,11 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
     // Copy right frame data
     memcpy(right_selected->data[0] + dst_y * right_selected->linesize[0], right_frame->data[0] + src_y * right_frame->linesize[0] + selection_rect.x * pixel_size, selection_rect.w * pixel_size);
 
-    // Copy to concatenated frame
-    memcpy(concatenated->data[0] + dst_y * concatenated->linesize[0], left_frame->data[0] + src_y * left_frame->linesize[0] + selection_rect.x * pixel_size, selection_rect.w * pixel_size);
-    memcpy(concatenated->data[0] + dst_y * concatenated->linesize[0] + selection_rect.w * pixel_size, right_frame->data[0] + src_y * right_frame->linesize[0] + selection_rect.x * pixel_size, selection_rect.w * pixel_size);
+    if (concatenated) {
+      memcpy(concatenated->data[0] + dst_y * concatenated->linesize[0], left_frame->data[0] + src_y * left_frame->linesize[0] + selection_rect.x * pixel_size, selection_rect.w * pixel_size);
+      memcpy(concatenated->data[0] + dst_y * concatenated->linesize[0] + selection_rect.w * pixel_size, right_frame->data[0] + src_y * right_frame->linesize[0] + selection_rect.x * pixel_size,
+             selection_rect.w * pixel_size);
+    }
   }
 
   const std::string& left_stem = side_ui_[displayed_left_side_.as_simple_index()].file_stem;
@@ -2677,18 +2678,27 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
 
   std::thread save_left_thread(save_frame, left_selected, left_filename);
   std::thread save_right_thread(save_frame, right_selected, right_filename);
-  std::thread save_concatenated_thread(save_frame, concatenated, concatenated_filename);
+  std::thread save_concatenated_thread;
+  if (concatenated) {
+    save_concatenated_thread = std::thread(save_frame, concatenated, concatenated_filename);
+  }
 
   save_left_thread.join();
   save_right_thread.join();
-  save_concatenated_thread.join();
+  if (save_concatenated_thread.joinable()) {
+    save_concatenated_thread.join();
+  }
 
   av_frame_free(&left_selected);
   av_frame_free(&right_selected);
   av_frame_free(&concatenated);
 
   if (!error_occurred) {
-    std::cout << "Saved " << string_sprintf("%s, %s and %s", left_filename.c_str(), right_filename.c_str(), concatenated_filename.c_str()) << std::endl;
+    if (combine) {
+      std::cout << "Saved " << string_sprintf("%s, %s and %s", left_filename.c_str(), right_filename.c_str(), concatenated_filename.c_str()) << std::endl;
+    } else {
+      notify_user(string_sprintf("Saved %s and %s (separate color tags)", left_filename.c_str(), right_filename.c_str()));
+    }
 
     saved_selected_image_number_++;
   } else if (native_hdr_) {

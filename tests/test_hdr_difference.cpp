@@ -83,6 +83,20 @@ void test_cycle_and_mapping() {
   }
 }
 
+void test_mixed_transfer() {
+  const auto q = pq_sample(228.0F);
+  const std::array<uint16_t, 3> pq{{q, q, q}}, hlg{{49151, 49151, 49151}};
+  const auto pq_trc = AVCOL_TRC_SMPTE2084;
+  const auto hlg_trc = AVCOL_TRC_ARIB_STD_B67;
+  const hdr_difference::Settings settings{Mode::SignedDiverging, true, 100.0F};
+  std::array<uint16_t, 4> forward{}, backward{};
+  hdr_difference::write_row(pq.data(), hlg.data(), forward.data(), 1, pq_trc, hlg_trc, settings);
+  hdr_difference::write_row(hlg.data(), pq.data(), backward.data(), 1, hlg_trc, pq_trc, settings);
+  check(std::abs(int(forward[0]) - int(hdr_color::float_to_fp16(0.75F))) <= 8 &&
+            std::abs(int(backward[0]) - int(hdr_color::float_to_fp16(0.25F))) <= 8,
+        "mixed HDR subtraction resolves transfers and swap reverses its sign");
+}
+
 void test_adaptive_scale() {
   std::array<uint16_t, 300> left{};
   std::array<uint16_t, 300> right{};
@@ -106,6 +120,7 @@ int main() {
     test_hlg();
     test_cycle_and_mapping();
     test_adaptive_scale();
+    test_mixed_transfer();
     std::puts("test_hdr_difference: OK");
     return EXIT_SUCCESS;
   } catch (const std::exception& e) {

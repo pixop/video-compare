@@ -42,8 +42,9 @@ struct FrameHolder {
 
   ~FrameHolder() { av_frame_free(&frame); }
 
-  void fill_neutral_pq(const float nits) {
-    const uint16_t s = pq_sample(nits);
+  void fill_neutral_pq(const float nits) { fill_neutral(pq_sample(nits)); }
+
+  void fill_neutral(const uint16_t s) {
     for (int y = 0; y < frame->height; ++y) {
       uint16_t* row = reinterpret_cast<uint16_t*>(frame->data[0] + y * frame->linesize[0]);
       for (int x = 0; x < frame->width; ++x) {
@@ -320,6 +321,39 @@ int test_row_slice_bitmap_parity() {
   return EXIT_SUCCESS;
 }
 
+int test_mixed_transfer_panes() {
+  FrameHolder pq(32, 32, AVCOL_TRC_SMPTE2084);
+  FrameHolder hlg(32, 32, AVCOL_TRC_ARIB_STD_B67);
+  hlg.fill_neutral(hlg_sample(0.75F));
+  pq.fill_neutral_pq(203.0F);
+  constexpr int pane_w = 128, pane_h = 256;
+  std::vector<uint8_t> rgb;
+  hdr_luminance_waveform::HstackLayout layout;
+  std::string title;
+  const auto build = [&](const AVFrame& l, const AVFrame& r) {
+    return hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, 32, 32, 32, 32, 0, 0, 32, 32, pane_w, pane_h, rgb, layout, title);
+  };
+  const auto peak_row = [&](int pane_x) {
+    for (int y = 0; y < pane_h; ++y) {
+      const auto idx = (y * layout.out_width + pane_x + hdr_luminance_waveform::kDefaultAxisLabelMargin) * 3;
+      if (rgb[idx] == 255 && rgb[idx + 1] == 220 && rgb[idx + 2] == 110) {
+        return y;
+      }
+    }
+    return -1;
+  };
+  if (!build(*pq.frame, *hlg.frame) || title.find("L PQ / R HLG") == std::string::npos ||
+      peak_row(0) < 0 || peak_row(pane_w) < 0 || std::abs(peak_row(0) - peak_row(pane_w)) > 1) {
+    return fail("matched mixed-transfer planes should align on one waveform scale");
+  }
+  pq.fill_neutral_pq(228.0F);
+  if (!build(*hlg.frame, *pq.frame) || title.find("L HLG / R PQ") == std::string::npos ||
+      peak_row(0) < 0 || peak_row(pane_w) < 0 || peak_row(pane_w) >= peak_row(0)) {
+    return fail("a brighter PQ patch should plot higher, also after changing sides");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_invalid_transfer() {
   FrameHolder left(16, 16, AVCOL_TRC_UNSPECIFIED);
   FrameHolder right(16, 16, AVCOL_TRC_SMPTE2084);
@@ -409,6 +443,7 @@ int main() {
       {"graticule_1k", test_graticule_not_erasing_1000_nit_trace},
       {"lut_graticule", test_plot_y_lut_graticule},
       {"low_nits_exact", test_low_nits_exact_plot_rows},
+      {"mixed_transfer", test_mixed_transfer_panes},
       {"invalid_trc", test_invalid_transfer},
       {"row_slice_parity", test_row_slice_bitmap_parity},
   };

@@ -182,11 +182,7 @@ PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame&
     result.error = "native HDR metrics require PQ or HLG transfer on both inputs";
     return result;
   }
-  if (left.color_trc != right.color_trc) {
-    result.error = "native HDR metrics require the same transfer on both inputs";
-    return result;
-  }
-
+  // Build each side using its own transfer before comparing in the shared PQ(Y) domain.
   const MetricSampleGrid grid = choose_sample_grid(crop_width, crop_height);
   if (grid.out_width <= 0 || grid.out_height <= 0) {
     result.error = "empty metrics sample grid";

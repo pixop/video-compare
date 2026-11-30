@@ -45,8 +45,9 @@ struct FrameHolder {
 
   ~FrameHolder() { av_frame_free(&frame); }
 
-  void fill_neutral_pq(const float nits) {
-    const uint16_t s = pq_sample(nits);
+  void fill_neutral_pq(const float nits) { fill_neutral(pq_sample(nits)); }
+
+  void fill_neutral(const uint16_t s) {
     for (int y = 0; y < frame->height; ++y) {
       uint16_t* row = reinterpret_cast<uint16_t*>(frame->data[0] + y * frame->linesize[0]);
       for (int x = 0; x < frame->width; ++x) {
@@ -137,6 +138,25 @@ int test_pq_hlg_equivalent_neutral_metric_domain() {
   return EXIT_SUCCESS;
 }
 
+int test_mixed_transfer_compare() {
+  FrameHolder pq(32, 32, AVCOL_TRC_SMPTE2084);
+  FrameHolder hlg(32, 32, AVCOL_TRC_ARIB_STD_B67);
+  hlg.fill_neutral(hlg_sample(0.75F));  // approximately 203 nits at the HLG reference peak
+  pq.fill_neutral_pq(203.0F);
+  const auto matched = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *hlg.frame, 32, 32);
+  if (!matched.ok || (matched.psnr != "inf" && std::atof(matched.psnr.c_str()) < 70.0) || std::atof(matched.ssim.c_str()) < 0.9999) {
+    return fail("matched PQ and HLG patches must agree in the shared luminance domain");
+  }
+  pq.fill_neutral_pq(228.0F);
+  const auto offset = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *hlg.frame, 32, 32);
+  const auto swap = hdr_luminance_metrics::compare_rgb48_crops(*hlg.frame, *pq.frame, 32, 32);
+  const float expected_psnr = -20.0F * std::log10(hdr_color::linear_nits_to_pq_signal(228.0F) - hdr_color::linear_nits_to_pq_signal(203.0F));
+  if (!offset.ok || !swap.ok || !near(std::atof(offset.psnr.c_str()), expected_psnr, 0.3F) || offset.psnr != swap.psnr || offset.ssim != swap.ssim) {
+    return fail("mixed transfer PSNR must reflect the known luminance offset and be swap-symmetric");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_small_image_ssim_fail_closed() {
   FrameHolder left(4, 4, AVCOL_TRC_SMPTE2084);
   FrameHolder right(4, 4, AVCOL_TRC_SMPTE2084);
@@ -202,6 +222,7 @@ int main() {
       {"symmetry", test_symmetry},
       {"colored_luma", test_colored_luminance_domain},
       {"pq_hlg_equiv", test_pq_hlg_equivalent_neutral_metric_domain},
+      {"mixed_transfer", test_mixed_transfer_compare},
       {"small_ssim", test_small_image_ssim_fail_closed},
       {"invalid_trc", test_invalid_transfer},
       {"padding", test_native_padding_intersection},

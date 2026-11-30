@@ -438,8 +438,11 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
   draw_hline(rgb, pane_width, pane_height, params_out.plot_x, pane_width - 2, legend_y, 60, 60, 60);
 }
 
-std::string build_window_title_suffix(const AVColorTransferCharacteristic trc, const PaneStats& left_stats, const PaneStats& right_stats) {
-  const char* trc_label = hdr_color::native_hdr_transfer_label(trc);
+std::string build_window_title_suffix(const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const PaneStats& left_stats, const PaneStats& right_stats) {
+  std::string trc_label = hdr_color::native_hdr_transfer_label(left_trc);
+  if (left_trc != right_trc) {
+    trc_label = "L " + trc_label + " / R " + hdr_color::native_hdr_transfer_label(right_trc);
+  }
   const int dist_stride = std::max(left_stats.distribution_row_stride, right_stats.distribution_row_stride);
   char left_peak[24];
   char right_peak[24];
@@ -455,7 +458,7 @@ std::string build_window_title_suffix(const AVColorTransferCharacteristic trc, c
   char buf[480];
   std::snprintf(buf, sizeof(buf),
                 "Yvideo nits pre-display (%s) | fixed 0-10k PQ-Y | L peak=%s R peak=%s | peaks=full scan; trace~1/%d rows; gold=column peak | WIP live",
-                trc_label, left_peak, right_peak, dist_stride);
+                trc_label.c_str(), left_peak, right_peak, dist_stride);
   std::string s(buf);
   if (left_stats.any_above_10k || right_stats.any_above_10k) {
     s += " [>10k]";
@@ -485,7 +488,7 @@ bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, con
   }
   const AVColorTransferCharacteristic left_trc = hdr_metadata::is_native_hdr_transfer(left.color_trc) ? left.color_trc : AVCOL_TRC_UNSPECIFIED;
   const AVColorTransferCharacteristic right_trc = hdr_metadata::is_native_hdr_transfer(right.color_trc) ? right.color_trc : AVCOL_TRC_UNSPECIFIED;
-  if (!hdr_metadata::is_native_hdr_transfer(left_trc) || left_trc != right_trc) {
+  if (!hdr_metadata::is_native_hdr_transfer(left_trc) || !hdr_metadata::is_native_hdr_transfer(right_trc)) {
     return false;
   }
 
@@ -518,7 +521,7 @@ bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, con
                 right_pane.data() + static_cast<size_t>(y) * static_cast<size_t>(pane_width) * 3, static_cast<size_t>(pane_width) * 3);
   }
 
-  title_suffix_out = build_window_title_suffix(left_trc, left_stats, right_stats);
+  title_suffix_out = build_window_title_suffix(left_trc, right_trc, left_stats, right_stats);
   return true;
 }
 

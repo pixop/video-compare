@@ -66,7 +66,7 @@ struct PanePlotParams {
 void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, int pane_width, int pane_height, AVColorTransferCharacteristic trc,
                           std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out);
 
-std::string build_window_title_suffix(AVColorTransferCharacteristic trc, const PaneStats& left_stats, const PaneStats& right_stats);
+std::string build_window_title_suffix(AVColorTransferCharacteristic left_trc, AVColorTransferCharacteristic right_trc, const PaneStats& left_stats, const PaneStats& right_stats);
 
 // PQ-spaced plot row; exact for nits < 16, rounded integer LUT for nits >= 16 (tests).
 int pq_spaced_plot_row_lookup(float nits, int plot_y, int plot_h);

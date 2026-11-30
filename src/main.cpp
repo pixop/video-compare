@@ -622,7 +622,7 @@ int main(int argc, char** argv) {
          {"filters", {"-i", "--filters"}, "specify a comma-separated list of FFmpeg filters to be applied to both sides (e.g. scale=1920:-2,delogo=x=10:y=10:w=100:h=70)", 1},
          {"left-filters", {"-l", "--left-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the left video (e.g. format=gray,crop=iw:ih-240)", 1},
          {"right-filters", {"-r", "--right-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the right video (e.g. yadif,hqdn3d,pad=iw+320:ih:160:0)", 1},
-         {"hdr", {"--hdr"}, "native HDR presentation for PQ or HLG (same transfer on all inputs; implies --10-bpc and -T off); requires HDR/EDR display", 0},
+         {"hdr", {"--hdr"}, "native HDR presentation for PQ and HLG (can be mixed; implies --10-bpc and -T off); requires HDR/EDR display", 0},
          {"find-filters", {"--find-filters"}, "find FFmpeg video filters that match the provided search term (e.g. 'scale', 'libvmaf' or 'dnn'; use \"\" to list all)", 1},
          {"conversion-size", {"--conversion-size"}, "shared conversion canvas size: 'max' (default, axis-wise maximum of filtered destinations) or an explicit [width]x[height] (e.g. 1920x1440)", 1},
          {"conversion-fit", {"--conversion-fit"}, "how filtered frames are placed on the conversion canvas: 'stretch' (default, scale to fill) or 'native' (1:1 centered samples with black padding)", 1},
@@ -887,6 +887,9 @@ int main(int argc, char** argv) {
 
         config.left.tone_mapping_mode = parse_tone_mapping_mode(left_tone_mapping_mode);
         right_template.tone_mapping_mode = (tone_mapping_mode_spec == left_tone_mapping_mode) ? config.left.tone_mapping_mode : parse_tone_mapping_mode(get_nth_token_or_empty(tone_mapping_mode_spec, ':', 1));
+      } else if (config.native_hdr) {
+        config.left.tone_mapping_mode = ToneMapping::Off;
+        right_template.tone_mapping_mode = ToneMapping::Off;
       }
       if (args["tone-map-algorithm"]) {
         auto tone_map_algorithm_spec = static_cast<const std::string&>(args["tone-map-algorithm"]);
