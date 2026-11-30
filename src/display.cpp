@@ -284,6 +284,7 @@ Display::Display(const int display_number,
       start_in_fullscreen_{start_in_fullscreen},
       subtraction_mode_{start_in_subtraction_mode},
       pending_verbose_print_{verbose},
+      diff_mode_{native_hdr ? DiffMode::LegacyAbs : DiffMode::AbsLinear},
       wheel_sensitivity_{wheel_sensitivity} {
   const int auto_width = mode == Mode::HStack ? width * 2 : width;
   const int auto_height = mode == Mode::VStack ? height * 2 : height;
@@ -1315,7 +1316,10 @@ void Display::update_native_hdr_difference(const AVFrame& left, const AVFrame& r
   };
   const auto left_trc = effective_transfer(left);
   const auto right_trc = effective_transfer(right);
-  const bool luminance_only = diff_luma_only_;
+  const hdr_difference::Settings settings{
+      diff_mode_, diff_luma_only_,
+      diff_mode_ == DiffMode::LegacyAbs ? hdr_difference::kWhiteDeltaNits : hdr_difference::estimate_white_delta_nits(left, right, left_trc, right_trc, diff_luma_only_),
+  };
   row_workers_.run_dynamic(
       roi.h,
       [&](const int start_row, const int end_row) {
@@ -1323,7 +1327,7 @@ void Display::update_native_hdr_difference(const AVFrame& left, const AVFrame& r
           const auto* l = reinterpret_cast<const uint16_t*>(left.data[0] + y * left.linesize[0]) + roi.x * 3;
           const auto* r = reinterpret_cast<const uint16_t*>(right.data[0] + y * right.linesize[0]) + roi.x * 3;
           auto* dst = hdr_fp16_right_ + y * (out_pitch_bytes / sizeof(uint16_t)) + roi.x * 4;
-          hdr_difference::write_absolute_row(l, r, dst, roi.w, left_trc, right_trc, luminance_only);
+          hdr_difference::write_row(l, r, dst, roi.w, left_trc, right_trc, settings);
         }
       },
       suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
@@ -3925,7 +3929,7 @@ void Display::handle_event(const SDL_Event& event) {
         case SDLK_KP_0:
           subtraction_mode_ = !subtraction_mode_;
           if (native_hdr_ && subtraction_mode_) {
-            notify_user("HDR difference: absolute linear light (100 nits = white)");
+            notify_user("HDR difference: linear light (Y cycles mappings)");
           }
           break;
         case SDLK_Z:
@@ -4203,27 +4207,7 @@ void Display::handle_event(const SDL_Event& event) {
           }
           break;
         case SDLK_Y: {
-          if (native_hdr_) {
-            notify_user("HDR difference uses fixed gain (100 nits = white)");
-            break;
-          }
-          // Cycle through subtraction modes
-          const bool forward = !is_shift_down;
-
-          switch (diff_mode_) {
-            case DiffMode::LegacyAbs:
-              diff_mode_ = forward ? DiffMode::AbsLinear : DiffMode::SignedDiverging;
-              break;
-            case DiffMode::AbsLinear:
-              diff_mode_ = forward ? DiffMode::AbsSqrt : DiffMode::LegacyAbs;
-              break;
-            case DiffMode::AbsSqrt:
-              diff_mode_ = forward ? DiffMode::SignedDiverging : DiffMode::AbsLinear;
-              break;
-            case DiffMode::SignedDiverging:
-              diff_mode_ = forward ? DiffMode::LegacyAbs : DiffMode::AbsSqrt;
-              break;
-          }
+          diff_mode_ = difference_view::cycle(diff_mode_, !is_shift_down);
 
           std::string diff_mode_name;
           switch (diff_mode_) {

@@ -1,20 +1,32 @@
 #pragma once
 
+#include "difference_view.h"
 #include <cstdint>
 
 extern "C" {
 #include <libavutil/pixfmt.h>
 }
+struct AVFrame;
 
 namespace hdr_difference {
 
-// One unit of the diagnostic display signal represents a 100-nit difference.
+// In fixed-gain mode, a 100-nit difference maps to diagnostic white.
 constexpr float kWhiteDeltaNits = 100.0F;
 
+struct Settings {
+  difference_view::Mode mode{difference_view::Mode::LegacyAbs};
+  bool luminance_only{false};
+  float white_delta_nits{kWhiteDeltaNits};
+};
+
+// Estimate P99 over a bounded sample of the whole frame, independent of split position.
+float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, AVColorTransferCharacteristic left_trc,
+                                AVColorTransferCharacteristic right_trc, bool luminance_only);
+
 // Convert full-range RGB48 pairs into a diagnostic RGBA16F scRGB row.
-// The three output channels visualize BT.2020 component differences, not a
-// reconstructed color. In luminance-only mode all three contain the BT.2020 Y difference.
-void write_absolute_row(const uint16_t* left, const uint16_t* right, uint16_t* output, int pixels,
-                        AVColorTransferCharacteristic left_trc, AVColorTransferCharacteristic right_trc, bool luminance_only);
+// Output channels visualize BT.2020 component differences, not a reconstructed
+// color. Luminance mode visualizes the BT.2020 Y difference in grayscale.
+void write_row(const uint16_t* left, const uint16_t* right, uint16_t* output, int pixels,
+               AVColorTransferCharacteristic left_trc, AVColorTransferCharacteristic right_trc, const Settings& settings);
 
 }  // namespace hdr_difference

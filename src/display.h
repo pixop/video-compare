@@ -13,6 +13,7 @@
 #include <vector>
 #include "conversion_geometry.h"
 #include "hdr_color.h"
+#include "difference_view.h"
 #include "core_types.h"
 #include "font_selection.h"
 #include "hud_text_cache.h"
@@ -116,7 +117,7 @@ class Display {
   enum class Loop { Off, ForwardOnly, PingPong };
   enum class AspectLockMode { Off, Window, Content };
   enum class AspectViewMode { Stretch, Original, Dynamic, Preset16x9, Preset4x3, Preset1x1, Count };
-  enum class DiffMode { LegacyAbs, AbsLinear, AbsSqrt, SignedDiverging };
+  using DiffMode = difference_view::Mode;
 
   std::string mode_to_string(const Mode& mode) {
     switch (mode) {

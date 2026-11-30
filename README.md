@@ -202,8 +202,10 @@ cannot be mixed, and SDR inputs are not accepted with `--hdr`. Native HDR output
 needs testing on real hardware. See [HDR status](docs/HDR_STATUS.md) for current limitations.
 
 In native HDR, press `0` (or start with `-S`) to show absolute linear-light differences on
-the right. A difference of 100 nits maps to white on this diagnostic view. Press `U` to
-compare luminance only. Adaptive and signed mappings (`Y`) are currently SDR-only.
+the right. Press `Y` to cycle through fixed gain (100 nits maps to white), adaptive linear,
+adaptive square root, and signed differences (equal pixels are neutral gray). Adaptive
+modes set the scale from the sampled 99th percentile of whole-frame differences. Press
+`U` to compare luminance only.
 
 ## Configuration file
 
