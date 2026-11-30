@@ -394,7 +394,7 @@ Display::Display(const int display_number,
       std::cout << "SDL SDR white level:   " << sdl_sdr_white_level_ << " (normalized HUD scale; not nits)" << std::endl;
       std::cout << "Renderer HDR headroom: " << hdr_status.hdr_headroom << " x SDR white" << std::endl;
     }
-    set_pending_message("Native HDR: HUD/pixel readout/screenshots are not HDR-accurate; F3=WIP Y nits waveform (pre-display)");
+    set_pending_message("Native HDR: P and F3 show pre-display nits. F saves source frames, not the on-screen view.");
   }
   // Use native drawable pixels. Setting SDL's logical size would also remap
   // mouse events to drawable coordinates, while input expects window coordinates.
@@ -1262,14 +1262,6 @@ void Display::convert_to_packed_10_bpc(std::array<uint8_t*, 3> in_planes, std::a
       suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
 }
 
-bool Display::reject_native_hdr_unsupported_action(const std::string& action) {
-  if (!native_hdr_) {
-    return false;
-  }
-  notify_user(action + " is not available in native HDR mode");
-  return true;
-}
-
 bool Display::reject_native_hdr_scope(const ScopeWindow::Type type) {
   if (!native_hdr_) {
     return false;
@@ -1632,22 +1624,20 @@ void Display::update_difference(std::array<uint8_t*, 3> planes_left, std::array<
   }
 }
 
-void write_png(const AVFrame* frame, const std::string& filename, std::atomic_bool& error_occurred) {
+void write_png(const AVFrame* frame, const std::string& filename, std::atomic_bool& error_occurred, const bool native_hdr) {
   try {
-    PngSaver::save(frame, filename);
-  } catch (const PngSaver::IOException& e) {
-    std::cerr << "Error saving video PNG image to file: " << filename << std::endl;
-    error_occurred = true;
+    if (native_hdr) {
+      PngSaver::save_hdr(frame, filename);
+    } else {
+      PngSaver::save(frame, filename);
+    }
   } catch (const std::runtime_error& e) {
-    std::cerr << "Unexpected while error saving PNG: " << e.what() << std::endl;
+    std::cerr << "Error saving PNG " << filename << ": " << e.what() << std::endl;
     error_occurred = true;
   }
 };
 
 void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_frame) {
-  if (native_hdr_) {
-  return;
-  }
   std::atomic_bool error_occurred(false);
 
   const auto create_onscreen_display_avframe = [&]() -> AVFramePtr {
@@ -1702,7 +1692,8 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
     return AVFramePtr(renderer_frame, frame_deleter);
   };
 
-  const auto osd_frame = create_onscreen_display_avframe();
+  // Native HDR exports source frames, not a capture of the composited scRGB window.
+  const auto osd_frame = native_hdr_ ? AVFramePtr(nullptr, frame_deleter) : create_onscreen_display_avframe();
 
   const std::string& left_stem = side_ui_[displayed_left_side_.as_simple_index()].file_stem;
   const std::string& right_stem = side_ui_[displayed_right_side_.as_simple_index()].file_stem;
@@ -1711,20 +1702,27 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
   const std::string right_filename = string_sprintf("%s%s_%04d.png", right_stem.c_str(), stems_equal ? "_right" : "", saved_image_number_);
   const std::string osd_filename = string_sprintf("%s_%s_osd_%04d.png", left_stem.c_str(), right_stem.c_str(), saved_image_number_);
 
-  auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred); };
+  auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred, native_hdr_); };
 
   std::thread save_left_frame_thread(save_frame, left_frame, left_filename);
   std::thread save_right_frame_thread(save_frame, right_frame, right_filename);
-  std::thread save_osd_frame_thread(save_frame, osd_frame.get(), osd_filename);
+  std::thread save_osd_frame_thread;
+  if (osd_frame) {
+    save_osd_frame_thread = std::thread(save_frame, osd_frame.get(), osd_filename);
+  }
 
   save_left_frame_thread.join();
   save_right_frame_thread.join();
-  save_osd_frame_thread.join();
+  if (save_osd_frame_thread.joinable()) {
+    save_osd_frame_thread.join();
+  }
 
   if (!error_occurred) {
-    notify_user(string_sprintf("Saved %s, %s and %s", left_filename.c_str(), right_filename.c_str(), osd_filename.c_str()));
-
+    notify_user(native_hdr_ ? string_sprintf("Saved HDR PNGs: %s and %s", left_filename.c_str(), right_filename.c_str())
+                            : string_sprintf("Saved %s, %s and %s", left_filename.c_str(), right_filename.c_str(), osd_filename.c_str()));
     saved_image_number_++;
+  } else if (native_hdr_) {
+    notify_user("Could not save HDR PNGs. See terminal for details.");
   }
 }
 
@@ -2626,6 +2624,11 @@ void Display::commit_crop_selection_for_copy() {
 }
 
 void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right_frame, const SDL_Rect& selection_rect) {
+  if (native_hdr_ && (left_frame->color_trc != right_frame->color_trc || left_frame->color_primaries != right_frame->color_primaries ||
+                      left_frame->color_range != right_frame->color_range)) {
+    notify_user("Could not save HDR cutouts with mismatched color tags");
+    return;
+  }
   std::atomic_bool error_occurred(false);
 
   // Lambda for creating and initializing frames
@@ -2636,6 +2639,8 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
     frame->height = height;
     frame->colorspace = source_frame->colorspace;
     frame->color_range = source_frame->color_range;
+    frame->color_primaries = source_frame->color_primaries;
+    frame->color_trc = source_frame->color_trc;
     av_frame_get_buffer(frame, 0);
     return frame;
   };
@@ -2668,7 +2673,7 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
   const std::string right_filename = string_sprintf("%s%s_cutout_%04d.png", right_stem.c_str(), stems_equal ? "_right" : "", saved_selected_image_number_);
   const std::string concatenated_filename = string_sprintf("%s_%s_cutout_concat_%04d.png", left_stem.c_str(), right_stem.c_str(), saved_selected_image_number_);
 
-  auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred); };
+  auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred, native_hdr_); };
 
   std::thread save_left_thread(save_frame, left_selected, left_filename);
   std::thread save_right_thread(save_frame, right_selected, right_filename);
@@ -2686,6 +2691,8 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
     std::cout << "Saved " << string_sprintf("%s, %s and %s", left_filename.c_str(), right_filename.c_str(), concatenated_filename.c_str()) << std::endl;
 
     saved_selected_image_number_++;
+  } else if (native_hdr_) {
+    notify_user("Could not save HDR cutouts. See terminal for details.");
   }
 }
 
@@ -3356,9 +3363,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   }
 
   if (save_image_frames_) {
-    if (!native_hdr_) {
-      save_image_frames(left_frame, right_frame);
-    }
+    save_image_frames(left_frame, right_frame);
     save_image_frames_ = false;
   }
 
@@ -4034,9 +4039,7 @@ void Display::handle_event(const SDL_Event& event) {
             }
             update_cursor();
           } else {
-            if (!reject_native_hdr_unsupported_action("Screenshot save")) {
-              save_image_frames_ = true;
-            }
+            save_image_frames_ = true;
           }
           break;
         case SDLK_P:

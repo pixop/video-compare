@@ -72,6 +72,9 @@ tests/test_hdr_color$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_hdr_pixel_readout$(EXE): src/hdr_color.o
 tests/test_hdr_pixel_readout$(EXE): TEST_LIBS = $(LDLIBS)
 
+tests/test_hdr_png$(EXE): src/png_saver.o
+tests/test_hdr_png$(EXE): TEST_LIBS = $(LDLIBS)
+
 tests/test_hdr_difference$(EXE): src/hdr_difference.o src/hdr_color.o
 tests/test_hdr_difference$(EXE): TEST_LIBS = $(LDLIBS)
 

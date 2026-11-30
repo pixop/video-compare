@@ -207,6 +207,10 @@ adaptive square root, and signed differences (equal pixels are neutral gray). Ad
 modes set the scale from the sampled 99th percentile of whole-frame differences. Press
 `U` to compare luminance only.
 
+In native HDR, `F` saves the two source frames as 16-bit HDR PNGs with BT.2020 PQ or HLG
+tags. `Shift+F` exports a selected area. A composited screenshot with the HUD is not saved
+in HDR mode. Export requires an FFmpeg PNG encoder that supports `cICP`.
+
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory
