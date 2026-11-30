@@ -135,7 +135,7 @@ VideoFilterer::VideoFilterer(const Side& side,
   peak_luminance_nits_ = video_decoder->safe_peak_luminance_nits(dynamic_range_);
 
   if (native_hdr_presentation_) {
-    log_info("Native HDR presentation (--hdr): FFmpeg tone mapping disabled; PQ HDR10 tags preserved for linear scRGB upload.");
+    log_info("Native HDR presentation (--hdr): FFmpeg tone mapping disabled; HDR transfer preserved for linear scRGB upload.");
   } else if (tone_mapping_mode == ToneMapping::Auto && is_hdr_trc) {
     const char* msg;
 
@@ -150,7 +150,8 @@ VideoFilterer::VideoFilterer(const Side& side,
     log_info(string_sprintf("%s applied; performing HDR color space conversion at an initial %d nits.", msg, peak_luminance_nits_).c_str());
   }
 
-  // set color space and range (+ primaries and TRC if tone-mapping is required) to limited range Rec. 709 if metadata is unspecified or pass any user-provided values
+  // Only insert setparams for missing metadata or explicit overrides. Native HDR
+  // uses BT.2020 defaults rather than the SDR fallback.
   if (native_hdr_presentation_ || !disable_auto_filters || must_tonemap || !custom_color_space.empty() || !custom_color_range.empty() || !custom_color_primaries.empty() || !custom_color_trc.empty()) {
     std::vector<std::string> notes, setparams_options;
 
@@ -182,25 +183,25 @@ VideoFilterer::VideoFilterer(const Side& side,
       return "tv";
     };
 
-    if (native_hdr_presentation_ || (video_decoder->color_space() == AVCOL_SPC_UNSPECIFIED) || !custom_color_space.empty()) {
+    if ((video_decoder->color_space() == AVCOL_SPC_UNSPECIFIED) || !custom_color_space.empty()) {
       if (!native_hdr_presentation_ && custom_color_space.empty()) {
         notes.push_back("'Color space' (colorspace)");
       }
       setparams_options.push_back("colorspace=" + (custom_color_space.empty() ? default_colorspace() : custom_color_space));
     }
-    if (native_hdr_presentation_ || (video_decoder->color_range() == AVCOL_RANGE_UNSPECIFIED) || !custom_color_range.empty()) {
+    if ((video_decoder->color_range() == AVCOL_RANGE_UNSPECIFIED) || !custom_color_range.empty()) {
       if (!native_hdr_presentation_ && custom_color_range.empty()) {
         notes.push_back("'Color range' (range)");
       }
       setparams_options.push_back("range=" + (custom_color_range.empty() ? default_range() : custom_color_range));
     }
-    if (native_hdr_presentation_ || (must_tonemap && video_decoder->color_primaries() == AVCOL_PRI_UNSPECIFIED) || !custom_color_primaries.empty()) {
+    if (((native_hdr_presentation_ || must_tonemap) && video_decoder->color_primaries() == AVCOL_PRI_UNSPECIFIED) || !custom_color_primaries.empty()) {
       if (!native_hdr_presentation_ && custom_color_primaries.empty()) {
         notes.push_back("'Color primaries' (color_primaries)");
       }
       setparams_options.push_back("color_primaries=" + (custom_color_primaries.empty() ? default_primaries() : custom_color_primaries));
     }
-    if (native_hdr_presentation_ || (must_tonemap && video_decoder->color_trc() == AVCOL_TRC_UNSPECIFIED) || !custom_color_trc.empty()) {
+    if (((native_hdr_presentation_ || must_tonemap) && video_decoder->color_trc() == AVCOL_TRC_UNSPECIFIED) || !custom_color_trc.empty()) {
       if (!native_hdr_presentation_ && custom_color_trc.empty()) {
         notes.push_back("'Transfer characteristics' (color_trc)");
       }
