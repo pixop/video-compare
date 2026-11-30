@@ -28,23 +28,34 @@ int main() {
   video.side_description = "Test";
 
   video.color_trc = "bt2020-10";
-  if (expect_throw([&] { hdr_metadata::validate_hdr10_cli_color_overrides(video); }) != EXIT_SUCCESS) {
+  if (expect_throw([&] { hdr_metadata::validate_native_cli_color_overrides(video); }) != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
 
   video.color_trc = "smpte2084";
   video.color_space = "bt2020nc";
   video.color_primaries = "bt2020";
-  hdr_metadata::validate_hdr10_cli_color_overrides(video);
+  hdr_metadata::validate_native_cli_color_overrides(video);
 
-  hdr_metadata::EffectiveHdr10Tags good;
+  hdr_metadata::NativeColorTags good;
   good.trc = AVCOL_TRC_SMPTE2084;
   good.primaries = AVCOL_PRI_BT2020;
   good.matrix = AVCOL_SPC_BT2020_NCL;
   good.pixel_format = AV_PIX_FMT_YUV420P10LE;
   hdr_metadata::validate_effective_native_hdr_tags("Left", good);
 
-  hdr_metadata::EffectiveHdr10Tags hlg = good;
+  InputVideo overrides;
+  overrides.color_range = "full";
+  overrides.color_trc = "arib-std-b67";
+  const auto effective = hdr_metadata::apply_native_color_overrides(good, overrides);
+  if (effective.trc != AVCOL_TRC_ARIB_STD_B67 || effective.range != AVCOL_RANGE_JPEG ||
+      effective.primaries != good.primaries || effective.matrix != good.matrix ||
+      effective.pixel_format != good.pixel_format) {
+    std::fprintf(stderr, "FAIL color overrides must replace only specified fields\n");
+    return EXIT_FAILURE;
+  }
+
+  hdr_metadata::NativeColorTags hlg = good;
   hlg.trc = AVCOL_TRC_ARIB_STD_B67;
   hdr_metadata::validate_effective_native_hdr_tags("Left", hlg);
 
@@ -53,7 +64,7 @@ int main() {
   sdr.trc = AVCOL_TRC_BT709;
   sdr.matrix = AVCOL_SPC_BT709;
   hdr_metadata::validate_effective_native_hdr_tags("Left", sdr);
-  hdr_metadata::EffectiveHdr10Tags missing;
+  hdr_metadata::NativeColorTags missing;
   missing.pixel_format = AV_PIX_FMT_YUV420P;
   auto video_default = missing;
   hdr_metadata::fill_native_comparison_color_defaults(video_default, false);
@@ -106,14 +117,14 @@ int main() {
   }
 
 
-  hdr_metadata::EffectiveHdr10Tags cl = good;
+  hdr_metadata::NativeColorTags cl = good;
   cl.matrix = AVCOL_SPC_BT2020_CL;
   if (expect_throw([&] { hdr_metadata::validate_effective_native_hdr_tags("Left", cl); }) != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
 
   video.color_space = "bt2020c";
-  if (expect_throw([&] { hdr_metadata::validate_hdr10_cli_color_overrides(video); }) != EXIT_SUCCESS) {
+  if (expect_throw([&] { hdr_metadata::validate_native_cli_color_overrides(video); }) != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
 

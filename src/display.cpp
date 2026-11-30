@@ -20,10 +20,7 @@
 #include "ffmpeg.h"
 #include "format_converter.h"
 #include "hdr_color.h"
-#include "hdr_difference.h"
-#include "hdr_luminance_metrics.h"
-#include "hdr_metadata.h"
-#include "hdr_native.h"
+#include "hdr_output.h"
 #include "frame_metadata.h"
 #include "png_saver.h"
 #include "progress_dots.h"
@@ -384,8 +381,8 @@ Display::Display(const int display_number,
   renderer_ = check_sdl(SDL_CreateRendererWithProperties(renderer_properties), "renderer");
   SDL_DestroyProperties(renderer_properties);
   if (native_hdr_) {
-    const hdr_native::NativeHdrStatus hdr_status = hdr_native::probe_native_hdr_after_renderer(renderer_, window_);
-    hdr_native::require_viable_native_hdr_output(hdr_status);
+    const hdr_output::NativeHdrStatus hdr_status = hdr_output::probe_native_hdr_after_renderer(renderer_, window_);
+    hdr_output::require_viable_native_hdr_output(hdr_status);
     scrgb_content_white_nits_ = hdr_color::platform_scrgb_content_white_nits();
     sdl_sdr_white_level_ = hdr_status.sdl_sdr_white_level;
     native_hdr_output_active_ = hdr_status.display_hdr_enabled;
@@ -519,12 +516,6 @@ Display::~Display() {
   }
   if (right_buffer_ != nullptr) {
     delete[] right_buffer_;
-  }
-  if (hdr_fp16_left_ != nullptr) {
-    delete[] hdr_fp16_left_;
-  }
-  if (hdr_fp16_right_ != nullptr) {
-    delete[] hdr_fp16_right_;
   }
 
   SDL_DestroyRenderer(renderer_);
@@ -803,14 +794,7 @@ void Display::reinitialize_video_dimensions(const unsigned width, const unsigned
     delete[] right_buffer_;
     right_buffer_ = nullptr;
   }
-  if (hdr_fp16_left_ != nullptr) {
-    delete[] hdr_fp16_left_;
-    hdr_fp16_left_ = nullptr;
-  }
-  if (hdr_fp16_right_ != nullptr) {
-    delete[] hdr_fp16_right_;
-    hdr_fp16_right_ = nullptr;
-  }
+  hdr_upload_buffer_.reset();
   left_planes_ = {nullptr, nullptr, nullptr};
   right_planes_ = {nullptr, nullptr, nullptr};
 
@@ -1275,55 +1259,6 @@ bool Display::reject_native_hdr_scope(const ScopeWindow::Type type) {
   }
   notify_user("Only the HDR luminance waveform scope (F3) is available in native HDR mode");
   return true;
-}
-
-void Display::convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi,
-                                               const AVColorTransferCharacteristic trc, const AVColorPrimaries primaries) {
-  const float scrgb_white = scrgb_content_white_nits_;
-  if (trc == AVCOL_TRC_SMPTE2084) {
-    hdr_color::ensure_pq_rgb48_lut_initialized();
-  } else if (trc == AVCOL_TRC_ARIB_STD_B67) {
-    hdr_color::ensure_hlg_rgb48_lut_initialized();
-  }
-  row_workers_.run_dynamic(
-      roi.h,
-      [=](const int start_row, const int end_row) {
-        for (int y = start_row; y < end_row; ++y) {
-          const uint16_t* in_row = reinterpret_cast<const uint16_t*>(in_planes[0] + roi.x * 6 + in_pitches[0] * (roi.y + y));
-          uint16_t* out_row = reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(out_pixels) + out_pitch_bytes * (roi.y + y) + roi.x * 8);
-
-          for (int x = 0; x < roi.w; ++x) {
-            const std::array<float, 3> scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(in_row[0], in_row[1], in_row[2], trc, scrgb_white, hdr_color::kHlgReferencePeakNits, sdr_white_nits_, primaries);
-            out_row[x * 4 + 0] = hdr_color::float_to_fp16(scrgb[0]);
-            out_row[x * 4 + 1] = hdr_color::float_to_fp16(scrgb[1]);
-            out_row[x * 4 + 2] = hdr_color::float_to_fp16(scrgb[2]);
-            out_row[x * 4 + 3] = hdr_color::float_to_fp16(1.0F);
-            in_row += 3;
-          }
-        }
-      },
-      suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
-}
-
-void Display::update_native_hdr_difference(const AVFrame& left, const AVFrame& right, const int out_pitch_bytes, const SDL_Rect& roi) {
-  const auto left_trc = left.color_trc;
-  const auto right_trc = right.color_trc;
-  const hdr_difference::Settings settings{
-      diff_mode_, diff_luma_only_,
-      diff_mode_ == DiffMode::LegacyAbs ? hdr_difference::kWhiteDeltaNits : hdr_difference::estimate_white_delta_nits(left, right, left_trc, right_trc, diff_luma_only_, sdr_white_nits_),
-      sdr_white_nits_, left.color_primaries, right.color_primaries,
-  };
-  row_workers_.run_dynamic(
-      roi.h,
-      [&](const int start_row, const int end_row) {
-        for (int y = roi.y + start_row; y < roi.y + end_row; ++y) {
-          const auto* l = reinterpret_cast<const uint16_t*>(left.data[0] + y * left.linesize[0]) + roi.x * 3;
-          const auto* r = reinterpret_cast<const uint16_t*>(right.data[0] + y * right.linesize[0]) + roi.x * 3;
-          auto* dst = hdr_fp16_right_ + y * (out_pitch_bytes / sizeof(uint16_t)) + roi.x * 4;
-          hdr_difference::write_row(l, r, dst, roi.w, left_trc, right_trc, settings);
-        }
-      },
-      suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
 }
 
 template <int Bpc>
@@ -1940,45 +1875,7 @@ std::string Display::get_and_format_rgb_yuv_pixel(uint8_t* rgb_plane, const size
   return "RGB" + format_pixel(rgb) + ", YUV" + format_pixel(yuv);
 }
 
-std::array<uint16_t, 3> Display::get_rgb48_pixel(uint8_t* rgb_plane, const size_t pitch, const int x, const int y) {
-  const uint16_t* pixel = reinterpret_cast<uint16_t*>(rgb_plane + static_cast<size_t>(y) * pitch + static_cast<size_t>(x) * 6U);
-  return {pixel[0], pixel[1], pixel[2]};
-}
-
-std::string Display::get_and_format_native_hdr_pixel(uint8_t* rgb_plane, const size_t pitch, const AVFrame* frame, const int x, const int y, hdr_color::HdrRgb48PixelPhotometry* photometry_out) {
-  if (frame->format != AV_PIX_FMT_RGB48LE) {
-    if (photometry_out != nullptr) {
-      *photometry_out = {};
-    }
-    return "RGB48(post-conv n/a)";
-  }
-
-  const std::array<uint16_t, 3> rgb48 = get_rgb48_pixel(rgb_plane, pitch, x, y);
-  const AVColorTransferCharacteristic trc = frame->color_trc;
-  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(rgb48[0], rgb48[1], rgb48[2], trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits_, frame->color_primaries);
-  if (photometry_out != nullptr) {
-    *photometry_out = photo;
-  }
-
-  const char* transfer = hdr_color::native_hdr_transfer_label(trc);
-  if (!photo.valid) {
-    return string_sprintf("RGB48(post-conv raw %u,%u,%u) Yvideo=n/a", rgb48[0], rgb48[1], rgb48[2]);
-  }
-
-  std::string readout = string_sprintf("RGB48(post-conv %s %u,%u,%u) Yvideo=%.2fnits", transfer, rgb48[0], rgb48[1], rgb48[2], photo.y_bt2020_nits);
-  if (hdr_color::is_sdr_comparison_transfer(trc)) {
-    readout += string_sprintf(" (SDR white=%.0f nits)", sdr_white_nits_);
-  }
-  return readout;
-}
-
-AVFrame* crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect* out_effective_roi = nullptr) {
-  AVFrame* cropped_frame = av_frame_clone(src);
-
-  if (!cropped_frame) {
-    throw std::runtime_error("Unable to clone source frame");
-  }
-
+AVFrame* Display::crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect* out_effective_roi) {
   int bpp = 0;
   if (src->format == AV_PIX_FMT_RGB24) {
     bpp = 3;
@@ -1986,6 +1883,11 @@ AVFrame* crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect* out_e
     bpp = 6;
   } else {
     throw std::runtime_error("Unknown packed RGB format");
+  }
+
+  AVFrame* cropped_frame = av_frame_clone(src);
+  if (!cropped_frame) {
+    throw std::runtime_error("Unable to clone source frame");
   }
 
   const int x = clamp_range(roi.x, 0, src->width - 1);
@@ -2001,6 +1903,54 @@ AVFrame* crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect* out_e
   cropped_frame->width = w;
   cropped_frame->height = h;
   return cropped_frame;
+}
+
+void Display::print_sdr_metrics(const AVFrame* left_frame, const AVFrame* right_frame) {
+  if (conversion_fit_ == ConversionFit::Native && !metrics_padding_warned_) {
+    const int left_orig_w = FrameMetadata::get_original_width(left_frame, left_frame->width);
+    const int left_orig_h = FrameMetadata::get_original_height(left_frame, left_frame->height);
+    const int right_orig_w = FrameMetadata::get_original_width(right_frame, right_frame->width);
+    const int right_orig_h = FrameMetadata::get_original_height(right_frame, right_frame->height);
+    const bool has_padding = (left_orig_w > 0 && left_orig_h > 0 && (left_orig_w < video_width_ || left_orig_h < video_height_)) || (right_orig_w > 0 && right_orig_h > 0 && (right_orig_w < video_width_ || right_orig_h < video_height_));
+    if (has_padding) {
+      std::cerr << "Objective metrics may include conversion-canvas padding in native fit mode." << std::endl;
+      metrics_padding_warned_ = true;
+    }
+  }
+  SDL_Rect roi = get_visible_roi_in_single_frame_coordinates();
+
+  if (roi.w <= 0 || roi.h <= 0) {
+    std::cerr << "ROI is empty, skipping metrics calculation" << std::endl;
+  } else {
+    SDL_Rect effective_roi_left{}, effective_roi_right{};
+
+    const AVFramePtr left_crop(crop_rgb_frame(left_frame, roi, &effective_roi_left), frame_deleter);
+    const AVFramePtr right_crop(crop_rgb_frame(right_frame, roi, &effective_roi_right), frame_deleter);
+
+    // assert dimensions are the same
+    if (!SDL_RectsEqual(&effective_roi_left, &effective_roi_right)) {
+      std::cerr << "Error: Left and right effective ROIs are different" << std::endl;
+    } else {
+      // compute metrics
+      const int crop_width = effective_roi_left.w;
+      const int crop_height = effective_roi_left.h;
+
+      const std::unique_ptr<float[]> left_gray(rgb_to_grayscale(left_crop->data[0], left_crop->linesize[0], crop_width, crop_height));
+      const std::unique_ptr<float[]> right_gray(rgb_to_grayscale(right_crop->data[0], right_crop->linesize[0], crop_width, crop_height));
+
+      const std::string psnr = compute_psnr(left_gray.get(), right_gray.get(), crop_width, crop_height);
+      const std::string ssim = compute_ssim(left_gray.get(), right_gray.get(), crop_width, crop_height);
+      const std::string vmaf = VMAFCalculator::instance().compute(left_crop.get(), right_crop.get());
+
+      const std::string roi_str =
+          (crop_width < video_width_ || crop_height < video_height_) ? string_sprintf("  (%d,%d)-(%d,%d)", effective_roi_left.x, effective_roi_left.y, effective_roi_left.x + crop_width - 1, effective_roi_left.y + crop_height - 1) : "";
+
+      std::cout << string_sprintf("Metrics: [%s|%s] PSNR(%s), SSIM(%s), VMAF(%s)%s", format_position(ffmpeg::pts_in_secs(left_frame), false).c_str(), format_position(ffmpeg::pts_in_secs(right_frame), false).c_str(), psnr.c_str(),
+                                  ssim.c_str(), vmaf.c_str(), roi_str.c_str())
+                << std::endl;
+
+    }
+  }
 }
 
 float* Display::rgb_to_grayscale(const uint8_t* plane, const size_t pitch, const int width, const int height) {
@@ -2750,16 +2700,8 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   std::array<size_t, 3> pitches_left{static_cast<size_t>(left_frame->linesize[0]), static_cast<size_t>(left_frame->linesize[1]), static_cast<size_t>(left_frame->linesize[2])};
   std::array<size_t, 3> pitches_right{static_cast<size_t>(right_frame->linesize[0]), static_cast<size_t>(right_frame->linesize[1]), static_cast<size_t>(right_frame->linesize[2])};
 
-  // init 10 bpc / native HDR temp buffers
-  if (native_hdr_) {
-    const size_t fp16_pixels = static_cast<size_t>(video_width_) * static_cast<size_t>(video_height_) * 4U;
-    if (hdr_fp16_left_ == nullptr) {
-      hdr_fp16_left_ = new uint16_t[fp16_pixels];
-    }
-    if (hdr_fp16_right_ == nullptr) {
-      hdr_fp16_right_ = new uint16_t[fp16_pixels];
-    }
-  } else if (use_10_bpc_) {
+  // Packed SDR10 uploads need separate staging buffers.
+  if (!native_hdr_ && use_10_bpc_) {
     if (left_buffer_ == nullptr) {
       left_buffer_ = new uint32_t[pitches_left[0] * video_height_ / 4];
       left_planes_ = {left_buffer_, nullptr, nullptr};
@@ -2806,48 +2748,22 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       auto original_left_dims = get_original_dimensions(left_frame);
       auto original_right_dims = get_original_dimensions(right_frame);
 
-      const auto content_coord_valid = [&](const std::pair<int, int>& original_dims, int* content_x, int* content_y) -> bool {
-        return canvas_point_to_content(conversion_fit_, video_width_, video_height_, original_dims.first, original_dims.second, pixel_video_x, pixel_video_y, content_x, content_y);
-      };
-
-      auto format_content_coord = [&](const std::pair<int, int>& original_dims) {
+      const auto format_content_coord = [&](const std::pair<int, int>& original_dims) {
         int content_x = 0;
         int content_y = 0;
-        if (!content_coord_valid(original_dims, &content_x, &content_y)) {
-          return std::string("[padding]");
-        }
-        return string_sprintf("[%4d,%4d]", content_x, content_y);
+        const bool valid = canvas_point_to_content(conversion_fit_, video_width_, video_height_, original_dims.first, original_dims.second, pixel_video_x, pixel_video_y, &content_x, &content_y);
+        return std::make_pair(valid ? string_sprintf("[%4d,%4d]", content_x, content_y) : std::string("[padding]"), valid);
       };
+      const auto left_coord = format_content_coord(original_left_dims);
+      const auto right_coord = format_content_coord(original_right_dims);
 
       if (native_hdr_) {
-        int left_cx = 0;
-        int left_cy = 0;
-        int right_cx = 0;
-        int right_cy = 0;
-        const bool left_in_content = content_coord_valid(original_left_dims, &left_cx, &left_cy);
-        const bool right_in_content = content_coord_valid(original_right_dims, &right_cx, &right_cy);
-
-        hdr_color::HdrRgb48PixelPhotometry left_photo{};
-        hdr_color::HdrRgb48PixelPhotometry right_photo{};
-
-        std::cout << "Left:  " << format_content_coord(original_left_dims);
-        if (left_in_content) {
-          std::cout << ", " << get_and_format_native_hdr_pixel(planes_left[0], pitches_left[0], left_frame, pixel_video_x, pixel_video_y, &left_photo);
-        }
-        std::cout << " - ";
-        std::cout << "Right: " << format_content_coord(original_right_dims);
-        if (right_in_content) {
-          std::cout << ", " << get_and_format_native_hdr_pixel(planes_right[0], pitches_right[0], right_frame, pixel_video_x, pixel_video_y, &right_photo);
-        }
-        if (left_in_content && right_in_content && left_photo.valid && right_photo.valid) {
-          std::cout << string_sprintf("  dY(L-R)=%+.2fnits", left_photo.y_bt2020_nits - right_photo.y_bt2020_nits);
-        }
-        std::cout << "  [pre-OS linear content; not measured panel output]" << std::endl;
+        print_native_hdr_pixel(left_frame, right_frame, pixel_video_x, pixel_video_y, left_coord.first, right_coord.first, left_coord.second, right_coord.second);
       } else {
-        std::cout << "Left:  " << format_content_coord(original_left_dims);
+        std::cout << "Left:  " << left_coord.first;
         std::cout << ", " << get_and_format_rgb_yuv_pixel(planes_left[0], pitches_left[0], left_frame, pixel_video_x, pixel_video_y);
         std::cout << " - ";
-        std::cout << "Right: " << format_content_coord(original_right_dims);
+        std::cout << "Right: " << right_coord.first;
         std::cout << ", " << get_and_format_rgb_yuv_pixel(planes_right[0], pitches_right[0], right_frame, pixel_video_x, pixel_video_y);
         std::cout << std::endl;
       }
@@ -2856,127 +2772,13 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     print_mouse_position_and_color_ = false;
   }
 
-  // print image similarity metrics (SDR: display codes; native HDR: PQ-encoded BT.2020 luminance, luma-only)
   if (print_image_similarity_metrics_) {
     if (native_hdr_) {
-      if (conversion_fit_ == ConversionFit::Native && !metrics_padding_warned_) {
-        const int left_orig_w = FrameMetadata::get_original_width(left_frame, left_frame->width);
-        const int left_orig_h = FrameMetadata::get_original_height(left_frame, left_frame->height);
-        const int right_orig_w = FrameMetadata::get_original_width(right_frame, right_frame->width);
-        const int right_orig_h = FrameMetadata::get_original_height(right_frame, right_frame->height);
-        const bool has_padding = (left_orig_w > 0 && left_orig_h > 0 && (left_orig_w < video_width_ || left_orig_h < video_height_)) ||
-                                 (right_orig_w > 0 && right_orig_h > 0 && (right_orig_w < video_width_ || right_orig_h < video_height_));
-        if (has_padding) {
-          std::cerr << "HDR PQ luminance metrics exclude native-fit canvas padding when possible." << std::endl;
-          metrics_padding_warned_ = true;
-        }
-      }
-
-      SDL_Rect roi = get_visible_roi_in_single_frame_coordinates();
-      const int left_orig_w = FrameMetadata::get_original_width(left_frame, left_frame->width);
-      const int left_orig_h = FrameMetadata::get_original_height(left_frame, left_frame->height);
-      const int right_orig_w = FrameMetadata::get_original_width(right_frame, right_frame->width);
-      const int right_orig_h = FrameMetadata::get_original_height(right_frame, right_frame->height);
-      roi = hdr_luminance_metrics::intersect_native_valid_metrics_roi(conversion_fit_, video_width_, video_height_, left_orig_w, left_orig_h, right_orig_w, right_orig_h, roi);
-
-      if (roi.w <= 0 || roi.h <= 0) {
-        std::cerr << "ROI has no overlapping valid picture content, skipping PQ luminance metrics" << std::endl;
-      } else {
-        SDL_Rect effective_roi_left{};
-        SDL_Rect effective_roi_right{};
-        AVFrame* left_crop = crop_rgb_frame(left_frame, roi, &effective_roi_left);
-        AVFrame* right_crop = crop_rgb_frame(right_frame, roi, &effective_roi_right);
-
-        if (!SDL_RectsEqual(&effective_roi_left, &effective_roi_right)) {
-          std::cerr << "Error: Left and right effective ROIs are different for HDR metrics" << std::endl;
-        } else {
-          const int crop_width = effective_roi_left.w;
-          const int crop_height = effective_roi_left.h;
-          const hdr_luminance_metrics::PqLuminanceCompareResult metrics = hdr_luminance_metrics::compare_rgb48_crops(*left_crop, *right_crop, crop_width, crop_height, sdr_white_nits_);
-
-          if (!metrics.ok) {
-            std::cerr << "PQ luminance metrics: " << metrics.error << std::endl;
-          } else {
-            const std::string roi_str =
-                (crop_width < video_width_ || crop_height < video_height_)
-                    ? string_sprintf("  (%d,%d)-(%d,%d) @%dx%d", effective_roi_left.x, effective_roi_left.y, effective_roi_left.x + crop_width - 1, effective_roi_left.y + crop_height - 1, metrics.sample_width,
-                                     metrics.sample_height)
-                    : string_sprintf("  @%dx%d", metrics.sample_width, metrics.sample_height);
-
-            std::cout << string_sprintf("PQ luminance metrics: [%s|%s] PSNR(%s), SSIM(%s), VMAF(n/a)%s  [luma-only BT.2020 Y→PQ; peak=1; on-demand subsample; not chroma or perceptual HDR score]",
-                                        format_position(ffmpeg::pts_in_secs(left_frame), false).c_str(), format_position(ffmpeg::pts_in_secs(right_frame), false).c_str(), metrics.psnr.c_str(), metrics.ssim.c_str(),
-                                        roi_str.c_str())
-                      << std::endl;
-          }
-        }
-
-        if (left_crop) {
-          av_frame_free(&left_crop);
-        }
-        if (right_crop) {
-          av_frame_free(&right_crop);
-        }
-      }
-
-      print_image_similarity_metrics_ = false;
+      print_native_hdr_metrics(left_frame, right_frame);
     } else {
-    if (conversion_fit_ == ConversionFit::Native && !metrics_padding_warned_) {
-      const int left_orig_w = FrameMetadata::get_original_width(left_frame, left_frame->width);
-      const int left_orig_h = FrameMetadata::get_original_height(left_frame, left_frame->height);
-      const int right_orig_w = FrameMetadata::get_original_width(right_frame, right_frame->width);
-      const int right_orig_h = FrameMetadata::get_original_height(right_frame, right_frame->height);
-      const bool has_padding = (left_orig_w > 0 && left_orig_h > 0 && (left_orig_w < video_width_ || left_orig_h < video_height_)) || (right_orig_w > 0 && right_orig_h > 0 && (right_orig_w < video_width_ || right_orig_h < video_height_));
-      if (has_padding) {
-        std::cerr << "Objective metrics may include conversion-canvas padding in native fit mode." << std::endl;
-        metrics_padding_warned_ = true;
-      }
+      print_sdr_metrics(left_frame, right_frame);
     }
-    SDL_Rect roi = get_visible_roi_in_single_frame_coordinates();
-
-    if (roi.w <= 0 || roi.h <= 0) {
-      std::cerr << "ROI is empty, skipping metrics calculation" << std::endl;
-    } else {
-      SDL_Rect effective_roi_left{}, effective_roi_right{};
-
-      AVFrame* left_crop = crop_rgb_frame(left_frame, roi, &effective_roi_left);
-      AVFrame* right_crop = crop_rgb_frame(right_frame, roi, &effective_roi_right);
-
-      // assert dimensions are the same
-      if (!SDL_RectsEqual(&effective_roi_left, &effective_roi_right)) {
-        std::cerr << "Error: Left and right effective ROIs are different" << std::endl;
-      } else {
-        // compute metrics
-        const int crop_width = effective_roi_left.w;
-        const int crop_height = effective_roi_left.h;
-
-        float* left_gray = rgb_to_grayscale(left_crop->data[0], left_crop->linesize[0], crop_width, crop_height);
-        float* right_gray = rgb_to_grayscale(right_crop->data[0], right_crop->linesize[0], crop_width, crop_height);
-
-        const std::string psnr = compute_psnr(left_gray, right_gray, crop_width, crop_height);
-        const std::string ssim = compute_ssim(left_gray, right_gray, crop_width, crop_height);
-        const std::string vmaf = (left_crop && right_crop) ? VMAFCalculator::instance().compute(left_crop, right_crop) : "n/a";
-
-        const std::string roi_str =
-            (crop_width < video_width_ || crop_height < video_height_) ? string_sprintf("  (%d,%d)-(%d,%d)", effective_roi_left.x, effective_roi_left.y, effective_roi_left.x + crop_width - 1, effective_roi_left.y + crop_height - 1) : "";
-
-        std::cout << string_sprintf("Metrics: [%s|%s] PSNR(%s), SSIM(%s), VMAF(%s)%s", format_position(ffmpeg::pts_in_secs(left_frame), false).c_str(), format_position(ffmpeg::pts_in_secs(right_frame), false).c_str(), psnr.c_str(),
-                                    ssim.c_str(), vmaf.c_str(), roi_str.c_str())
-                  << std::endl;
-
-        delete[] left_gray;
-        delete[] right_gray;
-      }
-
-      if (left_crop) {
-        av_frame_free(&left_crop);
-      }
-      if (right_crop) {
-        av_frame_free(&right_crop);
-      }
-    }
-
     print_image_similarity_metrics_ = false;
-    }
   }
 
   // clear everything
@@ -3024,9 +2826,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       const bool need_left_upload = cache_split_uploads ? split_texture_upload_cache_.needs_left_upload(split_x) : (input_received_ || has_updated_left_frame);
       if (need_left_upload) {
         if (native_hdr_) {
-          const int fp16_pitch = video_width_ * 8;
-          convert_rgb48_hdr_to_scrgb_fp16(planes_left, pitches_left, hdr_fp16_left_, fp16_pitch, tex_render_quad_left, left_frame->color_trc, left_frame->color_primaries);
-          update_texture(&tex_render_quad_left, hdr_fp16_left_, fp16_pitch, "left update (native HDR scRGB)");
+          upload_native_hdr_region(*left_frame, tex_render_quad_left, tex_render_quad_left);
         } else if (use_10_bpc_) {
           convert_to_packed_10_bpc(planes_left, pitches_left, left_planes_, pitches_left, tex_render_quad_left);
 
@@ -3056,10 +2856,8 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       const bool need_right_upload = cache_split_uploads ? split_texture_upload_cache_.needs_right_upload(start_right)
                                                          : (input_received_ || has_updated_right_frame || (native_hdr_difference && has_updated_left_frame));
       if (need_right_upload) {
-        if (native_hdr_difference) {
-          const int fp16_pitch = video_width_ * 8;
-          update_native_hdr_difference(*left_frame, *right_frame, fp16_pitch, roi);
-          update_texture(&tex_render_quad_right, hdr_fp16_right_ + static_cast<size_t>(start_right) * 4U, fp16_pitch, "right update (native HDR difference)");
+        if (native_hdr_) {
+          upload_native_hdr_region(*right_frame, roi, tex_render_quad_right, native_hdr_difference ? left_frame : nullptr);
         } else if (subtraction_mode_) {
           update_difference(planes_left, pitches_left, planes_right, pitches_right, start_right);
 
@@ -3071,11 +2869,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
             update_texture(&tex_render_quad_right, diff_planes_[0] + start_right * 3, diff_pitches_[0], "right update (subtraction mode)");
           }
         } else {
-          if (native_hdr_) {
-            const int fp16_pitch = video_width_ * 8;
-            convert_rgb48_hdr_to_scrgb_fp16(planes_right, pitches_right, hdr_fp16_right_, fp16_pitch, roi, right_frame->color_trc, right_frame->color_primaries);
-            update_texture(&tex_render_quad_right, hdr_fp16_right_ + static_cast<size_t>(start_right) * 4U, fp16_pitch, "right update (native HDR scRGB)");
-          } else if (use_10_bpc_) {
+          if (use_10_bpc_) {
             convert_to_packed_10_bpc(planes_right, pitches_right, right_planes_, pitches_right, roi);
 
             update_texture(&tex_render_quad_right, right_planes_[0] + start_right, pitches_right[0], "right update (10 bpc, video mode)");
@@ -3691,7 +3485,7 @@ void Display::handle_event(const SDL_Event& event) {
       break;
     case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:
       if (native_hdr_) {
-        const hdr_native::NativeHdrStatus hdr_status = hdr_native::probe_native_hdr_after_renderer(renderer_, window_);
+        const hdr_output::NativeHdrStatus hdr_status = hdr_output::probe_native_hdr_after_renderer(renderer_, window_);
         sdl_sdr_white_level_ = hdr_status.sdl_sdr_white_level;
         native_hdr_output_active_ = hdr_status.display_hdr_enabled;
         if (!hdr_status.display_hdr_enabled) {

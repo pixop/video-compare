@@ -123,11 +123,11 @@ void ScopeManager::native_hdr_waveform_worker_main() {
     job->left.clear();
     job->right.clear();
 
-    const uint64_t live_epoch = native_hdr_epoch_.load(std::memory_order_relaxed);
     result.completed_at_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     {
       std::lock_guard<std::mutex> lk(slot->mutex_);
       slot->in_flight_ = false;
+      const uint64_t live_epoch = native_hdr_epoch_.load(std::memory_order_relaxed);
       if (hdr_scope_job::should_publish_native_hdr_result(job_epoch, live_epoch, result.ok)) {
         slot->completed_ = std::move(result);
         slot->completed_ready_ = true;

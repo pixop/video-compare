@@ -65,7 +65,7 @@ class VideoFilterer : public SideAware {
                 const VideoFilterContext* video_filter_context,
                 const bool disable_auto_filters,
                 const bool native_hdr_presentation = false,
-                const hdr_metadata::EffectiveHdr10Tags* native_color_tags = nullptr);
+                const hdr_metadata::NativeColorTags* native_color_tags = nullptr);
   ~VideoFilterer();
 
   void init();
@@ -109,7 +109,7 @@ class VideoFilterer : public SideAware {
   const ToneMapAlgorithm tone_map_algorithm_;
   const float boost_tone_{1.0F};
   const bool native_hdr_presentation_{false};
-  const hdr_metadata::EffectiveHdr10Tags native_color_tags_{};
+  const hdr_metadata::NativeColorTags native_color_tags_{};
   const bool check_still_icc_{false};
   bool warned_still_icc_{false};
 

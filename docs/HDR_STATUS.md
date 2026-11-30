@@ -3,7 +3,7 @@
 ## What works (software-verified)
 
 - Opt-in `--hdr` (default SDR path unchanged): BT.601/BT.709 SDR, PQ HDR10 and HLG can be mixed. The 625-line and 525-line SD gamuts are distinct. SDR uses ideal-black BT.1886 with configurable reference white (default 100 nits).
-- Decoder/filter tags: BT.2020 primaries, `bt2020nc`, PQ (`smpte2084`) or HLG (`arib-std-b67`); BT.2020 CL rejected.
+- Native PQ and HLG inputs require BT.2020 primaries and a supported matrix (`bt2020nc` for YUV). BT.2020 CL is rejected. SDR and JPEG inputs are qualified separately.
 - `FormatConverter` with `hdr_force_full_range_rgb_output`: limited-range YUV → **full-range RGB48** with preserved transfer metadata (`tests/test_hdr_yuv_fixture`).
 - Per-input presentation to absolute linear nits, then BT.2020→709 and **platform scRGB content white** (80 nits Windows nominal; 100 nits macOS nominal) for `SDL_PIXELFORMAT_RGBA64_FLOAT` upload.
 - BT.2100 HLG per Table 5: inverse OETF per channel (65536-entry LUT), **one** OOTF gain `1000·Y_scene^0.2` on RGB with `Y_scene=0.2627R+0.678G+0.059B` scene-linear (`hdr_rgb48_pixel_to_display_linear_nits` shared by picker, renderer, metrics). Neutral 0.75 → ~203 nits; saturated (0.75,0,0) → **~40.85** Y nits (not ~53 from per-channel gamma).
@@ -12,11 +12,17 @@
 - **P** pixel readout in native HDR: RGB48 post-conversion samples, per-side PQ/HLG, BT.2020 photometric `Yvideo` in nits (pre-OS texture/scRGB; not panel-measured), signed `dY(L-R)` when both sides hit valid content pixels (`tests/test_hdr_pixel_readout`).
 - **F3** native HDR **WIP live luminance waveform** (persistent async worker **without ScopeWindow** on worker thread; **AVFrame ref** job snapshot → result mailbox with **epoch + monotonic submit_seq**; while **playing**, main accepts latest **current-epoch** result without exact frame-key match (paused/step still requires keys); scope **SDL present** only on new bitmap/title/resize/expose (native waveform renderer **without vsync**); close/reopen **invalidate** without `join`; main never **wait_all** during playback; **~4 Hz** submit while playing; worker raster still **~120–240 ms** for 4K hstack). Histogram/vectorscope (F1/F2) disabled in `--hdr` (`tests/test_hdr_luminance_waveform`, `tests/test_hdr_scope_job`, `tests/test_hdr_native_scope_mailbox`, `tests/test_hdr_native_scope_acceptance`, `tests/test_hdr_scope_async_stress`).
 
+## Architecture boundaries
+
+- `hdr_native` qualifies the inputs and CLI options once at startup. `hdr_metadata` owns color-tag parsing, defaults and validation. SDL output probing lives separately in `hdr_output`.
+- The existing decoder, filter graph, canvas geometry and input handling are shared. Only native HDR enables the full-range RGB48 conversion contract. From there the SDR upload and metrics keep their own paths, while `display_native_hdr.cpp` owns HDR upload, subtraction and inspection. The same color math serves playback and analysis.
+- `video_compare_native_hdr.cpp` schedules native HDR waveform jobs without routing them through the synchronous SDR scope path. Geometry comes from the frames on screen, so switching renditions or swapping inputs cannot leave a job with the wrong content bounds. Workers produce data only; SDL application and presentation remain on the main thread.
+
 ## SDL 3.4.20 backend audit (source-only)
 
 Set `SDL34_SOURCE` to an SDL 3.4.20 source checkout when running `make check` to audit the D3D11 and Metal shader sources for PQ decode and `mat2020to709`, and the renderer sources for floating-point texture support. The audit skips when no source checkout is specified.
 
-**Hardware unverified:** No Windows D3D11 or macOS Metal HDR display validation in this Linux CI environment.
+**Hardware coverage:** Initial macOS Metal comparisons were tested on a MacBook Pro. The architecture refactor still needs a native HDR retest. Linux CI does not validate either Metal or Windows D3D11 HDR output.
 
 ## Remaining blockers
 

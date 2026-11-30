@@ -1,0 +1,19 @@
+#pragma once
+
+#include <SDL3/SDL.h>
+#include <string>
+
+namespace hdr_output {
+
+struct NativeHdrStatus {
+  bool output_hdr_capable{false};
+  bool display_hdr_enabled{false};
+  float sdl_sdr_white_level{1.0F};
+  float hdr_headroom{1.0F};
+  std::string renderer_name;
+};
+
+NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Window* window);
+void require_viable_native_hdr_output(const NativeHdrStatus& status);
+
+}  // namespace hdr_output

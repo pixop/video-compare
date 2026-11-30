@@ -64,19 +64,24 @@ AVColorRange parse_range_name(const std::string& name) {
 
 }  // namespace
 
-void validate_hdr10_cli_color_overrides(const InputVideo& input) {
+NativeColorTags apply_native_color_overrides(NativeColorTags tags, const InputVideo& input) {
   if (!input.color_primaries.empty()) {
-    parse_primaries_name(input.color_primaries);
+    tags.primaries = parse_primaries_name(input.color_primaries);
   }
   if (!input.color_trc.empty()) {
-    parse_trc_name(input.color_trc);
+    tags.trc = parse_trc_name(input.color_trc);
   }
   if (!input.color_space.empty()) {
-    parse_matrix_name(input.color_space);
+    tags.matrix = parse_matrix_name(input.color_space);
   }
   if (!input.color_range.empty()) {
-    parse_range_name(input.color_range);
+    tags.range = parse_range_name(input.color_range);
   }
+  return tags;
+}
+
+void validate_native_cli_color_overrides(const InputVideo& input) {
+  apply_native_color_overrides({}, input);
 }
 
 bool is_native_hdr_transfer(const AVColorTransferCharacteristic trc) {
@@ -91,7 +96,7 @@ bool is_still_jpeg_input(const AVCodecID codec, const std::string& demuxer_name)
   return codec == AV_CODEC_ID_MJPEG && (demuxer_name == "image2" || demuxer_name == "image2pipe" || demuxer_name == "jpeg_pipe");
 }
 
-void fill_native_comparison_color_defaults(EffectiveHdr10Tags& tags, const bool jpeg_still) {
+void fill_native_comparison_color_defaults(NativeColorTags& tags, const bool jpeg_still) {
   const auto* desc = av_pix_fmt_desc_get(tags.pixel_format);
   const bool rgb = desc && (desc->flags & AV_PIX_FMT_FLAG_RGB) != 0;
   if (tags.trc == AVCOL_TRC_UNSPECIFIED && tags.primaries != AVCOL_PRI_BT2020) {
@@ -111,7 +116,7 @@ void fill_native_comparison_color_defaults(EffectiveHdr10Tags& tags, const bool 
   }
 }
 
-void validate_effective_native_hdr_tags(const std::string& side, const EffectiveHdr10Tags& tags) {
+void validate_effective_native_hdr_tags(const std::string& side, const NativeColorTags& tags) {
   if (!is_native_comparison_transfer(tags.trc)) {
     throw std::runtime_error{side + ": --hdr supports BT.601/BT.709 SDR, sRGB, PQ, or HLG"};
   }
@@ -137,7 +142,7 @@ void validate_effective_native_hdr_tags(const std::string& side, const Effective
 
 void validate_hdr_filtered_frame(const std::string& side, const AVFrame& frame) {
   // Filters can leave the decoded YUV layout intact; the converter produces RGB48LE.
-  EffectiveHdr10Tags tags;
+  NativeColorTags tags;
   tags.primaries = frame.color_primaries;
   tags.trc = frame.color_trc;
   tags.matrix = frame.colorspace;

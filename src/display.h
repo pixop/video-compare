@@ -304,8 +304,7 @@ class Display {
   SDL_Cursor* selection_mode_cursor_;
   uint8_t* diff_buffer_{nullptr};
   uint32_t* left_buffer_{nullptr};
-  uint16_t* hdr_fp16_left_{nullptr};
-  uint16_t* hdr_fp16_right_{nullptr};
+  std::unique_ptr<uint16_t[]> hdr_upload_buffer_;
   uint32_t* right_buffer_{nullptr};
   std::array<uint8_t*, 3> diff_planes_;
   std::array<uint32_t*, 3> left_planes_;
@@ -402,8 +401,9 @@ class Display {
   void recreate_video_textures_for_current_mode();
 
   void convert_to_packed_10_bpc(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, std::array<uint32_t*, 3> out_planes, std::array<size_t, 3> out_pitches, const SDL_Rect& roi);
-  void convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi, AVColorTransferCharacteristic trc, AVColorPrimaries primaries);
-  void update_native_hdr_difference(const AVFrame& left, const AVFrame& right, int out_pitch_bytes, const SDL_Rect& roi);
+  void upload_native_hdr_region(const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect, const AVFrame* subtract_from = nullptr);
+  void convert_hdr_region(const AVFrame& frame, uint16_t* output, int pitch, const SDL_Rect& roi);
+  void render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, int pitch, const SDL_Rect& roi);
   bool reject_native_hdr_scope(const ScopeWindow::Type type);
 
   void update_difference(std::array<uint8_t*, 3> planes_left, std::array<size_t, 3> pitches_left, std::array<uint8_t*, 3> planes_right, std::array<size_t, 3> pitches_right, int split_x);
@@ -451,8 +451,10 @@ class Display {
   std::string format_pixel(const std::array<int, 3>& rgb);
   std::string get_and_format_rgb_yuv_pixel(uint8_t* rgb_plane, const size_t pitch, const AVFrame* frame, const int x, const int y);
 
-  std::array<uint16_t, 3> get_rgb48_pixel(uint8_t* rgb_plane, size_t pitch, int x, int y);
-  std::string get_and_format_native_hdr_pixel(uint8_t* rgb_plane, size_t pitch, const AVFrame* frame, int x, int y, hdr_color::HdrRgb48PixelPhotometry* photometry_out = nullptr);
+  static AVFrame* crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect* effective_roi);
+  void print_sdr_metrics(const AVFrame* left, const AVFrame* right);
+  void print_native_hdr_metrics(const AVFrame* left, const AVFrame* right);
+  void print_native_hdr_pixel(const AVFrame* left, const AVFrame* right, int x, int y, const std::string& left_coord, const std::string& right_coord, bool left_valid, bool right_valid) const;
 
   float* rgb_to_grayscale(const uint8_t* plane, const size_t pitch, const int width, const int height);
 
