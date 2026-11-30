@@ -110,7 +110,8 @@ class VideoFilterer : public SideAware {
   const float boost_tone_{1.0F};
   const bool native_hdr_presentation_{false};
   const hdr_metadata::EffectiveHdr10Tags native_color_tags_{};
-  const bool guard_still_icc_{false};
+  const bool check_still_icc_{false};
+  bool warned_still_icc_{false};
 
   std::string pre_filter_description_;
   std::string post_filter_description_;

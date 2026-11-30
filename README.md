@@ -211,9 +211,10 @@ Ordinary untagged YUV video defaults to BT.709 and limited range, with a warning
 Tagged 625-line PAL (BT.470BG primaries) and 525-line NTSC (SMPTE 170M primaries)
 use their own gamuts. A BT.601 matrix with missing primaries is ambiguous: supply
 the source primaries explicitly. Ambiguous wide-gamut input likewise needs explicit tags.
-Untagged JPEG stills instead use sRGB and full-range JPEG YCbCr. JPEGs with embedded
-ICC profiles must be converted to standard sRGB and saved without the profile. Known
-video color tags and explicit overrides take precedence. For a still that should repeat during playback:
+Untagged JPEG stills instead use sRGB and full-range JPEG YCbCr. In native HDR,
+embedded JPEG ICC profiles are ignored with a warning, so colors may differ for
+non-sRGB profiles. Known color tags and explicit overrides take precedence. For a
+still that should repeat during playback:
 
     video-compare --hdr --left-demuxer image2:loop=1 still.jpg hdr10.mkv
 

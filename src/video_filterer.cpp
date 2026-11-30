@@ -52,7 +52,7 @@ VideoFilterer::VideoFilterer(const Side& side,
       boost_tone_(boost_tone),
       native_hdr_presentation_(native_hdr_presentation),
       native_color_tags_(native_color_tags ? *native_color_tags : hdr_metadata::EffectiveHdr10Tags{}),
-      guard_still_icc_(native_hdr_presentation && hdr_metadata::is_still_jpeg_input(video_decoder->codec()->id, demuxer->format_name())),
+      check_still_icc_(native_hdr_presentation && hdr_metadata::is_still_jpeg_input(video_decoder->codec()->id, demuxer->format_name())),
       width_(video_decoder->width()),
       height_(video_decoder->height()),
       crop_space_width_(std::max(1, static_cast<int>(video_decoder->width()))),
@@ -347,8 +347,9 @@ int VideoFilterer::init_filters() {
 
 bool VideoFilterer::send(AVFrame* decoded_frame) {
   if (decoded_frame != nullptr) {
-    if (guard_still_icc_ && av_frame_get_side_data(decoded_frame, AV_FRAME_DATA_ICC_PROFILE)) {
-      throw std::runtime_error("Native HDR does not apply JPEG ICC profiles. Convert the image to sRGB and save without an embedded profile.");
+    if (check_still_icc_ && !warned_still_icc_ && av_frame_get_side_data(decoded_frame, AV_FRAME_DATA_ICC_PROFILE)) {
+      log_warning("Native HDR does not apply the embedded JPEG ICC profile; using the resolved color tags instead (sRGB by default). Colors may differ if the profile is not sRGB.");
+      warned_still_icc_ = true;
     }
     bool must_reinit = false;
 
