@@ -389,14 +389,6 @@ Display::Display(const int display_number,
     scrgb_content_white_nits_ = hdr_color::platform_scrgb_content_white_nits();
     sdl_sdr_white_level_ = hdr_status.sdl_sdr_white_level;
     native_hdr_output_active_ = hdr_status.display_hdr_enabled;
-    if (pending_verbose_print_) {
-      std::cout << "Native HDR:            enabled (SDL_COLORSPACE_SRGB_LINEAR / scRGB)" << std::endl;
-      std::cout << "HDR display active:    " << std::boolalpha << native_hdr_output_active_ << std::endl;
-      std::cout << "SDR reference white:   " << sdr_white_nits_ << " nits (SDR display reference)" << std::endl;
-      std::cout << "scRGB content scale:   " << scrgb_content_white_nits_ << " nits = 1.0 (platform reference; not SDL_PROP_RENDERER_SDR_WHITE_POINT)" << std::endl;
-      std::cout << "SDL SDR white level:   " << sdl_sdr_white_level_ << " (normalized HUD scale; not nits)" << std::endl;
-      std::cout << "Renderer HDR headroom: " << hdr_status.hdr_headroom << " x SDR white" << std::endl;
-    }
     set_pending_message("Native HDR: P and F3 show pre-display nits. F saves source frames, not the on-screen view.");
   }
   // Use native drawable pixels. Setting SDL's logical size would also remap
@@ -886,6 +878,15 @@ void Display::print_verbose_info() {
   SDL_PropertiesID props = SDL_GetTextureProperties(video_texture_linear_);
   SDL_PixelFormat video_pixel_format = static_cast<SDL_PixelFormat>(SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_FORMAT_NUMBER, SDL_PIXELFORMAT_UNKNOWN));
   std::cout << "SDL video px format:   " << stringify_format_and_bpp(video_pixel_format) << std::endl;
+
+  if (native_hdr_) {
+    const float hdr_headroom = SDL_GetFloatProperty(SDL_GetRendererProperties(renderer_), SDL_PROP_RENDERER_HDR_HEADROOM_FLOAT, 1.0F);
+    std::cout << "HDR display active:    " << std::boolalpha << native_hdr_output_active_ << std::endl;
+    std::cout << "SDR reference white:   " << sdr_white_nits_ << " nits" << std::endl;
+    std::cout << "scRGB content scale:   " << scrgb_content_white_nits_ << " nits = 1.0" << std::endl;
+    std::cout << "SDL SDR white level:   " << sdl_sdr_white_level_ << std::endl;
+    std::cout << "Renderer HDR headroom: " << hdr_headroom << " x SDR white" << std::endl;
+  }
 
   std::cout << "FFmpeg version:        " << av_version_info() << std::endl;
   std::cout << "libavutil version:     " << format_libav_version(avutil_version()) << std::endl;
