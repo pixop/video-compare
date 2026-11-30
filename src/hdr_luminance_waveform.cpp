@@ -17,7 +17,6 @@ int pq_spaced_plot_y_impl(const float nits, const int plot_y, const int plot_h);
 
 namespace {
 
-constexpr float kGraticuleNits[] = {0.0F, 100.0F, 203.0F, 400.0F, 1000.0F, 4000.0F, 10000.0F};
 constexpr int kNitsLutBins = 10001;
 constexpr int kNitsLutRoundMin = 16;
 constexpr int kMaxDistributionRows = 540;
@@ -119,115 +118,17 @@ void draw_hline(std::vector<uint8_t>& rgb, const int width, const int height, co
   }
 }
 
-void draw_vline(std::vector<uint8_t>& rgb, const int width, const int height, const int x, const int y0, const int y1, const uint8_t r, const uint8_t g, const uint8_t b) {
-  const int ya = std::max(0, y0);
-  const int yb = std::min(height - 1, y1);
-  for (int y = ya; y <= yb; ++y) {
-    set_pixel(rgb, width, height, x, y, r, g, b);
-  }
-}
-
-void draw_side_mark(std::vector<uint8_t>& rgb, const int width, const int height, const int x, const int y, const char side, const uint8_t r, const uint8_t g, const uint8_t b) {
-  if (side == 'L' || side == 'l') {
-    draw_vline(rgb, width, height, x, y, y + 4, r, g, b);
-    draw_hline(rgb, width, height, x, x + 2, y + 4, r, g, b);
-  } else if (side == 'R' || side == 'r') {
-    draw_vline(rgb, width, height, x + 2, y, y + 4, r, g, b);
-    draw_hline(rgb, width, height, x, x + 2, y, r, g, b);
-    draw_hline(rgb, width, height, x, x + 2, y + 4, r, g, b);
-  }
-}
-
-constexpr uint8_t kGlyph3x5[13][5] = {
-    {0x7, 0x5, 0x5, 0x5, 0x7},
-    {0x2, 0x6, 0x2, 0x2, 0x7},
-    {0x7, 0x1, 0x7, 0x4, 0x7},
-    {0x7, 0x1, 0x7, 0x1, 0x7},
-    {0x5, 0x5, 0x7, 0x1, 0x1},
-    {0x7, 0x4, 0x7, 0x1, 0x7},
-    {0x7, 0x4, 0x7, 0x5, 0x7},
-    {0x7, 0x1, 0x2, 0x2, 0x2},
-    {0x7, 0x5, 0x7, 0x5, 0x7},
-    {0x7, 0x5, 0x7, 0x1, 0x7},
-    {0x0, 0x0, 0x0, 0x0, 0x0},
-    {0x4, 0x4, 0x4, 0x4, 0x4},
-    {0x0, 0x0, 0x7, 0x0, 0x0},
-};
-
-int glyph_index_for_char(const char c) {
-  if (c >= '0' && c <= '9') {
-    return c - '0';
-  }
-  if (c == '-') {
-    return 11;
-  }
-  return -1;
-}
-
-void draw_glyph_3x5(std::vector<uint8_t>& rgb, const int width, const int height, const int x0, const int y0, const int glyph_index, const uint8_t r, const uint8_t g, const uint8_t b) {
-  if (glyph_index < 0 || glyph_index > 11) {
-    return;
-  }
-  for (int row = 0; row < 5; ++row) {
-    const uint8_t bits = kGlyph3x5[glyph_index][row];
-    for (int col = 0; col < 3; ++col) {
-      if ((bits >> (2 - col)) & 1) {
-        set_pixel(rgb, width, height, x0 + col, y0 + row, r, g, b);
-      }
-    }
-  }
-}
-
-void draw_k_glyph(std::vector<uint8_t>& rgb, const int width, const int height, const int x0, const int y0, const uint8_t r, const uint8_t g, const uint8_t b) {
-  draw_glyph_3x5(rgb, width, height, x0, y0, 4, r, g, b);
-  set_pixel(rgb, width, height, x0 + 2, y0 + 2, r, g, b);
-  set_pixel(rgb, width, height, x0 + 1, y0 + 3, r, g, b);
-  set_pixel(rgb, width, height, x0 + 2, y0 + 4, r, g, b);
-}
-
-void draw_text_3x5(std::vector<uint8_t>& rgb, const int width, const int height, int x, int y, const char* text, const uint8_t r, const uint8_t g, const uint8_t b) {
-  if (text == nullptr) {
-    return;
-  }
-  for (const char* p = text; *p != '\0'; ++p) {
-    if (*p == 'k' || *p == 'K') {
-      draw_k_glyph(rgb, width, height, x, y, r, g, b);
-      x += 4;
-      continue;
-    }
-    const int gi = glyph_index_for_char(*p);
-    if (gi >= 0) {
-      draw_glyph_3x5(rgb, width, height, x, y, gi, r, g, b);
-      x += 4;
-    }
-  }
-}
-
-void format_graticule_nits_label(const float nits, char* out, const size_t out_size) {
-  if (nits >= 9999.5F) {
-    std::snprintf(out, out_size, "10k");
-  } else if (nits >= 999.5F) {
-    std::snprintf(out, out_size, "%dk", static_cast<int>(std::lround(nits / 1000.0F)));
-  } else {
-    std::snprintf(out, out_size, "%d", static_cast<int>(std::lround(nits)));
-  }
-}
-
-void draw_graticule_and_labels(std::vector<uint8_t>& rgb, const int pane_width, const int pane_height, const PanePlotParams& pane, const PqPlotYLut& lut) {
-  for (const float nits : kGraticuleNits) {
-    const int y = lut.lookup(nits);
+void draw_graticule(std::vector<uint8_t>& rgb, const int pane_width, const int pane_height, const PanePlotParams& pane, const PqPlotYLut& lut) {
+  for (const auto& tick : kAxisTicks) {
+    const int y = lut.lookup(tick.nits);
     draw_hline(rgb, pane_width, pane_height, pane.plot_x, pane.plot_x + pane.plot_w - 1, y, 40, 40, 40);
-    draw_hline(rgb, pane_width, pane_height, pane.plot_x - 8, pane.plot_x - 1, y, 120, 120, 120);
-    char label[16];
-    format_graticule_nits_label(nits, label, sizeof(label));
-    const int label_y = std::max(0, std::min(pane_height - 6, y - 2));
-    draw_text_3x5(rgb, pane_width, pane_height, 2, label_y, label, 200, 200, 200);
+    draw_hline(rgb, pane_width, pane_height, pane.plot_x - kAxisTickWidth, pane.plot_x - 1, y, 120, 120, 120);
   }
 }
 
 void init_pane_layout(const int pane_width, const int pane_height, PanePlotParams& params_out) {
   params_out.plot_x = kDefaultAxisLabelMargin;
-  params_out.plot_y = 4;
+  params_out.plot_y = kPlotTopMargin;
   params_out.plot_w = std::max(1, pane_width - kDefaultAxisLabelMargin - 4);
   params_out.plot_h = std::max(1, pane_height - kPlotBottomLegend - params_out.plot_y);
 }
@@ -426,7 +327,8 @@ int pq_plot_y_lut_max_graticule_error(const int plot_y, const int plot_h) {
   thread_local PqPlotYLut lut;
   lut.ensure(plot_y, plot_h);
   int max_err = 0;
-  for (const float nits : kGraticuleNits) {
+  for (const auto& tick : kAxisTicks) {
+    const float nits = tick.nits;
     if (nits < static_cast<float>(kNitsLutRoundMin)) {
       continue;
     }
@@ -457,7 +359,7 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
 
   thread_local PqPlotYLut plot_y_lut;
   plot_y_lut.ensure(params_out.plot_y, params_out.plot_h);
-  draw_graticule_and_labels(rgb, pane_width, pane_height, params_out, plot_y_lut);
+  draw_graticule(rgb, pane_width, pane_height, params_out, plot_y_lut);
 
   const SampleBounds bounds = sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
   if (!bounds.valid) {
@@ -608,9 +510,6 @@ bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, con
   if (left_params.plot_w != right_params.plot_w || left_params.plot_h != right_params.plot_h) {
     return false;
   }
-
-  draw_side_mark(left_pane, pane_width, pane_height, pane_width - 12, 2, 'L', 255, 128, 128);
-  draw_side_mark(right_pane, pane_width, pane_height, pane_width - 12, 2, 'R', 128, 128, 255);
 
   for (int y = 0; y < pane_height; ++y) {
     std::memcpy(rgb.data() + (static_cast<size_t>(y) * static_cast<size_t>(layout_out.out_width)) * 3, left_pane.data() + static_cast<size_t>(y) * static_cast<size_t>(pane_width) * 3,

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -12,7 +13,7 @@ struct NativeHdrWaveformResult;
 // Main-thread presentation for completed HDR waveform bitmaps.
 class HdrWaveformPresentation {
  public:
-  HdrWaveformPresentation() = default;
+  HdrWaveformPresentation();
   ~HdrWaveformPresentation();
   HdrWaveformPresentation(const HdrWaveformPresentation&) = delete;
   HdrWaveformPresentation& operator=(const HdrWaveformPresentation&) = delete;
@@ -25,8 +26,11 @@ class HdrWaveformPresentation {
   bool needs_repaint() const { return needs_repaint_; }
   std::string title() const;
   SDL_Texture* texture_for_present(SDL_Renderer* renderer);
+  void draw(SDL_Renderer* renderer, int drawable_w, int drawable_h);
 
  private:
+  struct LabelTextures;
+  std::unique_ptr<LabelTextures> labels_;
   SDL_Texture* texture_{nullptr};
   int texture_width_{0};
   int texture_height_{0};

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "conversion_geometry.h"
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -41,7 +42,18 @@ struct PaneStats {
   int distribution_row_stride{1};
 };
 
+struct AxisTick {
+  float nits;
+  const char* label;
+};
+
+constexpr std::array<AxisTick, 7> kAxisTicks{{
+    {0.0F, "0"}, {100.0F, "100"}, {203.0F, "203"}, {400.0F, "400"},
+    {1000.0F, "1,000"}, {4000.0F, "4,000"}, {10000.0F, "10,000"},
+}};
 constexpr int kDefaultAxisLabelMargin = 52;
+constexpr int kAxisTickWidth = 8;
+constexpr int kPlotTopMargin = 4;
 constexpr int kPlotBottomLegend = 16;
 
 struct PanePlotParams {

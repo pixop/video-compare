@@ -151,6 +151,10 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
 
   Uint32 window_flags = SDL_WINDOW_RESIZABLE;
 
+  if (hdr_waveform_) {
+    window_flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+  }
+
   if (always_on_top_) {
     window_flags |= SDL_WINDOW_ALWAYS_ON_TOP;
   }
@@ -196,7 +200,7 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
 }
 
 ScopeWindow::~ScopeWindow() {
-  hdr_waveform_.reset();  // Destroy the HDR texture before its SDL renderer.
+  hdr_waveform_.reset();  // Destroy the HDR textures before its SDL renderer.
   destroy_graph();
   if (texture_ != nullptr) {
     SDL_DestroyTexture(texture_);
@@ -408,7 +412,7 @@ void ScopeWindow::present_texture(SDL_Texture* texture) {
   SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 100);
   sdl_check_bool(SDL_RenderClear(renderer_), "SDL_RenderClear");
 
-  if (texture) {
+  if (texture && !hdr_waveform_) {
     sdl_check_bool(SDL_RenderTexture(renderer_, texture, nullptr, nullptr), "SDL_RenderTexture");
   }
 
@@ -417,6 +421,9 @@ void ScopeWindow::present_texture(SDL_Texture* texture) {
   int drawable_w = 0;
   int drawable_h = 0;
   if (SDL_GetCurrentRenderOutputSize(renderer_, &drawable_w, &drawable_h) && drawable_w > 0 && drawable_h > 0) {
+    if (texture && hdr_waveform_) {
+      hdr_waveform_->draw(renderer_, drawable_w, drawable_h);
+    }
     draw_left_right_overlay(renderer_, drawable_w, drawable_h, drawable_w / 2);
   }
 
@@ -635,6 +642,7 @@ bool ScopeWindow::handle_event(const SDL_Event& event) {
       close_requested_ = true;
       return true;
     case SDL_EVENT_WINDOW_EXPOSED:
+    case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
       if (hdr_waveform_) {
         hdr_waveform_->request_repaint();
         return true;

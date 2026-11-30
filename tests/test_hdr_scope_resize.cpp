@@ -2,8 +2,11 @@
 #include "scope_window.h"
 #include "hdr_scope_waveform_result.h"
 #include <SDL3/SDL.h>
+#include <SDL3_ttf/SDL_ttf.h>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -14,37 +17,54 @@ void check(bool ok, const char* message) {
   }
 }
 
-void check_trace(SDL_Renderer* renderer) {
-  SDL_Surface* pixels = SDL_RenderReadPixels(renderer, nullptr);
+std::array<int, 2> check_trace_and_labels(SDL_Renderer* renderer) {
+  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> pixels{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(pixels != nullptr, "read scope renderer");
   Uint8 r = 0, g = 0, b = 0;
-  const bool ok = SDL_ReadSurfacePixel(pixels, pixels->w / 4, pixels->h / 2, &r, &g, &b, nullptr);
-  SDL_DestroySurface(pixels);
+  const bool ok = SDL_ReadSurfacePixel(pixels.get(), pixels->w / 4, pixels->h / 2, &r, &g, &b, nullptr);
+  std::array<int, 2> coverage{};
+  for (size_t side = 0; side < coverage.size(); ++side) {
+    const int pane_x = static_cast<int>(side) * pixels->w / 2;
+    int label_pixels = 0;
+    for (int y = 4; y < pixels->h - 4; ++y) {
+      for (int x = pane_x + 6; x < pane_x + 64; ++x) {
+        Uint8 gray = 0;
+        Uint8 green = 0;
+        Uint8 blue = 0;
+        if (SDL_ReadSurfacePixel(pixels.get(), x, y, &gray, &green, &blue, nullptr) && gray > 200 && gray == green && gray == blue) {
+          ++label_pixels;
+        }
+      }
+    }
+    check(label_pixels > 120, "HDR axis labels missing or too small after resize");
+    coverage[side] = label_pixels;
+  }
   check(ok && r == 153 && g == 153 && b == 153, "resize/expose lost the waveform texture");
+  return coverage;
 }
 
 void test_resize() {
-  ScopeWindow scope{ScopeWindow::Type::Waveform, 160, 100, false, 0, true, ScopeColorMode::Rgb, "", true};
-  scope.set_roi({0, 0, 320, 100});
+  ScopeWindow scope{ScopeWindow::Type::Waveform, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
+  scope.set_roi({0, 0, 320, 240});
   auto* window = SDL_GetWindowFromID(scope.window_id());
   auto* renderer = SDL_GetRenderer(window);
   check(renderer != nullptr, "get scope renderer");
   hdr_scope_job::NativeHdrWaveformResult bitmap;
   bitmap.ok = true;
   bitmap.width = 320;
-  bitmap.height = 100;
-  bitmap.rgb.assign(320 * 100 * 3, 153);
+  bitmap.height = 240;
+  bitmap.rgb.assign(320 * 240 * 3, 153);
   scope.apply_native_hdr_waveform_result(std::move(bitmap));
   scope.render();
-  check_trace(renderer);
+  const auto original_coverage = check_trace_and_labels(renderer);
 
-  for (const auto type : {SDL_EVENT_WINDOW_RESIZED, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, SDL_EVENT_WINDOW_EXPOSED}) {
+  for (const auto type : {SDL_EVENT_WINDOW_RESIZED, SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED, SDL_EVENT_WINDOW_EXPOSED, SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED}) {
     SDL_Event event{};
     event.type = type;
     event.window.windowID = scope.window_id();
-    if (type != SDL_EVENT_WINDOW_EXPOSED) {
+    if (type == SDL_EVENT_WINDOW_RESIZED || type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
       event.window.data1 = type == SDL_EVENT_WINDOW_RESIZED ? 412 : 528;
-      event.window.data2 = type == SDL_EVENT_WINDOW_RESIZED ? 146 : 178;
+      event.window.data2 = type == SDL_EVENT_WINDOW_RESIZED ? 240 : 320;
       check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize scope window");
       SDL_PumpEvents();
     }
@@ -52,7 +72,10 @@ void test_resize() {
     check(scope.native_hdr_should_present(), "scope should request repaint");
     check(!scope.consume_refresh_request(), "resize must not invalidate the HDR waveform job");
     scope.render();
-    check_trace(renderer);
+    const auto label_coverage = check_trace_and_labels(renderer);
+    if (type == SDL_EVENT_WINDOW_RESIZED) {
+      check(label_coverage == original_coverage, "changing window width stretched the HDR labels");
+    }
     check(!scope.native_hdr_should_present(), "scope should stop repainting when clean");
   }
 }
@@ -65,6 +88,11 @@ int main() {
     std::fprintf(stderr, "SDL init: %s\n", SDL_GetError());
     return EXIT_FAILURE;
   }
+  if (!TTF_Init()) {
+    std::fprintf(stderr, "TTF init: %s\n", SDL_GetError());
+    SDL_Quit();
+    return EXIT_FAILURE;
+  }
   int result = EXIT_SUCCESS;
   try {
     test_resize();
@@ -73,6 +101,7 @@ int main() {
     std::fprintf(stderr, "FAIL: %s\n", e.what());
     result = EXIT_FAILURE;
   }
+  TTF_Quit();
   SDL_Quit();
   return result;
 }
