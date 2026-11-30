@@ -35,7 +35,7 @@ class Demuxer : public SideAware {
   bool index_navigation_supported();
   bool keyframe_navigation_seekable() const { return keyframe_navigation_seekable_; }
 
-  std::string format_name();
+  std::string format_name() const;
   int64_t file_size();
   int64_t bit_rate();
 

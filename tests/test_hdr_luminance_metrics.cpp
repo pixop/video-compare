@@ -176,6 +176,50 @@ int test_sdr_midgray_reference_white() {
   return EXIT_SUCCESS;
 }
 
+int test_srgb_midgray() {
+  FrameHolder still(32, 32, AVCOL_TRC_IEC61966_2_1);
+  FrameHolder pq(32, 32, AVCOL_TRC_SMPTE2084);
+  still.fill_neutral(32768);
+  pq.fill_neutral_pq(21.404F);
+  const auto m = hdr_luminance_metrics::compare_rgb48_crops(*still.frame, *pq.frame, 32, 32);
+  if (!m.ok || (m.psnr != "inf" && std::atof(m.psnr.c_str()) < 75.0)) {
+    return fail("sRGB midpoint must use its EOTF, not the BT.1886 video curve");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_sd_red_primaries() {
+  FrameHolder pal(32, 32, AVCOL_TRC_SMPTE170M), ntsc(32, 32, AVCOL_TRC_SMPTE170M), pq(32, 32, AVCOL_TRC_SMPTE2084);
+  pal.frame->color_primaries = AVCOL_PRI_BT470BG;
+  ntsc.frame->color_primaries = AVCOL_PRI_SMPTE170M;
+  // Mark saturated red with the same RGB codes but different primaries.
+  for (auto* src : {pal.frame, ntsc.frame}) {
+    for (int y = 0; y < src->height; ++y) {
+      auto* row = reinterpret_cast<uint16_t*>(src->data[0] + y * src->linesize[0]);
+      for (int x = 0; x < src->width; ++x) {
+        row[3 * x] = 65535;
+        row[3 * x + 1] = row[3 * x + 2] = 0;
+      }
+    }
+  }
+  const auto p = hdr_color::hdr_rgb48_pixel_photometry(65535, 0, 0, pal.frame->color_trc, 1000.0F, 100.0F, pal.frame->color_primaries);
+  const auto n = hdr_color::hdr_rgb48_pixel_photometry(65535, 0, 0, ntsc.frame->color_trc, 1000.0F, 100.0F, ntsc.frame->color_primaries);
+  if (!near(p.y_bt2020_nits, 22.2004F, .02F) || !near(n.y_bt2020_nits, 21.2376F, .02F)) {
+    return fail("PAL and NTSC red must use their own distinct color primaries");
+  }
+  pq.fill_neutral_pq(22.2004F);
+  const auto mp = hdr_luminance_metrics::compare_rgb48_crops(*pal.frame, *pq.frame, 32, 32);
+  const auto mn = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *ntsc.frame, 32, 32);
+  if (!mp.ok || !mn.ok || (mp.psnr != "inf" && std::atof(mp.psnr.c_str()) < 75.0) || std::atof(mn.psnr.c_str()) > 60.0) {
+    return fail("mixed SD/PQ luminance metrics must distinguish the 625- and 525-line gamuts");
+  }
+  const auto g = hdr_color::hdr_rgb48_pixel_photometry(32768, 32768, 32768, AVCOL_TRC_GAMMA28, 1000.0F, 100.0F, AVCOL_PRI_BT470BG);
+  if (!near(g.y_bt2020_nits, 14.36F, .03F)) {
+    return fail("explicit legacy gamma 2.8 must not be interpreted as BT.1886");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_small_image_ssim_fail_closed() {
   FrameHolder left(4, 4, AVCOL_TRC_SMPTE2084);
   FrameHolder right(4, 4, AVCOL_TRC_SMPTE2084);
@@ -243,6 +287,8 @@ int main() {
       {"pq_hlg_equiv", test_pq_hlg_equivalent_neutral_metric_domain},
       {"mixed_transfer", test_mixed_transfer_compare},
       {"sdr_midgray", test_sdr_midgray_reference_white},
+      {"srgb_midgray", test_srgb_midgray},
+      {"sd_primaries", test_sd_red_primaries},
       {"small_ssim", test_small_image_ssim_fail_closed},
       {"invalid_trc", test_invalid_transfer},
       {"padding", test_native_padding_intersection},

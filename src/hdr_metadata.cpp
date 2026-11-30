@@ -1,4 +1,5 @@
 #include "hdr_metadata.h"
+#include "hdr_color.h"
 #include <stdexcept>
 #include <string>
 #include "string_utils.h"
@@ -83,26 +84,54 @@ bool is_native_hdr_transfer(const AVColorTransferCharacteristic trc) {
 }
 
 bool is_native_comparison_transfer(const AVColorTransferCharacteristic trc) {
-  return is_native_hdr_transfer(trc) || trc == AVCOL_TRC_BT709;
+  return is_native_hdr_transfer(trc) || hdr_color::is_sdr_comparison_transfer(trc);
+}
+
+bool is_still_jpeg_input(const AVCodecID codec, const std::string& demuxer_name) {
+  return codec == AV_CODEC_ID_MJPEG && (demuxer_name == "image2" || demuxer_name == "image2pipe" || demuxer_name == "jpeg_pipe");
+}
+
+void fill_native_comparison_color_defaults(EffectiveHdr10Tags& tags, const bool jpeg_still) {
+  const auto* desc = av_pix_fmt_desc_get(tags.pixel_format);
+  const bool rgb = desc && (desc->flags & AV_PIX_FMT_FLAG_RGB) != 0;
+  if (tags.trc == AVCOL_TRC_UNSPECIFIED && tags.primaries != AVCOL_PRI_BT2020) {
+    tags.trc = jpeg_still ? AVCOL_TRC_IEC61966_2_1 : AVCOL_TRC_BT709;
+  }
+  const bool sd_matrix = tags.matrix == AVCOL_SPC_SMPTE170M || tags.matrix == AVCOL_SPC_BT470BG;
+  if (tags.primaries == AVCOL_PRI_UNSPECIFIED && is_native_comparison_transfer(tags.trc) &&
+      (!sd_matrix || jpeg_still || is_native_hdr_transfer(tags.trc))) {
+    tags.primaries = is_native_hdr_transfer(tags.trc) ? AVCOL_PRI_BT2020 : AVCOL_PRI_BT709;
+  }
+  if (tags.matrix == AVCOL_SPC_UNSPECIFIED) {
+    tags.matrix = rgb ? AVCOL_SPC_RGB : (is_native_hdr_transfer(tags.trc) ? AVCOL_SPC_BT2020_NCL :
+                                        (jpeg_still || hdr_color::is_bt601_primaries(tags.primaries)) ? AVCOL_SPC_SMPTE170M : AVCOL_SPC_BT709);
+  }
+  if (tags.range == AVCOL_RANGE_UNSPECIFIED) {
+    tags.range = rgb || jpeg_still ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+  }
 }
 
 void validate_effective_native_hdr_tags(const std::string& side, const EffectiveHdr10Tags& tags) {
   if (!is_native_comparison_transfer(tags.trc)) {
-    throw std::runtime_error{side + ": --hdr requires tagged BT.709 SDR, PQ, or HLG"};
+    throw std::runtime_error{side + ": --hdr supports BT.601/BT.709 SDR, sRGB, PQ, or HLG"};
   }
-  const bool sdr = tags.trc == AVCOL_TRC_BT709;
-  const auto primaries = sdr ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020;
+  const bool srgb = tags.trc == AVCOL_TRC_IEC61966_2_1;
+  const bool sdr = hdr_color::is_sdr_comparison_transfer(tags.trc);
+  const bool sd = hdr_color::is_bt601_primaries(tags.primaries);
+  const bool primaries_ok = sdr ? (tags.primaries == AVCOL_PRI_BT709 || (!srgb && sd)) : tags.primaries == AVCOL_PRI_BT2020;
   const auto matrix = sdr ? AVCOL_SPC_BT709 : AVCOL_SPC_BT2020_NCL;
-  if (tags.primaries != primaries) {
-    throw std::runtime_error{side + (sdr ? ": SDR comparison requires BT.709 primaries" : ": --hdr requires BT.2020 primaries for PQ or HLG")};
+  if (!primaries_ok) {
+    throw std::runtime_error{side + (sdr ? ": SDR comparison requires BT.709 or explicitly tagged BT.601 primaries (BT.470BG or SMPTE 170M)" :
+                                          ": --hdr requires BT.2020 primaries for PQ or HLG")};
   }
   const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(tags.pixel_format);
   if (!desc) {
     throw std::runtime_error{side + ": unknown decoder pixel format"};
   }
   const bool rgb = (desc->flags & AV_PIX_FMT_FLAG_RGB) != 0;
-  if (tags.matrix != matrix && tags.matrix != AVCOL_SPC_UNSPECIFIED && !(rgb && tags.matrix == AVCOL_SPC_RGB)) {
-    throw std::runtime_error{side + (sdr ? ": SDR comparison requires the BT.709 matrix" : ": --hdr requires the bt2020nc matrix for PQ or HLG")};
+  const bool sd_ycbcr = (srgb || sd) && (tags.matrix == AVCOL_SPC_SMPTE170M || tags.matrix == AVCOL_SPC_BT470BG);
+  if (tags.matrix != matrix && tags.matrix != AVCOL_SPC_UNSPECIFIED && !(rgb && tags.matrix == AVCOL_SPC_RGB) && !sd_ycbcr) {
+    throw std::runtime_error{side + (sdr ? ": unsupported YCbCr matrix for SDR comparison" : ": --hdr requires the bt2020nc matrix for PQ or HLG")};
   }
 }
 

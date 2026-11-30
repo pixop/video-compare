@@ -53,6 +53,52 @@ int main() {
   sdr.trc = AVCOL_TRC_BT709;
   sdr.matrix = AVCOL_SPC_BT709;
   hdr_metadata::validate_effective_native_hdr_tags("Left", sdr);
+  hdr_metadata::EffectiveHdr10Tags missing;
+  missing.pixel_format = AV_PIX_FMT_YUV420P;
+  auto video_default = missing;
+  hdr_metadata::fill_native_comparison_color_defaults(video_default, false);
+  if (video_default.trc != AVCOL_TRC_BT709 || video_default.primaries != AVCOL_PRI_BT709 ||
+      video_default.matrix != AVCOL_SPC_BT709 || video_default.range != AVCOL_RANGE_MPEG) {
+    return EXIT_FAILURE;
+  }
+  auto jpeg_default = missing;
+  jpeg_default.pixel_format = AV_PIX_FMT_YUVJ444P;
+  jpeg_default.matrix = AVCOL_SPC_BT470BG;
+  hdr_metadata::fill_native_comparison_color_defaults(jpeg_default, true);
+  if (jpeg_default.trc != AVCOL_TRC_IEC61966_2_1 || jpeg_default.primaries != AVCOL_PRI_BT709 ||
+      jpeg_default.matrix != AVCOL_SPC_BT470BG || jpeg_default.range != AVCOL_RANGE_JPEG ||
+      !hdr_metadata::is_still_jpeg_input(AV_CODEC_ID_MJPEG, "image2") || hdr_metadata::is_still_jpeg_input(AV_CODEC_ID_MJPEG, "mov,mp4,m4a")) {
+    return EXIT_FAILURE;
+  }
+  hdr_metadata::validate_effective_native_hdr_tags("JPEG", jpeg_default);
+  auto unknown_wide = missing;
+  unknown_wide.primaries = AVCOL_PRI_BT2020;
+  hdr_metadata::fill_native_comparison_color_defaults(unknown_wide, false);
+  if (expect_throw([&] { hdr_metadata::validate_effective_native_hdr_tags("Wide gamut", unknown_wide); }) != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  auto override_tags = good;
+  override_tags.range = AVCOL_RANGE_JPEG;
+  hdr_metadata::fill_native_comparison_color_defaults(override_tags, false);
+  if (override_tags.trc != good.trc || override_tags.matrix != good.matrix || override_tags.primaries != good.primaries ||
+      override_tags.range != AVCOL_RANGE_JPEG) {
+    return EXIT_FAILURE;
+  }
+  auto pal = missing;
+  pal.primaries = AVCOL_PRI_BT470BG;
+  pal.matrix = AVCOL_SPC_BT470BG;
+  pal.trc = AVCOL_TRC_SMPTE170M;
+  hdr_metadata::fill_native_comparison_color_defaults(pal, false);
+  hdr_metadata::validate_effective_native_hdr_tags("PAL", pal);
+  auto ntsc = pal;
+  ntsc.primaries = AVCOL_PRI_SMPTE170M;
+  ntsc.matrix = AVCOL_SPC_SMPTE170M;
+  hdr_metadata::validate_effective_native_hdr_tags("NTSC", ntsc);
+  ntsc.primaries = AVCOL_PRI_UNSPECIFIED;
+  hdr_metadata::fill_native_comparison_color_defaults(ntsc, false);
+  if (expect_throw([&] { hdr_metadata::validate_effective_native_hdr_tags("Ambiguous SD", ntsc); }) != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
   auto mismatch = sdr;
   mismatch.matrix = AVCOL_SPC_BT2020_NCL;
   if (expect_throw([&] { hdr_metadata::validate_effective_native_hdr_tags("Left", mismatch); }) != EXIT_SUCCESS) {

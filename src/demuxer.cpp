@@ -334,7 +334,7 @@ playback_keyframe::AdjacentKeyframe Demuxer::adjacent_keyframe(const int directi
 #endif
 }
 
-std::string Demuxer::format_name() {
+std::string Demuxer::format_name() const {
   return format_context_->iformat->name;
 }
 

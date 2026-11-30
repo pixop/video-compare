@@ -167,6 +167,42 @@ int test_limited_bt709_display() {
   return EXIT_SUCCESS;
 }
 
+int test_jpeg_matrix_srgb() {
+  const auto deleter = [](AVFrame* frame) { av_frame_free(&frame); };
+  const std::unique_ptr<AVFrame, decltype(deleter)> input(av_frame_alloc(), deleter), output(av_frame_alloc(), deleter);
+  if (!input || !output) {
+    return fail("JPEG fixture allocation");
+  }
+  input->width = output->width = kW;
+  input->height = output->height = kH;
+  input->format = AV_PIX_FMT_YUVJ444P;
+  output->format = AV_PIX_FMT_RGB48LE;
+  input->colorspace = AVCOL_SPC_BT470BG;
+  input->color_primaries = AVCOL_PRI_BT709;
+  input->color_trc = AVCOL_TRC_IEC61966_2_1;
+  input->color_range = AVCOL_RANGE_JPEG;
+  if (av_frame_get_buffer(input.get(), 32) < 0 || av_frame_get_buffer(output.get(), 32) < 0) {
+    return fail("JPEG fixture frame buffers");
+  }
+  const uint8_t ycc[] = {128, 64, 192};
+  for (int plane = 0; plane < 3; ++plane) {
+    for (int y = 0; y < kH; ++y) {
+      std::fill_n(input->data[plane] + y * input->linesize[plane], kW, ycc[plane]);
+    }
+  }
+  hdr_metadata::validate_hdr_filtered_frame("JPEG test", *input);
+  FormatConverter converter(kW, kH, kW, kH, AV_PIX_FMT_YUVJ444P, AV_PIX_FMT_RGB48LE, AVCOL_SPC_BT470BG, AVCOL_RANGE_JPEG, ConversionFit::Stretch, NONE, SWS_BILINEAR, true);
+  converter(input.get(), output.get());
+  hdr_metadata::validate_hdr_converted_frame("JPEG test", *output);
+  const auto* pixel = reinterpret_cast<const uint16_t*>(output->data[0]);
+  // JFIF full-range BT.601 coefficients, before the sRGB display curve.
+  if (output->color_trc != AVCOL_TRC_IEC61966_2_1 || !near(pixel[0] / 257.0F, 217.73F, 2.0F) ||
+      !near(pixel[1] / 257.0F, 104.32F, 2.0F) || !near(pixel[2] / 257.0F, 14.59F, 2.0F)) {
+    return fail("JPEG should use the full-range 601 matrix and preserve the sRGB transfer");
+  }
+  return EXIT_SUCCESS;
+}
+
 }  // namespace
 
 int main() {
@@ -266,7 +302,7 @@ int main() {
   av_freep(&wrong->data[0]);
   av_frame_free(&wrong);
 
-  if (test_limited_bt709_display() != EXIT_SUCCESS) {
+  if (test_limited_bt709_display() != EXIT_SUCCESS || test_jpeg_matrix_srgb() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
 

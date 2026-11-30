@@ -203,7 +203,7 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
                                                      right_config.decoder_options));
   }
 
-  hdr_native::qualify_hdr10_inputs(config_, video_decoders_);
+  const auto native_color_tags = hdr_native::qualify_native_inputs(config_, video_decoders_, demuxers_);
 
   // Create VideoFilterContext to manage all videos for consistent auto-filter determination
   VideoFilterContext video_filter_context;
@@ -219,7 +219,7 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
   install_processor(video_filterers_, ReadyToSeek::ProcessorThread::Filterer, LEFT,
                     std::make_unique<VideoFilterer>(LEFT, demuxers_[LEFT].get(), video_decoders_[LEFT].get(), config.left.tone_mapping_mode, config.left.tone_map_algorithm, config.left.boost_tone, config.left.video_filters,
                                                     config.left.color_space, config.left.color_range, config.left.color_primaries, config.left.color_trc, &video_filter_context, config.disable_auto_filters,
-                                                    config.native_hdr));
+                                                    config.native_hdr, config.native_hdr ? &native_color_tags.at(LEFT) : nullptr));
 
   // For each right video, use VideoFilterContext for auto-filter determination
   for (size_t i = 0; i < config.right_videos.size(); ++i) {
@@ -230,7 +230,7 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
         video_filterers_, ReadyToSeek::ProcessorThread::Filterer, right_side,
         std::make_unique<VideoFilterer>(right_side, demuxers_[right_side].get(), video_decoders_[right_side].get(), right_config.tone_mapping_mode, right_config.tone_map_algorithm, right_config.boost_tone, right_config.video_filters,
                                         right_config.color_space, right_config.color_range, right_config.color_primaries, right_config.color_trc, &video_filter_context, config.disable_auto_filters,
-                                        config.native_hdr));
+                                        config.native_hdr, config.native_hdr ? &native_color_tags.at(right_side) : nullptr));
   }
 
   // Calculate canvas dimensions from conversion-size policy

@@ -392,7 +392,7 @@ Display::Display(const int display_number,
     if (pending_verbose_print_) {
       std::cout << "Native HDR:            enabled (SDL_COLORSPACE_SRGB_LINEAR / scRGB)" << std::endl;
       std::cout << "HDR display active:    " << std::boolalpha << native_hdr_output_active_ << std::endl;
-      std::cout << "SDR reference white:   " << sdr_white_nits_ << " nits (BT.709, ideal-black BT.1886)" << std::endl;
+      std::cout << "SDR reference white:   " << sdr_white_nits_ << " nits (SDR display reference)" << std::endl;
       std::cout << "scRGB content scale:   " << scrgb_content_white_nits_ << " nits = 1.0 (platform reference; not SDL_PROP_RENDERER_SDR_WHITE_POINT)" << std::endl;
       std::cout << "SDL SDR white level:   " << sdl_sdr_white_level_ << " (normalized HUD scale; not nits)" << std::endl;
       std::cout << "Renderer HDR headroom: " << hdr_status.hdr_headroom << " x SDR white" << std::endl;
@@ -1277,7 +1277,7 @@ bool Display::reject_native_hdr_scope(const ScopeWindow::Type type) {
 }
 
 void Display::convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi,
-                                               const AVColorTransferCharacteristic trc) {
+                                               const AVColorTransferCharacteristic trc, const AVColorPrimaries primaries) {
   const float scrgb_white = scrgb_content_white_nits_;
   if (trc == AVCOL_TRC_SMPTE2084) {
     hdr_color::ensure_pq_rgb48_lut_initialized();
@@ -1292,7 +1292,7 @@ void Display::convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes,
           uint16_t* out_row = reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(out_pixels) + out_pitch_bytes * (roi.y + y) + roi.x * 8);
 
           for (int x = 0; x < roi.w; ++x) {
-            const std::array<float, 3> scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(in_row[0], in_row[1], in_row[2], trc, scrgb_white, hdr_color::kHlgReferencePeakNits, sdr_white_nits_);
+            const std::array<float, 3> scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(in_row[0], in_row[1], in_row[2], trc, scrgb_white, hdr_color::kHlgReferencePeakNits, sdr_white_nits_, primaries);
             out_row[x * 4 + 0] = hdr_color::float_to_fp16(scrgb[0]);
             out_row[x * 4 + 1] = hdr_color::float_to_fp16(scrgb[1]);
             out_row[x * 4 + 2] = hdr_color::float_to_fp16(scrgb[2]);
@@ -1310,7 +1310,7 @@ void Display::update_native_hdr_difference(const AVFrame& left, const AVFrame& r
   const hdr_difference::Settings settings{
       diff_mode_, diff_luma_only_,
       diff_mode_ == DiffMode::LegacyAbs ? hdr_difference::kWhiteDeltaNits : hdr_difference::estimate_white_delta_nits(left, right, left_trc, right_trc, diff_luma_only_, sdr_white_nits_),
-      sdr_white_nits_,
+      sdr_white_nits_, left.color_primaries, right.color_primaries,
   };
   row_workers_.run_dynamic(
       roi.h,
@@ -1954,7 +1954,7 @@ std::string Display::get_and_format_native_hdr_pixel(uint8_t* rgb_plane, const s
 
   const std::array<uint16_t, 3> rgb48 = get_rgb48_pixel(rgb_plane, pitch, x, y);
   const AVColorTransferCharacteristic trc = frame->color_trc;
-  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(rgb48[0], rgb48[1], rgb48[2], trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits_);
+  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(rgb48[0], rgb48[1], rgb48[2], trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits_, frame->color_primaries);
   if (photometry_out != nullptr) {
     *photometry_out = photo;
   }
@@ -1965,7 +1965,7 @@ std::string Display::get_and_format_native_hdr_pixel(uint8_t* rgb_plane, const s
   }
 
   std::string readout = string_sprintf("RGB48(post-conv %s %u,%u,%u) Yvideo=%.2fnits", transfer, rgb48[0], rgb48[1], rgb48[2], photo.y_bt2020_nits);
-  if (trc == AVCOL_TRC_BT709) {
+  if (hdr_color::is_sdr_comparison_transfer(trc)) {
     readout += string_sprintf(" (SDR white=%.0f nits)", sdr_white_nits_);
   }
   return readout;
@@ -3024,7 +3024,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       if (need_left_upload) {
         if (native_hdr_) {
           const int fp16_pitch = video_width_ * 8;
-          convert_rgb48_hdr_to_scrgb_fp16(planes_left, pitches_left, hdr_fp16_left_, fp16_pitch, tex_render_quad_left, static_cast<AVColorTransferCharacteristic>(left_frame->color_trc));
+          convert_rgb48_hdr_to_scrgb_fp16(planes_left, pitches_left, hdr_fp16_left_, fp16_pitch, tex_render_quad_left, left_frame->color_trc, left_frame->color_primaries);
           update_texture(&tex_render_quad_left, hdr_fp16_left_, fp16_pitch, "left update (native HDR scRGB)");
         } else if (use_10_bpc_) {
           convert_to_packed_10_bpc(planes_left, pitches_left, left_planes_, pitches_left, tex_render_quad_left);
@@ -3072,7 +3072,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
         } else {
           if (native_hdr_) {
             const int fp16_pitch = video_width_ * 8;
-            convert_rgb48_hdr_to_scrgb_fp16(planes_right, pitches_right, hdr_fp16_right_, fp16_pitch, roi, static_cast<AVColorTransferCharacteristic>(right_frame->color_trc));
+            convert_rgb48_hdr_to_scrgb_fp16(planes_right, pitches_right, hdr_fp16_right_, fp16_pitch, roi, right_frame->color_trc, right_frame->color_primaries);
             update_texture(&tex_render_quad_right, hdr_fp16_right_ + static_cast<size_t>(start_right) * 4U, fp16_pitch, "right update (native HDR scRGB)");
           } else if (use_10_bpc_) {
             convert_to_packed_10_bpc(planes_right, pitches_right, right_planes_, pitches_right, roi);

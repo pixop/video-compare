@@ -111,6 +111,14 @@ void test_sdr_against_pq() {
   check(std::abs(int(check_at(100.0F)) - int(difference)) <= 3, "100-nit SDR midgray differs by about 19.5 nits");
 }
 
+void test_sd_different_primaries() {
+  const std::array<uint16_t, 3> red{{65535, 0, 0}};
+  std::array<uint16_t, 4> out{};
+  hdr_difference::write_row(red.data(), red.data(), out.data(), 1, AVCOL_TRC_SMPTE170M, AVCOL_TRC_SMPTE170M,
+                            {Mode::LegacyAbs, false, 100.0F, 100.0F, AVCOL_PRI_BT470BG, AVCOL_PRI_SMPTE170M});
+  check(out[0] > hdr_color::float_to_fp16(.05F) && out[0] < hdr_color::float_to_fp16(.07F), "same SD code values in different gamuts must not be shortcut to black");
+}
+
 void test_adaptive_scale() {
   std::array<uint16_t, 300> left{};
   std::array<uint16_t, 300> right{};
@@ -136,6 +144,7 @@ int main() {
     test_adaptive_scale();
     test_mixed_transfer();
     test_sdr_against_pq();
+    test_sd_different_primaries();
     std::puts("test_hdr_difference: OK");
     return EXIT_SUCCESS;
   } catch (const std::exception& e) {

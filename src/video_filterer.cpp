@@ -11,6 +11,9 @@
 #include "video_filter_context.h"
 #include "video_filter_state.h"
 #include "video_filterer_classify.h"
+extern "C" {
+#include <libavutil/pixdesc.h>
+}
 
 static constexpr char VIDEO_FILTER_GROUP_DELIMITER = '|';
 
@@ -39,7 +42,8 @@ VideoFilterer::VideoFilterer(const Side& side,
                              const std::string& custom_color_trc,
                              const VideoFilterContext* video_filter_context,
                              const bool disable_auto_filters,
-                             const bool native_hdr_presentation)
+                             const bool native_hdr_presentation,
+                             const hdr_metadata::EffectiveHdr10Tags* native_color_tags)
     : SideAware(side),
       demuxer_(demuxer),
       video_decoder_(video_decoder),
@@ -47,6 +51,8 @@ VideoFilterer::VideoFilterer(const Side& side,
       tone_map_algorithm_(tone_map_algorithm),
       boost_tone_(boost_tone),
       native_hdr_presentation_(native_hdr_presentation),
+      native_color_tags_(native_color_tags ? *native_color_tags : hdr_metadata::EffectiveHdr10Tags{}),
+      guard_still_icc_(native_hdr_presentation && hdr_metadata::is_still_jpeg_input(video_decoder->codec()->id, demuxer->format_name())),
       width_(video_decoder->width()),
       height_(video_decoder->height()),
       crop_space_width_(std::max(1, static_cast<int>(video_decoder->width()))),
@@ -135,7 +141,7 @@ VideoFilterer::VideoFilterer(const Side& side,
   peak_luminance_nits_ = video_decoder->safe_peak_luminance_nits(dynamic_range_);
 
   if (native_hdr_presentation_) {
-    log_info("Native HDR presentation (--hdr): FFmpeg tone mapping disabled; HDR transfer preserved for linear scRGB upload.");
+    log_info("Native HDR presentation (--hdr): FFmpeg tone mapping disabled; Source transfer preserved for linear scRGB upload.");
   } else if (tone_mapping_mode == ToneMapping::Auto && is_hdr_trc) {
     const char* msg;
 
@@ -155,15 +161,21 @@ VideoFilterer::VideoFilterer(const Side& side,
   if (native_hdr_presentation_ || !disable_auto_filters || must_tonemap || !custom_color_space.empty() || !custom_color_range.empty() || !custom_color_primaries.empty() || !custom_color_trc.empty()) {
     std::vector<std::string> notes, setparams_options;
 
-    const auto default_colorspace = [&]() -> std::string { return native_wide_gamut ? "bt2020nc" : "bt709"; };
-    const auto default_primaries = [&]() -> std::string { return native_wide_gamut ? "bt2020" : "bt709"; };
+    const auto default_colorspace = [&]() -> std::string { return native_color_tags ? av_color_space_name(native_color_tags_.matrix) : (native_wide_gamut ? "bt2020nc" : "bt709"); };
+    const auto default_primaries = [&]() -> std::string { return native_color_tags ? av_color_primaries_name(native_color_tags_.primaries) : (native_wide_gamut ? "bt2020" : "bt709"); };
     const auto default_trc = [&]() -> std::string {
+      if (native_color_tags) {
+        return av_color_transfer_name(native_color_tags_.trc);
+      }
       if (native_wide_gamut) {
         return dynamic_range_ == DynamicRange::HLG ? "arib-std-b67" : "smpte2084";
       }
       return "bt709";
     };
     const auto default_range = [&]() -> std::string {
+      if (native_color_tags) {
+        return av_color_range_name(native_color_tags_.range);
+      }
       if (native_hdr_presentation_) {
         return video_decoder->color_range() == AVCOL_RANGE_JPEG ? "pc" : "tv";
       }
@@ -335,6 +347,9 @@ int VideoFilterer::init_filters() {
 
 bool VideoFilterer::send(AVFrame* decoded_frame) {
   if (decoded_frame != nullptr) {
+    if (guard_still_icc_ && av_frame_get_side_data(decoded_frame, AV_FRAME_DATA_ICC_PROFILE)) {
+      throw std::runtime_error("Native HDR does not apply JPEG ICC profiles. Convert the image to sRGB and save without an embedded profile.");
+    }
     bool must_reinit = false;
 
     if (width_ != decoded_frame->width) {
@@ -413,7 +428,9 @@ bool VideoFilterer::receive(AVFrame* filtered_frame) {
   if (native_hdr_presentation_ && filtered_frame->color_trc == AVCOL_TRC_UNSPECIFIED) {
     // A filter may drop the tag. Restore this input's qualified transfer,
     // rather than letting a mixed session interpret an untagged HLG frame as PQ.
-    if (dynamic_range_ == DynamicRange::HLG) {
+    if (native_color_tags_.trc != AVCOL_TRC_UNSPECIFIED) {
+      filtered_frame->color_trc = native_color_tags_.trc;
+    } else if (dynamic_range_ == DynamicRange::HLG) {
       filtered_frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
     } else if (dynamic_range_ == DynamicRange::PQ) {
       filtered_frame->color_trc = AVCOL_TRC_SMPTE2084;
@@ -422,7 +439,14 @@ bool VideoFilterer::receive(AVFrame* filtered_frame) {
     }
   }
   if (native_hdr_presentation_ && filtered_frame->color_primaries == AVCOL_PRI_UNSPECIFIED) {
-    filtered_frame->color_primaries = dynamic_range_ == DynamicRange::Standard ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020;
+    filtered_frame->color_primaries = native_color_tags_.primaries != AVCOL_PRI_UNSPECIFIED ? native_color_tags_.primaries :
+                                      (dynamic_range_ == DynamicRange::Standard ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020);
+  }
+  if (native_hdr_presentation_ && filtered_frame->colorspace == AVCOL_SPC_UNSPECIFIED) {
+    filtered_frame->colorspace = native_color_tags_.matrix;
+  }
+  if (native_hdr_presentation_ && filtered_frame->color_range == AVCOL_RANGE_UNSPECIFIED) {
+    filtered_frame->color_range = native_color_tags_.range;
   }
 
   // convert PTS and duration to microseconds

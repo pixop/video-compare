@@ -402,7 +402,7 @@ class Display {
   void recreate_video_textures_for_current_mode();
 
   void convert_to_packed_10_bpc(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, std::array<uint32_t*, 3> out_planes, std::array<size_t, 3> out_pitches, const SDL_Rect& roi);
-  void convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi, AVColorTransferCharacteristic trc);
+  void convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi, AVColorTransferCharacteristic trc, AVColorPrimaries primaries);
   void update_native_hdr_difference(const AVFrame& left, const AVFrame& right, int out_pitch_bytes, const SDL_Rect& roi);
   bool reject_native_hdr_scope(const ScopeWindow::Type type);
 

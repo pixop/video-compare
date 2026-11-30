@@ -7,6 +7,7 @@ extern "C" {
 #include <libavutil/pixdesc.h>
 }
 #include "sdl_display.h"
+#include "side_aware_logger.h"
 #include "string_utils.h"
 #include "tone_mapping.h"
 
@@ -96,24 +97,35 @@ hdr_metadata::EffectiveHdr10Tags effective_hdr10_tags(const VideoDecoder& decode
   return tags;
 }
 
-void qualify_hdr10_inputs(const VideoCompareConfig& config, const std::map<Side, std::unique_ptr<VideoDecoder>>& decoders) {
+std::map<Side, hdr_metadata::EffectiveHdr10Tags> qualify_native_inputs(const VideoCompareConfig& config, const std::map<Side, std::unique_ptr<VideoDecoder>>& decoders,
+                                                                     const std::map<Side, std::unique_ptr<Demuxer>>& demuxers) {
+  std::map<Side, hdr_metadata::EffectiveHdr10Tags> result;
   if (!config.native_hdr) {
-    return;
+    return result;
   }
 
   const auto qualify_one = [&](const Side& side, const InputVideo& input) {
     const auto it = decoders.find(side);
-    if (it == decoders.end() || it->second == nullptr) {
+    if (it == decoders.end() || !it->second) {
       throw std::runtime_error{input.side_description + ": decoder unavailable during HDR qualification"};
     }
-    const hdr_metadata::EffectiveHdr10Tags tags = effective_hdr10_tags(*it->second, input);
+    auto tags = effective_hdr10_tags(*it->second, input);
+    const auto original = tags;
+    const bool jpeg = hdr_metadata::is_still_jpeg_input(it->second->codec()->id, demuxers.at(side)->format_name());
+    hdr_metadata::fill_native_comparison_color_defaults(tags, jpeg);
     hdr_metadata::validate_effective_native_hdr_tags(input.side_description, tags);
+    if (original.trc != tags.trc || original.primaries != tags.primaries || original.matrix != tags.matrix || original.range != tags.range) {
+      sa_log_warning(side, string_sprintf("Missing color metadata; native HDR interpretation: %s/%s/%s (%s). Explicit input tags or overrides take precedence.",
+                                          av_color_space_name(tags.matrix), av_color_primaries_name(tags.primaries), av_color_transfer_name(tags.trc), av_color_range_name(tags.range)));
+    }
+    result.emplace(side, tags);
   };
 
   qualify_one(LEFT, config.left);
   for (size_t i = 0; i < config.right_videos.size(); ++i) {
     qualify_one(Side::Right(i), config.right_videos[i]);
   }
+  return result;
 }
 
 NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Window* window) {

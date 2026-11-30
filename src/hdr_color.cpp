@@ -62,6 +62,33 @@ float sdr_rgb48_sample_to_relative_linear(const uint16_t sample) {
   return lut[sample];
 }
 
+namespace {
+float sdr_sample_to_linear(const uint16_t sample, const AVColorTransferCharacteristic trc) {
+  if (trc == AVCOL_TRC_GAMMA28) {
+    static const auto lut28 = [] {
+      std::array<float, 65536> values{};
+      for (size_t i = 0; i < values.size(); ++i) {
+        values[i] = std::pow(static_cast<float>(i) / 65535.0F, 2.8F);
+      }
+      return values;
+    }();
+    return lut28[sample];
+  }
+  if (trc != AVCOL_TRC_IEC61966_2_1) {
+    return sdr_rgb48_sample_to_relative_linear(sample);
+  }
+  static const auto lut = [] {
+    std::array<float, 65536> values{};
+    for (size_t i = 0; i < values.size(); ++i) {
+      const float v = static_cast<float>(i) / 65535.0F;
+      values[i] = v <= 0.04045F ? v / 12.92F : std::pow((v + 0.055F) / 1.055F, 2.4F);
+    }
+    return values;
+  }();
+  return lut[sample];
+}
+}  // namespace
+
 float platform_scrgb_content_white_nits() {
 #if defined(_WIN32)
   return kWindowsScrgbContentWhiteNits;
@@ -146,23 +173,33 @@ std::array<float, 3> hlg_rgb48_pixel_to_display_linear_nits(const uint16_t r, co
   return hlg_relative_rgb_to_display_nits(rs, gs, bs, hlg_reference_peak_nits);
 }
 
-std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float hlg_reference_peak_nits, const float sdr_white_nits) {
+std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float hlg_reference_peak_nits, const float sdr_white_nits, const AVColorPrimaries primaries) {
   if (trc == AVCOL_TRC_SMPTE2084) {
     return {pq_rgb48_full_range_sample_to_nits(r), pq_rgb48_full_range_sample_to_nits(g), pq_rgb48_full_range_sample_to_nits(b)};
   }
   if (trc == AVCOL_TRC_ARIB_STD_B67) {
     return hlg_rgb48_pixel_to_display_linear_nits(r, g, b, hlg_reference_peak_nits);
   }
-  if (trc == AVCOL_TRC_BT709) {
+  if (is_sdr_comparison_transfer(trc)) {
     // Linear BT.2020 <- BT.709 (same D65 white), for common comparison.
-    constexpr std::array<float, 9> to_bt2020{{
+    static constexpr std::array<float, 9> to_bt2020{{
         0.627404F, 0.329283F, 0.043313F,
         0.069097F, 0.919540F, 0.011363F,
         0.016392F, 0.088013F, 0.895595F,
     }};
-    return mat3_mul(to_bt2020, {sdr_rgb48_sample_to_relative_linear(r) * sdr_white_nits,
-                                sdr_rgb48_sample_to_relative_linear(g) * sdr_white_nits,
-                                sdr_rgb48_sample_to_relative_linear(b) * sdr_white_nits});
+    // D65 matrices derived from the H.273 625-line and 525-line primaries.
+    static constexpr std::array<float, 9> pal_to_2020{{
+        0.65503678F, 0.30216096F, 0.04280226F,
+        0.07214056F, 0.91663113F, 0.01122832F,
+        0.01711337F, 0.09785347F, 0.88503316F,
+    }};
+    static constexpr std::array<float, 9> ntsc_to_2020{{
+        0.59525421F, 0.34931392F, 0.05543187F,
+        0.08124366F, 0.89150330F, 0.02725304F,
+        0.01551234F, 0.08191164F, 0.90257602F,
+    }};
+    const auto& matrix = primaries == AVCOL_PRI_BT470BG ? pal_to_2020 : (primaries == AVCOL_PRI_SMPTE170M ? ntsc_to_2020 : to_bt2020);
+    return mat3_mul(matrix, {sdr_sample_to_linear(r, trc) * sdr_white_nits, sdr_sample_to_linear(g, trc) * sdr_white_nits, sdr_sample_to_linear(b, trc) * sdr_white_nits});
   }
   return {0.0F, 0.0F, 0.0F};
 }
@@ -177,13 +214,13 @@ float bt2020_photometric_luminance_nits(const float r_nits, const float g_nits, 
   return kBt2020LumaCoeffR * r_nits + kBt2020LumaCoeffG * g_nits + kBt2020LumaCoeffB * b_nits;
 }
 
-HdrRgb48PixelPhotometry hdr_rgb48_pixel_photometry(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float hlg_reference_peak_nits, const float sdr_white_nits) {
+HdrRgb48PixelPhotometry hdr_rgb48_pixel_photometry(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float hlg_reference_peak_nits, const float sdr_white_nits, const AVColorPrimaries primaries) {
   HdrRgb48PixelPhotometry result;
-  if (trc != AVCOL_TRC_SMPTE2084 && trc != AVCOL_TRC_ARIB_STD_B67 && trc != AVCOL_TRC_BT709) {
+  if (trc != AVCOL_TRC_SMPTE2084 && trc != AVCOL_TRC_ARIB_STD_B67 && !is_sdr_comparison_transfer(trc)) {
     return result;
   }
   result.valid = true;
-  const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hlg_reference_peak_nits, sdr_white_nits);
+  const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hlg_reference_peak_nits, sdr_white_nits, primaries);
   result.r_nits = nits[0];
   result.g_nits = nits[1];
   result.b_nits = nits[2];
@@ -201,17 +238,26 @@ const char* native_hdr_transfer_label(const AVColorTransferCharacteristic trc) {
   if (trc == AVCOL_TRC_BT709) {
     return "SDR BT.709";
   }
+  if (trc == AVCOL_TRC_IEC61966_2_1) {
+    return "sRGB";
+  }
+  if (trc == AVCOL_TRC_SMPTE170M) {
+    return "SDR BT.601";
+  }
+  if (trc == AVCOL_TRC_GAMMA28) {
+    return "SDR gamma 2.8";
+  }
   return "?";
 }
 
 std::array<float, 3> hdr_rgb48_full_range_pixel_to_scrgb_linear(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float scrgb_content_white_nits,
-                                                                const float hlg_reference_peak_nits, const float sdr_white_nits) {
+                                                                const float hlg_reference_peak_nits, const float sdr_white_nits, const AVColorPrimaries primaries) {
   const float denom = std::max(scrgb_content_white_nits, 1.0F);
-  if (trc == AVCOL_TRC_BT709) {
+  if (is_sdr_comparison_transfer(trc) && !is_bt601_primaries(primaries)) {
     const float scale = sdr_white_nits / denom;
-    return {sdr_rgb48_sample_to_relative_linear(r) * scale, sdr_rgb48_sample_to_relative_linear(g) * scale, sdr_rgb48_sample_to_relative_linear(b) * scale};
+    return {sdr_sample_to_linear(r, trc) * scale, sdr_sample_to_linear(g, trc) * scale, sdr_sample_to_linear(b, trc) * scale};
   }
-  const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hlg_reference_peak_nits);
+  const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hlg_reference_peak_nits, sdr_white_nits, primaries);
   return mat3_mul(kBt2020ToBt709Matrix, {nits[0] / denom, nits[1] / denom, nits[2] / denom});
 }
 

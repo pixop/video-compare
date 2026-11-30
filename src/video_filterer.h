@@ -5,6 +5,7 @@
 #include <utility>
 #include "core_types.h"
 #include "demuxer.h"
+#include "hdr_metadata.h"
 #include "side_aware.h"
 #include "tone_mapping.h"
 #include "video_decoder.h"
@@ -63,7 +64,8 @@ class VideoFilterer : public SideAware {
                 const std::string& custom_color_trc,
                 const VideoFilterContext* video_filter_context,
                 const bool disable_auto_filters,
-                const bool native_hdr_presentation = false);
+                const bool native_hdr_presentation = false,
+                const hdr_metadata::EffectiveHdr10Tags* native_color_tags = nullptr);
   ~VideoFilterer();
 
   void init();
@@ -107,6 +109,8 @@ class VideoFilterer : public SideAware {
   const ToneMapAlgorithm tone_map_algorithm_;
   const float boost_tone_{1.0F};
   const bool native_hdr_presentation_{false};
+  const hdr_metadata::EffectiveHdr10Tags native_color_tags_{};
+  const bool guard_still_icc_{false};
 
   std::string pre_filter_description_;
   std::string post_filter_description_;

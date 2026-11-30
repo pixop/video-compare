@@ -19,6 +19,7 @@ inline int get_sws_colorspace(const AVColorSpace color_space) {
       return SWS_CS_ITU709;
     case AVCOL_SPC_FCC:
       return SWS_CS_FCC;
+    case AVCOL_SPC_BT470BG:
     case AVCOL_SPC_SMPTE170M:
       return SWS_CS_SMPTE170M;
     case AVCOL_SPC_SMPTE240M:

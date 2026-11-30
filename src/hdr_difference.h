@@ -19,6 +19,8 @@ struct Settings {
   bool luminance_only{false};
   float white_delta_nits{kWhiteDeltaNits};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
+  AVColorPrimaries left_primaries{AVCOL_PRI_UNSPECIFIED};
+  AVColorPrimaries right_primaries{AVCOL_PRI_UNSPECIFIED};
 };
 
 // Estimate P99 over a bounded sample of the whole frame, independent of split position.

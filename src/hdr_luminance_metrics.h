@@ -22,7 +22,7 @@ constexpr int kMaxMetricWidth = 1920;
 constexpr int kMaxMetricHeight = 1080;
 
 // BT.2020 linear Y (nits) then ST.2084 PQ signal in [0, 1] (shared metric domain for SDR, PQ and HLG inputs).
-float pq_encoded_luminance_from_rgb48(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+float pq_encoded_luminance_from_rgb48(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits, AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED);
 
 struct MetricSampleGrid {
   int out_width{0};

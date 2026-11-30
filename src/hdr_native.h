@@ -23,7 +23,8 @@ struct NativeHdrStatus {
 
 void validate_native_hdr_cli_options(const VideoCompareConfig& config);
 hdr_metadata::EffectiveHdr10Tags effective_hdr10_tags(const VideoDecoder& decoder, const InputVideo& input);
-void qualify_hdr10_inputs(const VideoCompareConfig& config, const std::map<Side, std::unique_ptr<VideoDecoder>>& decoders);
+std::map<Side, hdr_metadata::EffectiveHdr10Tags> qualify_native_inputs(const VideoCompareConfig& config, const std::map<Side, std::unique_ptr<VideoDecoder>>& decoders,
+                                                                    const std::map<Side, std::unique_ptr<Demuxer>>& demuxers);
 NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Window* window);
 void require_viable_native_hdr_output(const NativeHdrStatus& status);
 

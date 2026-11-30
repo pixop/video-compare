@@ -1,4 +1,5 @@
 #include "png_saver.h"
+#include "hdr_color.h"
 #include <cstring>
 #include <fstream>
 extern "C" {
@@ -11,7 +12,7 @@ extern "C" {
 #include "stb_image_write.h"
 
 namespace {
-bool has_expected_cicp(const AVPacket& packet, const AVColorPrimaries primaries, const AVColorTransferCharacteristic trc) {
+bool has_expected_color_tag(const AVPacket& packet, const AVColorPrimaries primaries, const AVColorTransferCharacteristic trc) {
   // PNG signature, then chunks: big-endian length, 4-byte type, data, CRC.
   const uint8_t signature[] = {137, 80, 78, 71, 13, 10, 26, 10};
   if (packet.size < 8 || std::memcmp(packet.data, signature, 8) != 0) {
@@ -23,6 +24,9 @@ bool has_expected_cicp(const AVPacket& packet, const AVColorPrimaries primaries,
     const uint32_t length = AV_RB32(chunk);
     if (length > remaining - 12 || std::memcmp(chunk + 4, "IDAT", 4) == 0) {
       return false;
+    }
+    if (std::memcmp(chunk + 4, "sRGB", 4) == 0) {
+      return length == 1 && chunk[8] <= 3 && primaries == AVCOL_PRI_BT709 && trc == AVCOL_TRC_IEC61966_2_1;
     }
     if (std::memcmp(chunk + 4, "cICP", 4) == 0) {
       return length == 4 && chunk[8] == primaries && chunk[9] == trc && chunk[10] == 0 && chunk[11] == 1;
@@ -46,11 +50,13 @@ void PngSaver::save(const AVFrame* frame, const std::string& filename) {
 }
 
 void PngSaver::save_native_color(const AVFrame* frame, const std::string& filename) {
-  const bool bt709 = frame->color_primaries == AVCOL_PRI_BT709 && frame->color_trc == AVCOL_TRC_BT709;
+  const bool sdr = hdr_color::is_sdr_comparison_transfer(frame->color_trc) &&
+                   (frame->color_primaries == AVCOL_PRI_BT709 ||
+                    (frame->color_trc != AVCOL_TRC_IEC61966_2_1 && hdr_color::is_bt601_primaries(frame->color_primaries)));
   const bool bt2020_hdr = frame->color_primaries == AVCOL_PRI_BT2020 &&
                           (frame->color_trc == AVCOL_TRC_SMPTE2084 || frame->color_trc == AVCOL_TRC_ARIB_STD_B67);
-  if (frame->format != AV_PIX_FMT_RGB48LE || frame->color_range != AVCOL_RANGE_JPEG || (!bt709 && !bt2020_hdr)) {
-    throw EncodingException("Native-color PNG requires full-range RGB48 with BT.709 SDR or BT.2020 PQ/HLG tags");
+  if (frame->format != AV_PIX_FMT_RGB48LE || frame->color_range != AVCOL_RANGE_JPEG || (!sdr && !bt2020_hdr)) {
+    throw EncodingException("Native-color PNG requires full-range RGB48 with BT.601/BT.709 SDR, sRGB, or BT.2020 PQ/HLG tags");
   }
   // stb can write the pixels but cannot write the color tags.
   save_with_ffmpeg(frame, filename, true);
@@ -112,8 +118,8 @@ void PngSaver::save_with_ffmpeg(const AVFrame* frame, const std::string& filenam
     throw EncodingException("Error during encoding");
   }
 
-  if (tagged && !has_expected_cicp(*packet, frame_to_save->color_primaries, frame_to_save->color_trc)) {
-    throw EncodingException("The FFmpeg PNG encoder did not produce the required cICP color tags");
+  if (tagged && !has_expected_color_tag(*packet, frame_to_save->color_primaries, frame_to_save->color_trc)) {
+    throw EncodingException("The FFmpeg PNG encoder did not produce the required color tags");
   }
 
   try {

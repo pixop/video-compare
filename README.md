@@ -197,7 +197,7 @@ The same option works with two BT.2020 HLG videos. HLG uses a 1,000-nit referenc
 
 Native HDR is a work in progress. It requires an HDR-capable display and the Metal renderer
 on macOS or the Direct3D 11 renderer on Windows. The option enables 10-bit processing and
-sets `-T off` by default. BT.709 SDR, BT.2020 PQ, and BT.2020 HLG can be mixed.
+sets `-T off` by default. BT.601/BT.709 SDR, BT.2020 PQ, and BT.2020 HLG can be mixed.
 Each input is converted to the same linear-light display space. HLG assumes a 1,000-nit
 reference display. SDR uses the BT.1886 ideal-black reference (gamma 2.4), with 100-nit
 white unless `--sdr-white-nits` is set. This is a content reference, not a display setting.
@@ -206,6 +206,16 @@ Native HDR output still needs testing on real hardware. See [HDR status](docs/HD
 Compare a 203-nit SDR reference against HDR, without tone mapping:
 
     video-compare --hdr --sdr-white-nits 203 sdr_bt709.mkv hdr10.mkv
+
+Ordinary untagged YUV video defaults to BT.709 and limited range, with a warning.
+Tagged 625-line PAL (BT.470BG primaries) and 525-line NTSC (SMPTE 170M primaries)
+use their own gamuts. A BT.601 matrix with missing primaries is ambiguous: supply
+the source primaries explicitly. Ambiguous wide-gamut input likewise needs explicit tags.
+Untagged JPEG stills instead use sRGB and full-range JPEG YCbCr. JPEGs with embedded
+ICC profiles must be converted to standard sRGB and saved without the profile. Known
+video color tags and explicit overrides take precedence. For a still that should repeat during playback:
+
+    video-compare --hdr --left-demuxer image2:loop=1 still.jpg hdr10.mkv
 
 In native HDR, press `0` (or start with `-S`) to show absolute linear-light differences on
 the right. Press `Y` to cycle through fixed gain (100 nits maps to white), adaptive linear,
@@ -216,7 +226,7 @@ modes set the scale from the sampled 99th percentile of whole-frame differences.
 In native HDR, `F` saves the two source frames as 16-bit PNGs with their SDR BT.709 or HDR BT.2020
 PQ/HLG tags. `Shift+F` exports a selected area. Inputs with different color tags produce two separately tagged
 cutouts, without a combined PNG. A composited screenshot with the HUD is not saved
-in HDR mode. Export requires an FFmpeg PNG encoder that supports `cICP`.
+in HDR mode. Export requires an FFmpeg PNG encoder that can write the input color tags.
 
 ## Configuration file
 

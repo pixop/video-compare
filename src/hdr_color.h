@@ -18,6 +18,13 @@ constexpr float kDefaultSdrWhiteNits = 100.0F;
 
 // Reference-display BT.1886 with ideal black, in linear BT.709.
 float sdr_rgb48_sample_to_relative_linear(uint16_t sample);
+constexpr bool is_sdr_comparison_transfer(AVColorTransferCharacteristic trc) {
+  return trc == AVCOL_TRC_BT709 || trc == AVCOL_TRC_IEC61966_2_1 || trc == AVCOL_TRC_SMPTE170M || trc == AVCOL_TRC_GAMMA28;
+}
+
+constexpr bool is_bt601_primaries(const AVColorPrimaries primaries) {
+  return primaries == AVCOL_PRI_BT470BG || primaries == AVCOL_PRI_SMPTE170M;
+}
 
 constexpr float kPqSignalMaxNits = 10000.0F;
 
@@ -44,7 +51,7 @@ float hlg_rgb48_full_range_sample_to_signal(uint16_t sample);
 // BT.2100-3 Table 5: inverse OETF per channel, then one OOTF gain peak * Y_scene^(gamma-1) on RGB.
 std::array<float, 3> hlg_rgb48_pixel_to_display_linear_nits(uint16_t r, uint16_t g, uint16_t b, float hlg_reference_peak_nits = kHlgReferencePeakNits);
 std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float hlg_reference_peak_nits = kHlgReferencePeakNits,
-                                                               float sdr_white_nits = kDefaultSdrWhiteNits);
+                                                               float sdr_white_nits = kDefaultSdrWhiteNits, AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED);
 
 void ensure_hlg_rgb48_lut_initialized();
 float hlg_rgb48_full_range_sample_to_relative_linear(uint16_t sample);
@@ -52,7 +59,7 @@ float hlg_rgb48_full_range_sample_to_relative_linear(uint16_t sample);
 std::array<float, 3> linear_nits_bt2020_neutral_to_scrgb(float nits, float scrgb_content_white_nits);
 std::array<float, 3> pq_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, float scrgb_content_white_nits);
 std::array<float, 3> hdr_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float scrgb_content_white_nits,
-                                                                float hlg_reference_peak_nits = kHlgReferencePeakNits, float sdr_white_nits = kDefaultSdrWhiteNits);
+                                                                float hlg_reference_peak_nits = kHlgReferencePeakNits, float sdr_white_nits = kDefaultSdrWhiteNits, AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED);
 
 float pq_rgb48_full_range_sample_to_nits(uint16_t sample);
 
@@ -73,7 +80,7 @@ struct HdrRgb48PixelPhotometry {
 
 // Same EOTF/inverse OETF+OOTF as playback display upload (full-range RGB48, before FP16/scRGB).
 HdrRgb48PixelPhotometry hdr_rgb48_pixel_photometry(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float hlg_reference_peak_nits = kHlgReferencePeakNits,
-                                                float sdr_white_nits = kDefaultSdrWhiteNits);
+                                                float sdr_white_nits = kDefaultSdrWhiteNits, AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED);
 
 const char* native_hdr_transfer_label(AVColorTransferCharacteristic trc);
 

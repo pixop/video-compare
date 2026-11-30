@@ -133,7 +133,7 @@ void init_pane_layout(const int pane_width, const int pane_height, PanePlotParam
   params_out.plot_h = std::max(1, pane_height - kPlotBottomLegend - params_out.plot_y);
 }
 
-float y_bt2020_nits_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits) {
+float y_bt2020_nits_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits, const AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED) {
   if (trc == AVCOL_TRC_SMPTE2084) {
     hdr_color::ensure_pq_rgb48_lut_initialized();
     const float rn = hdr_color::pq_rgb48_full_range_sample_to_nits(r);
@@ -151,7 +151,7 @@ float y_bt2020_nits_from_rgb48(const uint16_t r, const uint16_t g, const uint16_
     const float gain = hdr_color::kHlgReferencePeakNits * std::pow(y_pos, hdr_color::kHlgSystemGamma - 1.0F);
     return gain * y_scene;
   }
-  return hdr_color::hdr_rgb48_pixel_photometry(r, g, b, trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits).y_bt2020_nits;
+  return hdr_color::hdr_rgb48_pixel_photometry(r, g, b, trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, primaries).y_bt2020_nits;
 }
 
 void build_rel_x_to_plot_ox(const WaveformHorizon& horizon, const int plot_w, const int plot_x, std::vector<uint16_t>& rel_x_to_ox) {
@@ -182,6 +182,7 @@ struct PeakScanContext {
   int plot_w{0};
   AVColorTransferCharacteristic trc{AVCOL_TRC_UNSPECIFIED};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
+  AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};
 };
 
 void peak_scan_row_range(const PeakScanContext& ctx, const int sy0, const int sy1, PeakScanSlice& slice_out) {
@@ -193,7 +194,7 @@ void peak_scan_row_range(const PeakScanContext& ctx, const int sy0, const int sy
         continue;
       }
       const uint16_t* px = row + sx * 3;
-      const float y_nits = y_bt2020_nits_from_rgb48(px[0], px[1], px[2], ctx.trc, ctx.sdr_white_nits);
+      const float y_nits = y_bt2020_nits_from_rgb48(px[0], px[1], px[2], ctx.trc, ctx.sdr_white_nits, ctx.primaries);
       if (y_nits > kFixedAxisMaxNits + 0.5F) {
         slice_out.any_above_10k = true;
       }
@@ -242,7 +243,7 @@ void draw_distribution_trace_rows(const PeakScanContext& ctx, const int bounds_y
         continue;
       }
       const uint16_t* px = row + sx * 3;
-      const float y_nits = y_bt2020_nits_from_rgb48(px[0], px[1], px[2], ctx.trc, ctx.sdr_white_nits);
+      const float y_nits = y_bt2020_nits_from_rgb48(px[0], px[1], px[2], ctx.trc, ctx.sdr_white_nits, ctx.primaries);
       const int ox = static_cast<int>((*ctx.rel_x_to_ox)[static_cast<size_t>(rel)]);
       const int py = plot_y_lut.lookup(std::min(y_nits, kFixedAxisMaxNits));
       set_pixel(rgb, pane_width, pane_height, ox, py, 170, 170, 170);
@@ -394,6 +395,7 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
   scan_ctx.plot_w = plot_w;
   scan_ctx.trc = trc;
   scan_ctx.sdr_white_nits = sdr_white_nits;
+  scan_ctx.primaries = frame.color_primaries;
 
   const int slice_count = effective_waveform_row_slices(sample_h, bounds.x1 - bounds.x0);
   if (slice_count <= 1) {

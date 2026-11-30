@@ -2,7 +2,7 @@
 
 ## What works (software-verified)
 
-- Opt-in `--hdr` (default SDR path unchanged): BT.709 SDR, PQ HDR10 and HLG can be mixed. SDR uses ideal-black BT.1886 with configurable reference white (default 100 nits).
+- Opt-in `--hdr` (default SDR path unchanged): BT.601/BT.709 SDR, PQ HDR10 and HLG can be mixed. The 625-line and 525-line SD gamuts are distinct. SDR uses ideal-black BT.1886 with configurable reference white (default 100 nits).
 - Decoder/filter tags: BT.2020 primaries, `bt2020nc`, PQ (`smpte2084`) or HLG (`arib-std-b67`); BT.2020 CL rejected.
 - `FormatConverter` with `hdr_force_full_range_rgb_output`: limited-range YUV → **full-range RGB48** with preserved transfer metadata (`tests/test_hdr_yuv_fixture`).
 - Per-input presentation to absolute linear nits, then BT.2020→709 and **platform scRGB content white** (80 nits Windows nominal; 100 nits macOS nominal) for `SDL_PIXELFORMAT_RGBA64_FLOAT` upload.

@@ -43,12 +43,13 @@ void verify_png(const std::string& path, AVColorTransferCharacteristic trc, AVCo
     if (std::memcmp(bytes.data() + i + 4, "IDAT", 4) == 0) {
       break;
     }
-    if (n == 4 && std::memcmp(bytes.data() + i + 4, expected_cicp.data(), expected_cicp.size()) == 0) {
+    const bool srgb_chunk = n == 1 && trc == AVCOL_TRC_IEC61966_2_1 && std::memcmp(bytes.data() + i + 4, "sRGB", 4) == 0;
+    if (srgb_chunk || (n == 4 && std::memcmp(bytes.data() + i + 4, expected_cicp.data(), expected_cicp.size()) == 0)) {
       tagged = true;
     }
     i += 12 + n;
   }
-  check(tagged, "Expected correctly tagged cICP");
+  check(tagged, "Expected correct PNG color identification");
 
   auto free_codec = [](AVCodecContext* p) { avcodec_free_context(&p); };
   auto free_packet = [](AVPacket* p) { av_packet_free(&p); };
@@ -90,12 +91,19 @@ int main() {
     frame.color_primaries = AVCOL_PRI_BT2020;
     frame.data[0] = input.data();
     frame.linesize[0] = 32;
-    for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_BT709}) {
+    for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_BT709, AVCOL_TRC_IEC61966_2_1}) {
       TempFile file;
       frame.color_trc = trc;
-      frame.color_primaries = trc == AVCOL_TRC_BT709 ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020;
+      frame.color_primaries = (trc == AVCOL_TRC_BT709 || trc == AVCOL_TRC_IEC61966_2_1) ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020;
       PngSaver::save_native_color(&frame, file.path);
       verify_png(file.path, trc, frame.color_primaries);
+    }
+    for (const auto primaries : {AVCOL_PRI_BT470BG, AVCOL_PRI_SMPTE170M}) {
+      TempFile file;
+      frame.color_trc = AVCOL_TRC_SMPTE170M;
+      frame.color_primaries = primaries;
+      PngSaver::save_native_color(&frame, file.path);
+      verify_png(file.path, frame.color_trc, primaries);
     }
     {
       TempFile file;
