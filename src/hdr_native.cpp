@@ -30,9 +30,6 @@ void validate_native_hdr_cli_options(const VideoCompareConfig& config) {
   if (!config.use_10_bpc) {
     throw std::runtime_error{"--hdr requires --10-bpc (16-bit RGB processing path)"};
   }
-  if (config.start_in_subtraction_mode) {
-    throw std::runtime_error{"--hdr does not support starting in subtraction mode"};
-  }
   if (config.scopes.histogram || config.scopes.vectorscope) {
     throw std::runtime_error{"--hdr does not support histogram or vectorscope at launch (F3 HDR waveform only)"};
   }

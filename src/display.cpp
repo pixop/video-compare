@@ -20,6 +20,7 @@
 #include "ffmpeg.h"
 #include "format_converter.h"
 #include "hdr_color.h"
+#include "hdr_difference.h"
 #include "hdr_luminance_metrics.h"
 #include "hdr_metadata.h"
 #include "hdr_native.h"
@@ -1303,6 +1304,26 @@ void Display::convert_rgb48_hdr_to_scrgb_fp16(std::array<uint8_t*, 3> in_planes,
             out_row[x * 4 + 3] = hdr_color::float_to_fp16(1.0F);
             in_row += 3;
           }
+        }
+      },
+      suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
+}
+
+void Display::update_native_hdr_difference(const AVFrame& left, const AVFrame& right, const int out_pitch_bytes, const SDL_Rect& roi) {
+  const auto effective_transfer = [](const AVFrame& frame) {
+    return hdr_metadata::is_native_hdr_transfer(frame.color_trc) ? frame.color_trc : AVCOL_TRC_SMPTE2084;
+  };
+  const auto left_trc = effective_transfer(left);
+  const auto right_trc = effective_transfer(right);
+  const bool luminance_only = diff_luma_only_;
+  row_workers_.run_dynamic(
+      roi.h,
+      [&](const int start_row, const int end_row) {
+        for (int y = roi.y + start_row; y < roi.y + end_row; ++y) {
+          const auto* l = reinterpret_cast<const uint16_t*>(left.data[0] + y * left.linesize[0]) + roi.x * 3;
+          const auto* r = reinterpret_cast<const uint16_t*>(right.data[0] + y * right.linesize[0]) + roi.x * 3;
+          auto* dst = hdr_fp16_right_ + y * (out_pitch_bytes / sizeof(uint16_t)) + roi.x * 4;
+          hdr_difference::write_absolute_row(l, r, dst, roi.w, left_trc, right_trc, luminance_only);
         }
       },
       suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
@@ -3005,9 +3026,15 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       const SDL_Rect roi = {start_right, 0, (video_width_ - start_right), video_height_};
       const SDL_FRect screen_render_quad_right = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_right, zoom_rect));
 
-      const bool need_right_upload = cache_split_uploads ? split_texture_upload_cache_.needs_right_upload(start_right) : (input_received_ || has_updated_right_frame);
+      const bool native_hdr_difference = native_hdr_ && subtraction_mode_;
+      const bool need_right_upload = cache_split_uploads ? split_texture_upload_cache_.needs_right_upload(start_right)
+                                                         : (input_received_ || has_updated_right_frame || (native_hdr_difference && has_updated_left_frame));
       if (need_right_upload) {
-        if (subtraction_mode_) {
+        if (native_hdr_difference) {
+          const int fp16_pitch = video_width_ * 8;
+          update_native_hdr_difference(*left_frame, *right_frame, fp16_pitch, roi);
+          update_texture(&tex_render_quad_right, hdr_fp16_right_ + static_cast<size_t>(start_right) * 4U, fp16_pitch, "right update (native HDR difference)");
+        } else if (subtraction_mode_) {
           update_difference(planes_left, pitches_left, planes_right, pitches_right, start_right);
 
           if (use_10_bpc_) {
@@ -3896,10 +3923,10 @@ void Display::handle_event(const SDL_Event& event) {
           break;
         case SDLK_0:
         case SDLK_KP_0:
-          if (reject_native_hdr_unsupported_action("Subtraction mode")) {
-            break;
-          }
           subtraction_mode_ = !subtraction_mode_;
+          if (native_hdr_ && subtraction_mode_) {
+            notify_user("HDR difference: absolute linear light (100 nits = white)");
+          }
           break;
         case SDLK_Z:
           zoom_left_ = true;
@@ -4176,6 +4203,10 @@ void Display::handle_event(const SDL_Event& event) {
           }
           break;
         case SDLK_Y: {
+          if (native_hdr_) {
+            notify_user("HDR difference uses fixed gain (100 nits = white)");
+            break;
+          }
           // Cycle through subtraction modes
           const bool forward = !is_shift_down;
 

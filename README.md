@@ -201,6 +201,10 @@ sets `-T off` by default. All inputs must use the same transfer function: PQ and
 cannot be mixed, and SDR inputs are not accepted with `--hdr`. Native HDR output still
 needs testing on real hardware. See [HDR status](docs/HDR_STATUS.md) for current limitations.
 
+In native HDR, press `0` (or start with `-S`) to show absolute linear-light differences on
+the right. A difference of 100 nits maps to white on this diagnostic view. Press `U` to
+compare luminance only. Adaptive and signed mappings (`Y`) are currently SDR-only.
+
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory
