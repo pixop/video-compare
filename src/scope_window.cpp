@@ -746,8 +746,20 @@ bool ScopeWindow::handle_event(const SDL_Event& event) {
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
       close_requested_ = true;
       return true;
+    case SDL_EVENT_WINDOW_EXPOSED:
+      if (native_hdr_mode_) {
+        native_hdr_repaint_requested_ = true;
+        return true;
+      }
+      break;
     case SDL_EVENT_WINDOW_RESIZED:
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
+      // HDR jobs rasterize at the configured size, not the window size.
+      // Re-present the existing texture scaled to the new drawable.
+      if (native_hdr_mode_) {
+        native_hdr_repaint_requested_ = true;
+        return true;
+      }
       const int new_width = event.window.data1;
       const int new_height = event.window.data2;
 
