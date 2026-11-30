@@ -107,9 +107,8 @@ void validate_effective_native_hdr_tags(const std::string& side, const Effective
 }
 
 void validate_hdr_filtered_frame(const std::string& side, const AVFrame& frame) {
-  if (frame.format != AV_PIX_FMT_RGB48LE) {
-    throw std::runtime_error{side + ": native HDR expects RGB48LE after filtering; got unexpected pixel format"};
-  }
+  // Filters can leave the decoded YUV layout intact. The format converter
+  // produces RGB48LE; that invariant is checked on its output below.
   if (!is_native_hdr_transfer(frame.color_trc) && frame.color_trc != AVCOL_TRC_UNSPECIFIED) {
     throw std::runtime_error{side + ": filtered frame has unsupported HDR transfer metadata"};
   }

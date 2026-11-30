@@ -155,6 +155,13 @@ int main() {
     return fail("fixture YUV color metadata");
   }
 
+  // Exercise the same input guard as the playback pipeline before conversion.
+  try {
+    hdr_metadata::validate_hdr_filtered_frame("fixture", *yuv_limited);
+  } catch (const std::exception& e) {
+    return fail(std::string("validate_hdr_filtered_frame: ") + e.what());
+  }
+
   FormatConverter converter(kW, kH, kW, kH, AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_BT2020_NCL, AVCOL_RANGE_MPEG, ConversionFit::Stretch, NONE, SWS_BILINEAR, true);
 
   AVFrame* dst = av_frame_alloc();
