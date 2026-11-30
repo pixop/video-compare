@@ -2129,8 +2129,9 @@ void Display::render_metadata_overlay() {
   SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA * 3 / 2);
   SDL_RenderFillRect(renderer_, nullptr);
 
-  const int table_width = drawable_width_ - HELP_TEXT_HORIZONTAL_MARGIN * 2;
-  const int table_x = HELP_TEXT_HORIZONTAL_MARGIN;
+  const float available_width = static_cast<float>(std::max(0, drawable_width_ - HELP_TEXT_HORIZONTAL_MARGIN * 2));
+  const float table_width = std::min(metadata_table_width_, available_width);
+  const float table_x = std::floor((drawable_width_ - table_width) / 2.0F);
 
   // Calculate the starting Y position to center the table vertically
   int y;
@@ -2143,15 +2144,22 @@ void Display::render_metadata_overlay() {
     y = metadata_y_offset_ + 10;
   }
 
-  for (SDL_Texture* texture : metadata_textures_) {
+  for (size_t i = 0; i < metadata_textures_.size(); ++i) {
+    SDL_Texture* texture = metadata_textures_[i];
     float w = 0.0f;
     float h = 0.0f;
     SDL_GetTextureSize(texture, &w, &h);
 
-    const int x_offset = static_cast<int>((table_width - w) / 2.0f);
-
-    const SDL_FRect dst_rect = {static_cast<float>(table_x + x_offset), static_cast<float>(y), w, h};
+    const SDL_FRect dst_rect = {table_x, static_cast<float>(y), w, h};
     SDL_RenderTexture(renderer_, texture, nullptr, &dst_rect);
+
+    if (i == 0 && table_width >= 1.0F) {
+      // SDL_ttf stops underlining at the last non-space glyph. Draw the rule
+      // across the laid-out table, not just the visible header text.
+      const float rule_y = static_cast<float>(y) + h - 1.0F;
+      SDL_SetRenderDrawColor(renderer_, HELP_TEXT_PRIMARY_COLOR.r, HELP_TEXT_PRIMARY_COLOR.g, HELP_TEXT_PRIMARY_COLOR.b, 255);
+      SDL_RenderLine(renderer_, table_x, rule_y, table_x + table_width - 1.0F, rule_y);
+    }
 
     y += static_cast<int>(h) + HELP_TEXT_LINE_SPACING;
   }
@@ -2170,6 +2178,7 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
   }
   metadata_textures_.clear();
   metadata_total_height_ = 0;
+  metadata_table_width_ = 0.0F;
 
   auto add_metadata_texture = [&](TTF_Font* font, const std::string& text, bool primary_color, bool is_header) {
     // choose text color based on content type and alternating pattern
@@ -2180,9 +2189,10 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
     SDL_Texture* texture = SDL_CreateTextureFromSurface(renderer_, surface);
     SDL_DestroySurface(surface);
 
-    // get texture dimensions and accumulate total height for scrolling calculations
+    float texture_w = 0.0f;
     float texture_h = 0.0f;
-    SDL_GetTextureSize(texture, nullptr, &texture_h);
+    SDL_GetTextureSize(texture, &texture_w, &texture_h);
+    metadata_table_width_ = std::max(metadata_table_width_, texture_w);
     metadata_total_height_ += static_cast<int>(texture_h) + HELP_TEXT_LINE_SPACING;
 
     metadata_textures_.push_back(texture);
@@ -2259,7 +2269,7 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
   }
 
   // generate table header
-  TTF_SetFontStyle(font, TTF_STYLE_ITALIC | TTF_STYLE_UNDERLINE);
+  TTF_SetFontStyle(font, TTF_STYLE_ITALIC);
   add_metadata_texture(font, string_sprintf("%-*s%-*s%-*s", prop_cols, "", left_cols, "LEFT", right_cols, "RIGHT"), true, false);
   TTF_SetFontStyle(font, TTF_STYLE_NORMAL);
 

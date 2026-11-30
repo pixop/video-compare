@@ -354,6 +354,7 @@ class Display {
 
   std::vector<SDL_Texture*> metadata_textures_;
   int metadata_total_height_{0};
+  float metadata_table_width_{0.0F};
   int metadata_y_offset_{0};
   VideoMetadata left_metadata_;
   VideoMetadata right_metadata_;
