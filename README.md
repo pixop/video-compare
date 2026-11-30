@@ -224,10 +224,11 @@ adaptive square root, and signed differences (equal pixels are neutral gray). Ad
 modes set the scale from the sampled 99th percentile of whole-frame differences. Press
 `U` to compare luminance only.
 
-In native HDR, `F` saves the two source frames as 16-bit PNGs with their SDR BT.709 or HDR BT.2020
-PQ/HLG tags. `Shift+F` exports a selected area. Inputs with different color tags produce two separately tagged
-cutouts, without a combined PNG. A composited screenshot with the HUD is not saved
-in HDR mode. Export requires an FFmpeg PNG encoder that can write the input color tags.
+In native HDR, `F` saves the two source frames as tagged 16-bit PNGs and the composited view,
+including visible overlays, as a 16-bit BT.2020 PQ `_osd_` PNG. The screenshot represents the app's
+output before OS or monitor tone mapping. `Shift+F` exports a selected area. Inputs with different
+color tags produce two separately tagged cutouts, without a combined PNG. Export requires
+an FFmpeg PNG encoder that can write the color tags.
 
 ## Configuration file
 

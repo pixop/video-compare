@@ -386,7 +386,7 @@ Display::Display(const int display_number,
     scrgb_content_white_nits_ = hdr_color::platform_scrgb_content_white_nits();
     sdl_sdr_white_level_ = hdr_status.sdl_sdr_white_level;
     native_hdr_output_active_ = hdr_status.display_hdr_enabled;
-    set_pending_message("Native HDR: P and F3 show pre-display nits. F saves source frames, not the on-screen view.");
+    set_pending_message("Native HDR: P and F3 show pre-display nits. F saves source frames and the on-screen view.");
   }
   // Use native drawable pixels. Setting SDL's logical size would also remap
   // mouse events to drawable coordinates, while input expects window coordinates.
@@ -1628,8 +1628,18 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
     return AVFramePtr(renderer_frame, frame_deleter);
   };
 
-  // Native HDR exports source frames, not a capture of the composited scRGB window.
   const auto osd_frame = native_hdr_ ? AVFramePtr(nullptr, frame_deleter) : create_onscreen_display_avframe();
+  const auto free_buffered_frame = [](AVFrame* frame) { av_frame_free(&frame); };
+  std::unique_ptr<AVFrame, decltype(free_buffered_frame)> hdr_osd_frame(nullptr, free_buffered_frame);
+  std::atomic_bool hdr_osd_error{false};
+  if (native_hdr_) {
+    try {
+      hdr_osd_frame.reset(capture_native_hdr_screenshot());
+    } catch (const std::runtime_error& e) {
+      std::cerr << "Error capturing HDR screenshot: " << e.what() << std::endl;
+      hdr_osd_error = true;
+    }
+  }
 
   const std::string& left_stem = side_ui_[displayed_left_side_.as_simple_index()].file_stem;
   const std::string& right_stem = side_ui_[displayed_right_side_.as_simple_index()].file_stem;
@@ -1645,6 +1655,8 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
   std::thread save_osd_frame_thread;
   if (osd_frame) {
     save_osd_frame_thread = std::thread(save_frame, osd_frame.get(), osd_filename);
+  } else if (hdr_osd_frame) {
+    save_osd_frame_thread = std::thread([&] { write_png(hdr_osd_frame.get(), osd_filename, hdr_osd_error, true); });
   }
 
   save_left_frame_thread.join();
@@ -1654,11 +1666,14 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
   }
 
   if (!error_occurred) {
-    notify_user(native_hdr_ ? string_sprintf("Saved source PNGs: %s and %s", left_filename.c_str(), right_filename.c_str())
-                            : string_sprintf("Saved %s, %s and %s", left_filename.c_str(), right_filename.c_str(), osd_filename.c_str()));
+    if (hdr_osd_error) {
+      notify_user("Saved both source PNGs, but not the HDR screenshot. See terminal for details.");
+    } else {
+      notify_user(string_sprintf("Saved %s, %s and %s", left_filename.c_str(), right_filename.c_str(), osd_filename.c_str()));
+    }
     saved_image_number_++;
   } else if (native_hdr_) {
-    notify_user("Could not save source PNGs. See terminal for details.");
+    notify_user("Could not save all PNGs. See terminal for details.");
   }
 }
 

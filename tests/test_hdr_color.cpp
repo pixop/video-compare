@@ -78,6 +78,35 @@ int test_wide_gamut_negative_channel() {
   return EXIT_SUCCESS;
 }
 
+int test_hdr_screenshot_pq() {
+  using namespace hdr_color;
+  for (const float ref : {kWindowsScrgbContentWhiteNits, kMacOsNominalEdrWhiteNits}) {
+    for (const float relative : {0.0F, 1.0F, 1000.0F / ref}) {
+      const uint16_t half = float_to_fp16(relative);
+      const auto pq = scrgb_fp16_to_pq_rgb48(half, half, half, ref);
+      for (const auto sample : pq) {
+        if (!near(pq_rgb48_full_range_sample_to_nits(sample), relative * ref, 1.0F)) {
+          return fail("HDR screenshot must preserve black, reference white, and 1,000-nit highlights");
+        }
+      }
+    }
+
+    // Wide-gamut red encodes as scRGB with negative green and blue. Clipping
+    // before the inverse matrix would tint or desaturate the screenshot.
+    const auto red = mat3_mul(kBt2020ToBt709Matrix, {400.0F / ref, 0.0F, 0.0F});
+    const auto pq = scrgb_fp16_to_pq_rgb48(float_to_fp16(red[0]), float_to_fp16(red[1]), float_to_fp16(red[2]), ref);
+    if (!near(pq_rgb48_full_range_sample_to_nits(pq[0]), 400.0F, 1.0F) ||
+        pq_rgb48_full_range_sample_to_nits(pq[1]) > 0.1F || pq_rgb48_full_range_sample_to_nits(pq[2]) > 0.1F) {
+      return fail("HDR screenshot must preserve wide-gamut color");
+    }
+  }
+  const auto invalid = scrgb_fp16_to_pq_rgb48(0x7c00U, 0x7e00U, 0xfc00U, 100.0F);
+  if (invalid != std::array<uint16_t, 3>{0, 0, 0}) {
+    return fail("HDR screenshot non-finite channels");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_lut_matches_direct() {
   hdr_color::ensure_pq_rgb48_lut_initialized();
   for (uint16_t s : {0U, 1000U, 32768U, 60000U, 65535U}) {
@@ -182,6 +211,7 @@ int main() {
       {"sdl_level_guard", test_sdl_level_not_used_as_nits},
       {"above_one", test_above_one_scrgb},
       {"wide_gamut", test_wide_gamut_negative_channel},
+      {"screenshot_pq", test_hdr_screenshot_pq},
       {"lut", test_lut_matches_direct},
       {"sdr_regression", test_sdr_regression_unchanged},
       {"hlg_ootf", test_hlg_ootf_reference_display},

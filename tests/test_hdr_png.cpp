@@ -94,6 +94,8 @@ int main() {
     for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_BT709, AVCOL_TRC_IEC61966_2_1}) {
       TempFile file;
       frame.color_trc = trc;
+      // A composited HDR screenshot is RGB, not a YUV source converted to RGB.
+      frame.colorspace = trc == AVCOL_TRC_SMPTE2084 ? AVCOL_SPC_RGB : AVCOL_SPC_BT2020_NCL;
       frame.color_primaries = (trc == AVCOL_TRC_BT709 || trc == AVCOL_TRC_IEC61966_2_1) ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020;
       PngSaver::save_native_color(&frame, file.path);
       verify_png(file.path, trc, frame.color_primaries);

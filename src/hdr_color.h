@@ -88,6 +88,9 @@ std::array<float, 3> mat3_mul(const std::array<float, 9>& m, const std::array<fl
 
 uint16_t float_to_fp16(float value);
 
+// Convert display-referred scRGB framebuffer channels to full-range BT.2020 PQ.
+std::array<uint16_t, 3> scrgb_fp16_to_pq_rgb48(uint16_t r, uint16_t g, uint16_t b, float scrgb_content_white_nits);
+
 void ensure_pq_rgb48_lut_initialized();
 
 }  // namespace hdr_color

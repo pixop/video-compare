@@ -422,6 +422,7 @@ class Display {
                                  const float diff_max) const;
 
   void save_image_frames(const AVFrame* left_frame, const AVFrame* right_frame);
+  AVFrame* capture_native_hdr_screenshot();
 
   inline int static round(const float value) { return static_cast<int>(std::round(value)); }
 

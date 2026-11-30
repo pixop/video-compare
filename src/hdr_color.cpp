@@ -295,4 +295,39 @@ uint16_t float_to_fp16(float value) {
   return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exponent) << 10U) | (mantissa >> 13U));
 }
 
+namespace {
+
+float scrgb_half_to_float(const uint16_t half) {
+  const uint32_t exponent = (half >> 10U) & 0x1fU;
+  const uint32_t fraction = half & 0x3ffU;
+  if (exponent == 0x1fU) {
+    return 0.0F;  // Treat non-finite framebuffer samples as black in this channel.
+  }
+  if (exponent == 0U) {
+    const float value = static_cast<float>(fraction) / 16777216.0F;
+    return (half & 0x8000U) ? -value : value;
+  }
+  const uint32_t bits = ((half & 0x8000U) << 16U) | ((exponent + 112U) << 23U) | (fraction << 13U);
+  float value;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+}  // namespace
+
+std::array<uint16_t, 3> scrgb_fp16_to_pq_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const float scrgb_content_white_nits) {
+  // Inverse of kBt2020ToBt709Matrix (column vectors).
+  constexpr std::array<float, 9> kBt709ToBt2020Matrix = {{
+      0.627404F, 0.329283F, 0.043313F,
+      0.069097F, 0.919541F, 0.011362F,
+      0.016391F, 0.088013F, 0.895595F,
+  }};
+  // Transform signed scRGB before clipping: negative channels can represent wide gamut colors.
+  const auto rgb2020 = mat3_mul(kBt709ToBt2020Matrix, {scrgb_half_to_float(r), scrgb_half_to_float(g), scrgb_half_to_float(b)});
+  const auto encode = [scrgb_content_white_nits](const float linear) {
+    return static_cast<uint16_t>(std::lround(65535.0F * linear_nits_to_pq_signal(linear * scrgb_content_white_nits)));
+  };
+  return {encode(rgb2020[0]), encode(rgb2020[1]), encode(rgb2020[2])};
+}
+
 }  // namespace hdr_color

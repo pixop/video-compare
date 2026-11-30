@@ -1,5 +1,8 @@
 #include "display.h"
 #include <iostream>
+extern "C" {
+#include <libavutil/intreadwrite.h>
+}
 #include "ffmpeg.h"
 #include "frame_metadata.h"
 #include "hdr_difference.h"
@@ -10,6 +13,43 @@ namespace {
 const auto frame_deleter = [](AVFrame* frame) { av_frame_free(&frame); };
 using AVFramePtr = std::unique_ptr<AVFrame, decltype(frame_deleter)>;
 }  // namespace
+
+AVFrame* Display::capture_native_hdr_screenshot() {
+  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface(SDL_RenderReadPixels(renderer_, nullptr), SDL_DestroySurface);
+  if (!surface) {
+    throw std::runtime_error(std::string("SDL framebuffer readback failed: ") + SDL_GetError());
+  }
+  if (surface->format != SDL_PIXELFORMAT_RGBA64_FLOAT) {
+    throw std::runtime_error(std::string("Expected an RGBA16F framebuffer, got ") + SDL_GetPixelFormatName(surface->format));
+  }
+
+  AVFramePtr frame(av_frame_alloc(), frame_deleter);
+  if (!frame) {
+    throw std::runtime_error("Could not allocate the HDR screenshot frame");
+  }
+  frame->format = AV_PIX_FMT_RGB48LE;
+  frame->width = surface->w;
+  frame->height = surface->h;
+  frame->color_primaries = AVCOL_PRI_BT2020;
+  frame->color_trc = AVCOL_TRC_SMPTE2084;
+  frame->colorspace = AVCOL_SPC_RGB;
+  frame->color_range = AVCOL_RANGE_JPEG;
+  if (av_frame_get_buffer(frame.get(), 0) < 0) {
+    throw std::runtime_error("Could not allocate HDR screenshot pixels");
+  }
+
+  for (int y = 0; y < surface->h; ++y) {
+    const auto* in = static_cast<const uint8_t*>(surface->pixels) + static_cast<ptrdiff_t>(y) * surface->pitch;
+    auto* out = frame->data[0] + static_cast<ptrdiff_t>(y) * frame->linesize[0];
+    for (int x = 0; x < surface->w; ++x, in += 8, out += 6) {
+      const auto pq = hdr_color::scrgb_fp16_to_pq_rgb48(AV_RN16(in), AV_RN16(in + 2), AV_RN16(in + 4), scrgb_content_white_nits_);
+      AV_WL16(out, pq[0]);
+      AV_WL16(out + 2, pq[1]);
+      AV_WL16(out + 4, pq[2]);
+    }
+  }
+  return frame.release();
+}
 
 void Display::upload_native_hdr_region(const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect, const AVFrame* subtract_from) {
   constexpr int channels = 4;
