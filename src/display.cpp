@@ -20,6 +20,7 @@
 #include "ffmpeg.h"
 #include "format_converter.h"
 #include "hdr_color.h"
+#include "sdr_rgb_difference.h"
 #include "hdr_output.h"
 #include "frame_metadata.h"
 #include "png_saver.h"
@@ -1264,14 +1265,13 @@ bool Display::reject_native_hdr_scope(const ScopeWindow::Type type) {
 }
 
 template <int Bpc>
-inline void process_difference_scanline(const typename BitDepthTraits<Bpc>::P* plane_left,
-                                        const typename BitDepthTraits<Bpc>::P* plane_right,
-                                        typename BitDepthTraits<Bpc>::P* plane_difference,
-                                        const int pixels,
-                                        const Display::DiffMode mode,
-                                        const bool luma_only,
-                                        const std::vector<uint32_t>& mag_u,
-                                        const std::vector<uint32_t>& mag_s) {
+inline void process_luma_difference_scanline(const typename BitDepthTraits<Bpc>::P* plane_left,
+                                             const typename BitDepthTraits<Bpc>::P* plane_right,
+                                             typename BitDepthTraits<Bpc>::P* plane_difference,
+                                             const int pixels,
+                                             const Display::DiffMode mode,
+                                             const std::vector<uint32_t>& mag_u,
+                                             const std::vector<uint32_t>& mag_s) {
   using T = BitDepthTraits<Bpc>;
   constexpr uint32_t MAX = T::MaxCode;
   constexpr uint32_t MID = MAX >> 1;
@@ -1282,67 +1282,25 @@ inline void process_difference_scanline(const typename BitDepthTraits<Bpc>::P* p
     const int idx = i * 3;
     const int rl = load(plane_left[idx]), gl = load(plane_left[idx + 1]), bl = load(plane_left[idx + 2]);
     const int rr = load(plane_right[idx]), gr = load(plane_right[idx + 1]), br = load(plane_right[idx + 2]);
+    const int dl = luma709(rl, gl, bl) - luma709(rr, gr, br);
 
+    uint32_t y;
     if (mode == Display::DiffMode::LegacyAbs) {
-      // Original: per-channel abs * AMPLIFICATION, clamped to bit depth
       constexpr int AMPLIFICATION = 2;
-
-      if (luma_only) {
-        const int dl = luma709(rl, gl, bl) - luma709(rr, gr, br);
-        const uint32_t Y = clamp_u32(std::abs(dl) * AMPLIFICATION, MAX);
-        auto y_p = T::from10(Y);
-
-        plane_difference[idx] = y_p;
-        plane_difference[idx + 1] = y_p;
-        plane_difference[idx + 2] = y_p;
-      } else {
-        const uint32_t R = clamp_u32(std::abs(rl - rr) * AMPLIFICATION, MAX);
-        const uint32_t G = clamp_u32(std::abs(gl - gr) * AMPLIFICATION, MAX);
-        const uint32_t B = clamp_u32(std::abs(bl - br) * AMPLIFICATION, MAX);
-
-        plane_difference[idx + 0] = T::from10(R);
-        plane_difference[idx + 1] = T::from10(G);
-        plane_difference[idx + 2] = T::from10(B);
-      }
-      continue;
-    }
-
-    // Adaptive mapping with optional sign and luma-only
-    if (luma_only) {
-      const int dl = luma709(rl, gl, bl) - luma709(rr, gr, br);
+      y = clamp_u32(std::abs(dl) * AMPLIFICATION, MAX);
+    } else {
       const uint32_t a = (uint32_t)std::min<int>(MAX, std::abs(dl));
-
       if (mode == Display::DiffMode::SignedDiverging) {
         const uint32_t m = mag_s[a];
-        const uint32_t Y = (dl >= 0) ? (MID + m) : (MID - m);
-        auto y_p = T::from10(Y);
-        plane_difference[idx + 0] = plane_difference[idx + 1] = plane_difference[idx + 2] = y_p;
+        y = (dl >= 0) ? (MID + m) : (MID - m);
       } else {
-        const uint32_t Y = mag_u[a];
-        auto y_p = T::from10(Y);
-        plane_difference[idx + 0] = plane_difference[idx + 1] = plane_difference[idx + 2] = y_p;
-      }
-    } else {
-      const int dr = rl - rr, dg = gl - gr, db = bl - br;
-
-      if (mode == Display::DiffMode::SignedDiverging) {
-        const uint32_t ar = (uint32_t)std::min<int>(MAX, std::abs(dr));
-        const uint32_t ag = (uint32_t)std::min<int>(MAX, std::abs(dg));
-        const uint32_t ab = (uint32_t)std::min<int>(MAX, std::abs(db));
-
-        plane_difference[idx + 0] = T::from10(dr >= 0 ? (MID + mag_s[ar]) : (MID - mag_s[ar]));
-        plane_difference[idx + 1] = T::from10(dg >= 0 ? (MID + mag_s[ag]) : (MID - mag_s[ag]));
-        plane_difference[idx + 2] = T::from10(db >= 0 ? (MID + mag_s[ab]) : (MID - mag_s[ab]));
-      } else {
-        const uint32_t ar = (uint32_t)std::min<int>(MAX, std::abs(dr));
-        const uint32_t ag = (uint32_t)std::min<int>(MAX, std::abs(dg));
-        const uint32_t ab = (uint32_t)std::min<int>(MAX, std::abs(db));
-
-        plane_difference[idx + 0] = T::from10(mag_u[ar]);
-        plane_difference[idx + 1] = T::from10(mag_u[ag]);
-        plane_difference[idx + 2] = T::from10(mag_u[ab]);
+        y = mag_u[a];
       }
     }
+    const auto packed = T::from10(y);
+    plane_difference[idx] = packed;
+    plane_difference[idx + 1] = packed;
+    plane_difference[idx + 2] = packed;
   }
 }
 
@@ -1505,20 +1463,29 @@ void Display::process_difference_planes(const typename BitDepthTraits<Bpc>::P* p
   // Integerize/clip scale once
   const uint32_t scale_max_i = (uint32_t)std::max<double>(1.0, std::min<double>(double(MAX), std::round(std::fabs(scale_max))));
 
-  // Build LUTs (only for adaptive mapping)
-  auto luts = make_diff_lut(MAX, diff_mode_, scale_max_i);
-  const std::vector<uint32_t> mag_u = std::move(luts.first);
-  const std::vector<uint32_t> mag_s = std::move(luts.second);
+  const auto mode = diff_mode_;
+  const bool luma_only = diff_luma_only_;
+  const auto luts = mode == DiffMode::LegacyAbs ? std::pair<std::vector<uint32_t>, std::vector<uint32_t>>{} : make_diff_lut(MAX, mode, scale_max_i);
+  const auto rgb_lut = !luma_only && mode != DiffMode::LegacyAbs
+      ? sdr_rgb_difference::make_delta_lut<Bpc, typename T::P>(mode, luts.first, luts.second)
+      : std::vector<typename T::P>{};
 
+  // RowWorkers completes synchronously, so callbacks share the read-only tables.
   row_workers_.run_dynamic(
       video_height_,
-      [=](const int start_row, const int end_row) {
+      [=, &luts, &rgb_lut](const int start_row, const int end_row) {
         auto plane_left = plane_left0 + start_row * (pitch_left / sizeof(typename T::P));
         auto plane_right = plane_right0 + start_row * (pitch_right / sizeof(typename T::P));
         auto plane_difference = plane_difference0 + start_row * (pitch_difference / sizeof(typename T::P));
 
         for (int y = start_row; y < end_row; y++) {
-          process_difference_scanline<Bpc>(plane_left, plane_right, plane_difference, width_right, diff_mode_, diff_luma_only_, mag_u, mag_s);
+          if (luma_only) {
+            process_luma_difference_scanline<Bpc>(plane_left, plane_right, plane_difference, width_right, mode, luts.first, luts.second);
+          } else if (mode == DiffMode::LegacyAbs) {
+            sdr_rgb_difference::legacy_scanline<Bpc>(plane_left, plane_right, plane_difference, width_right);
+          } else {
+            sdr_rgb_difference::adaptive_scanline<Bpc>(plane_left, plane_right, plane_difference, width_right, rgb_lut.data());
+          }
           plane_left += pitch_left / sizeof(typename T::P);
           plane_right += pitch_right / sizeof(typename T::P);
           plane_difference += pitch_difference / sizeof(typename T::P);
