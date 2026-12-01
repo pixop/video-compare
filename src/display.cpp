@@ -389,7 +389,6 @@ Display::Display(const int display_number,
     scrgb_content_white_nits_ = hdr_color::platform_scrgb_content_white_nits();
     sdl_sdr_white_level_ = hdr_status.sdl_sdr_white_level;
     native_hdr_output_active_ = hdr_status.display_hdr_enabled;
-    set_pending_message("Native HDR: P and F3 show pre-display nits. F saves source frames and the on-screen view.");
   }
   // Use native drawable pixels. Setting SDL's logical size would also remap
   // mouse events to drawable coordinates, while input expects window coordinates.

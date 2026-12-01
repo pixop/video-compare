@@ -23,13 +23,21 @@ class VideoFrameBufferPool {
   // AVBufferRef is released.
   void reset() { av_buffer_pool_uninit(&pool_); }
 
+  // Reserved pixel storage, including headroom to align the start address.
+  static int allocation_size(const int width, const int height, const AVPixelFormat format) {
+    const int image_bytes = av_image_get_buffer_size(format, width, height, kAlignment);
+    if (image_bytes <= 0 || image_bytes > std::numeric_limits<int>::max() - (kAlignment - 1)) {
+      return 0;
+    }
+    return image_bytes + kAlignment - 1;
+  }
+
   void allocate(AVFrame* frame, const int width, const int height, const AVPixelFormat format) {
-    static constexpr int kAlignment = 64;
     if (frame == nullptr || frame->buf[0] != nullptr) {
       throw std::runtime_error("Video frame must be allocated and have no pixel buffer");
     }
-    const int image_bytes = av_image_get_buffer_size(format, width, height, kAlignment);
-    if (image_bytes <= 0 || image_bytes > std::numeric_limits<int>::max() - (kAlignment - 1)) {
+    const int buffer_bytes = allocation_size(width, height, format);
+    if (buffer_bytes == 0) {
       throw std::runtime_error("Invalid video frame buffer dimensions");
     }
 
@@ -37,7 +45,7 @@ class VideoFrameBufferPool {
       // Existing frames can outlive their pool: FFmpeg retains the pool until
       // its last outstanding AVBufferRef has been released.
       av_buffer_pool_uninit(&pool_);
-      pool_ = av_buffer_pool_init(image_bytes + kAlignment - 1, nullptr);
+      pool_ = av_buffer_pool_init(buffer_bytes, nullptr);
       if (pool_ == nullptr) {
         throw std::runtime_error("Could not initialize video frame buffer pool");
       }
@@ -64,6 +72,7 @@ class VideoFrameBufferPool {
   }
 
  private:
+  static constexpr int kAlignment = 64;
   AVBufferPool* pool_{nullptr};
   int width_{0};
   int height_{0};

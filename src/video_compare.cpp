@@ -10,6 +10,7 @@
 #include <thread>
 #include "conversion_geometry.h"
 #include "ffmpeg.h"
+#include "frame_buffer_budget.h"
 #include "frame_metadata.h"
 #include "keyframe_navigation.h"
 #include "playback_navigation.h"
@@ -127,6 +128,37 @@ static inline int determine_sws_flags(const bool fast) {
 
 static inline bool use_fast_input_alignment(const VideoCompareConfig& config) {
   return config.fast_input_alignment;
+}
+
+// Every comparison input has its own converted frame history, even when decoding is shared.
+static void warn_about_frame_buffer_size(const std::map<Side, std::unique_ptr<FormatConverter>>& converters, const size_t frames_per_input) {
+  const int system_ram_mib = SDL_GetSystemRAM();
+  if (system_ram_mib <= 0 || frames_per_input <= 1) {
+    return;
+  }
+
+  uint64_t bytes_per_frame_set = 0;
+  for (const auto& entry : converters) {
+    const auto& converter = *entry.second;
+    const auto width = converter.dest_width();
+    const auto height = converter.dest_height();
+    if (width > std::numeric_limits<int>::max() || height > std::numeric_limits<int>::max()) {
+      return;
+    }
+    const int bytes = VideoFrameBufferPool::allocation_size(static_cast<int>(width), static_cast<int>(height), converter.dest_pixel_format());
+    if (bytes <= 0 || std::numeric_limits<uint64_t>::max() - bytes_per_frame_set < static_cast<uint64_t>(bytes)) {
+      return;
+    }
+    bytes_per_frame_set += bytes;
+  }
+
+  const uint64_t suggested = frame_buffer_budget::suggested_frame_count(bytes_per_frame_set, frames_per_input, system_ram_mib);
+  if (suggested != 0) {
+    constexpr double gib = 1024.0 * 1024 * 1024;
+    std::cerr << "WARNING: At " << frames_per_input << " frames per input, the frame buffer alone can use about "
+              << string_sprintf("%.1f", static_cast<double>(bytes_per_frame_set) * frames_per_input / gib) << " GiB of "
+              << string_sprintf("%.1f", system_ram_mib / 1024.0) << " GiB of system RAM. If playback stutters, try -f " << suggested << "." << std::endl;
+  }
 }
 
 static void sleep_for_ms(const uint32_t ms) {
@@ -362,6 +394,8 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
   if (config.scopes.histogram || config.scopes.vectorscope || config.scopes.waveform) {
     display_->focus_main_window();
   }
+
+  warn_about_frame_buffer_size(format_converters_, frame_buffer_size_);
 
   // Display is constructed (SDL is initialized and the centered-message path is ready).
   maybe_show_first_launch_help_hint(*display_);

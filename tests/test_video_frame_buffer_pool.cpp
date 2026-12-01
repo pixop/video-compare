@@ -1,4 +1,5 @@
 #include "video_frame_buffer_pool.h"
+#include "frame_buffer_budget.h"
 
 #include <cstdio>
 #include <cstring>
@@ -52,6 +53,7 @@ static void test_reuse(const AVPixelFormat format) {
   check(reinterpret_cast<uintptr_t>(first->data[0]) % 64 == 0, "first frame is 64-byte aligned");
   check(reinterpret_cast<uintptr_t>(second->data[0]) % 64 == 0, "second frame is 64-byte aligned");
   check(first->linesize[0] % 64 == 0, "row stride remains 64-byte aligned");
+  check(first->buf[0]->size == static_cast<size_t>(VideoFrameBufferPool::allocation_size(191, 107, format)), "estimate matches allocated bytes including row and pointer alignment");
 
   std::memset(first->data[0], 0x21, first->linesize[0] * 107);
   std::memset(second->data[0], 0x42, second->linesize[0] * 107);
@@ -150,8 +152,25 @@ static void test_conversion_pixels(const AVPixelFormat source_format, const AVPi
   free_direct(&src);
 }
 
+static void test_memory_budget() {
+  using frame_buffer_budget::suggested_frame_count;
+  const uint64_t uhd_hdr = VideoFrameBufferPool::allocation_size(3840, 2160, AV_PIX_FMT_RGB48LE);
+  const uint64_t uhd_sdr = VideoFrameBufferPool::allocation_size(3840, 2160, AV_PIX_FMT_RGB24);
+  check(uhd_hdr == 3840 * 2160 * 6 + 63, "estimate matches UHD RGB48 layout");
+  check(suggested_frame_count(2 * uhd_hdr, 50, 16384) == 21, "warn and suggest a smaller history for UHD RGB48");
+  check(suggested_frame_count(2 * uhd_hdr, 10, 16384) == 0, "smaller UHD HDR history does not warn");
+  check(suggested_frame_count(2 * uhd_sdr, 50, 16384) == 0, "same UHD 8-bit pair does not warn");
+  check(suggested_frame_count(4 * uhd_sdr, 50, 16384) == 21, "include additional comparison inputs");
+  check(suggested_frame_count(1024 * 1024, 255, 1024) == 0, "remain quiet just below threshold");
+  check(suggested_frame_count(1024 * 1024, 256, 1024) == 128, "warn at threshold");
+  check(suggested_frame_count(std::numeric_limits<uint64_t>::max(), 2, 1024) == 1, "overflow-safe bound for huge frame sets");
+  check(suggested_frame_count(2 * uhd_hdr, 50, 0) == 0, "do not warn without installed RAM");
+  check(suggested_frame_count(2 * uhd_hdr, 1, 128) == 0, "do not recommend reducing below one");
+}
+
 int main() {
   try {
+    test_memory_budget();
     test_reuse(AV_PIX_FMT_RGB24);
     test_reuse(AV_PIX_FMT_RGB48LE);
     test_reconfigure_and_outstanding_frames();
