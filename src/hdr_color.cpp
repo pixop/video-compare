@@ -349,6 +349,38 @@ HdrUploadRow select_hdr_upload_row(const AVColorTransferCharacteristic transfer)
   return nullptr;
 }
 
+const SdrUploadLut::Table* SdrUploadLut::select(const AVColorTransferCharacteristic transfer, const AVColorPrimaries primaries, const float scrgb_white_nits, const float sdr_white_nits) {
+  if (!is_sdr_comparison_transfer(transfer) || is_bt601_primaries(primaries)) {
+    return nullptr;
+  }
+
+  const float scale = sdr_white_nits / std::max(scrgb_white_nits, 1.0F);
+  if (scale != scale_) {
+    for (auto& table : tables_) {
+      table.reset();
+    }
+    scale_ = scale;
+  }
+
+  auto& table = tables_[transfer == AVCOL_TRC_IEC61966_2_1 ? 1 : (transfer == AVCOL_TRC_GAMMA28 ? 2 : 0)];
+  if (!table) {
+    table = std::make_unique<Table>();
+    for (size_t code = 0; code < table->size(); ++code) {
+      (*table)[code] = float_to_fp16(sdr_sample_to_linear(static_cast<uint16_t>(code), transfer) * scale);
+    }
+  }
+  return table.get();
+}
+
+void SdrUploadLut::convert_row(const uint16_t* input, uint16_t* output, const int width, const Table& table) {
+  for (int x = 0; x < width; ++x, input += 3, output += 4) {
+    output[0] = table[input[0]];
+    output[1] = table[input[1]];
+    output[2] = table[input[2]];
+    output[3] = 0x3c00U;  // 1.0 in binary16
+  }
+}
+
 namespace {
 
 float scrgb_half_to_float(const uint16_t half) {

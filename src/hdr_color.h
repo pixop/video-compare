@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 
 extern "C" {
 #include <libavutil/pixfmt.h>
@@ -91,6 +92,22 @@ std::array<float, 3> mat3_mul(const std::array<float, 9>& m, const std::array<fl
 // Returns nullptr for transfers that use the general scalar conversion.
 using HdrUploadRow = void (*)(const uint16_t* input, uint16_t* output, int width, float scrgb_white_nits);
 HdrUploadRow select_hdr_upload_row(AVColorTransferCharacteristic transfer);
+
+// Per-display cache for channel-independent SDR upload in native HDR mode.
+// Prepare on the display thread; workers may read the selected table until
+// the next select() call. BT.601 and non-SDR inputs keep their existing paths.
+class SdrUploadLut {
+ public:
+  using Table = std::array<uint16_t, 65536>;
+
+  const Table* select(AVColorTransferCharacteristic transfer, AVColorPrimaries primaries, float scrgb_white_nits, float sdr_white_nits);
+  static void convert_row(const uint16_t* input, uint16_t* output, int width, const Table& table);
+
+ private:
+  // BT.1886 (shared by BT.709 and SMPTE170M), sRGB, and gamma 2.8.
+  std::array<std::unique_ptr<Table>, 3> tables_;
+  float scale_ = 0.0F;
+};
 
 uint16_t float_to_fp16(float value);
 

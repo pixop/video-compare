@@ -73,6 +73,7 @@ void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, con
   const auto primaries = frame.color_primaries;
   const float scrgb_white = scrgb_content_white_nits_;
   const auto convert_row = hdr_color::select_hdr_upload_row(trc);
+  const auto* sdr_lut = convert_row ? nullptr : sdr_hdr_upload_lut_.select(trc, primaries, scrgb_white, sdr_white_nits_);
   row_workers_.run_dynamic(
       roi.h,
       [=, &frame](const int start_row, const int end_row) {
@@ -82,6 +83,10 @@ void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, con
 
           if (convert_row) {
             convert_row(in_row, out_row, roi.w, scrgb_white);
+            continue;
+          }
+          if (sdr_lut) {
+            hdr_color::SdrUploadLut::convert_row(in_row, out_row, roi.w, *sdr_lut);
             continue;
           }
           for (int x = 0; x < roi.w; ++x) {

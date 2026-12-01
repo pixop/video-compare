@@ -292,6 +292,62 @@ int test_optimized_hdr_upload() {
   return EXIT_SUCCESS;
 }
 
+int test_sdr_upload_lut() {
+  using namespace hdr_color;
+  SdrUploadLut cache;
+  for (const auto primaries : {AVCOL_PRI_SMPTE170M, AVCOL_PRI_BT470BG}) {
+    if (cache.select(AVCOL_TRC_BT709, primaries, 80.0F, 100.0F)) {
+      return fail("BT.601 must keep the matrix conversion");
+    }
+  }
+  for (const auto transfer : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_UNSPECIFIED}) {
+    if (cache.select(transfer, AVCOL_PRI_BT709, 80.0F, 100.0F)) {
+      return fail("non-SDR transfers must keep their existing upload path");
+    }
+  }
+
+  // Test all input codes in each of the three positions, without giving the channels
+  // identical values; an RGB-order error would be invisible in a neutral ramp.
+  constexpr int width = 65536;
+  std::vector<uint16_t> input(3 * width), output(4 * width + 8, 0xdeadU);
+  for (int i = 0; i < width; ++i) {
+    input[3 * i] = static_cast<uint16_t>(i);
+    input[3 * i + 1] = static_cast<uint16_t>(width - 1 - i);
+    input[3 * i + 2] = static_cast<uint16_t>(i ^ 0x936b);
+  }
+  // Alternate scales and revisit the initial values to catch stale cached tables.
+  for (const auto& reference : {std::array<float, 2>{80.0F, 100.0F}, {100.0F, 203.0F}, {100.0F, 100.0F},
+                                {80.0F, 203.0F}, {80.0F, 100.0F}, {100.0F, 123.45F}}) {
+    const float white = reference[0], sdr_white = reference[1];
+    const auto* shared = cache.select(AVCOL_TRC_BT709, AVCOL_PRI_BT709, white, sdr_white);
+    if (!shared || shared != cache.select(AVCOL_TRC_SMPTE170M, AVCOL_PRI_BT709, white, sdr_white)) {
+      return fail("BT.709 and SMPTE170M must reuse the shared BT.1886 table");
+    }
+    for (const auto transfer : {AVCOL_TRC_BT709, AVCOL_TRC_IEC61966_2_1, AVCOL_TRC_GAMMA28, AVCOL_TRC_SMPTE170M}) {
+      const auto* table = cache.select(transfer, AVCOL_PRI_BT709, white, sdr_white);
+      if (!table || table != cache.select(transfer, AVCOL_PRI_BT709, white, sdr_white)) {
+        return fail("SDR upload table must be present and cached");
+      }
+      SdrUploadLut::convert_row(input.data(), output.data() + 4, width, *table);
+      for (int i = 0; i < 4; ++i) {
+        if (output[i] != 0xdeadU || output[4 * width + 4 + i] != 0xdeadU) {
+          return fail("SDR upload wrote outside the row");
+        }
+      }
+      for (int i = 0; i < width; ++i) {
+        const auto* rgb = input.data() + 3 * i;
+        const auto expected = hdr_rgb48_full_range_pixel_to_scrgb_linear(rgb[0], rgb[1], rgb[2], transfer, white, kHlgReferencePeakNits, sdr_white, AVCOL_PRI_BT709);
+        const auto* actual = output.data() + 4 * (i + 1);
+        if (actual[0] != float_to_fp16(expected[0]) || actual[1] != float_to_fp16(expected[1]) ||
+            actual[2] != float_to_fp16(expected[2]) || actual[3] != 0x3c00U) {
+          return fail("SDR upload lost bit parity at RGB48 code " + std::to_string(i) + ", transfer " + std::to_string(transfer));
+        }
+      }
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
 }  // namespace
 
 int main() {
@@ -301,6 +357,7 @@ int main() {
   } cases[] = {
       {"pq_reference", test_pq_reference_luminance},
       {"optimized_hdr_upload", test_optimized_hdr_upload},
+      {"sdr_upload_lut", test_sdr_upload_lut},
       {"scrgb_neutrals", test_scrgb_neutrals_windows},
       {"sdl_level_guard", test_sdl_level_not_used_as_nits},
       {"above_one", test_above_one_scrgb},

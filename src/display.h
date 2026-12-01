@@ -305,6 +305,7 @@ class Display {
   uint8_t* diff_buffer_{nullptr};
   uint32_t* left_buffer_{nullptr};
   std::unique_ptr<uint16_t[]> hdr_upload_buffer_;
+  hdr_color::SdrUploadLut sdr_hdr_upload_lut_;
   uint32_t* right_buffer_{nullptr};
   std::array<uint8_t*, 3> diff_planes_;
   std::array<uint32_t*, 3> left_planes_;
