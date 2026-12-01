@@ -5,7 +5,7 @@
 namespace frame_buffer_budget {
 
 // Warn when the history alone can reach one quarter of installed RAM.
-// Suggest a smaller history (one eighth) to leave room for decoding, rendering, and other apps.
+// Target just below the warning threshold, leaving most RAM for decoding, rendering, and other apps.
 // Zero means that there is no useful reduction to suggest.
 inline uint64_t suggested_frame_count(const uint64_t bytes_per_frame_set, const uint64_t frames_per_input, const int system_ram_mib) {
   if (bytes_per_frame_set == 0 || frames_per_input <= 1 || system_ram_mib <= 0) {
@@ -19,7 +19,7 @@ inline uint64_t suggested_frame_count(const uint64_t bytes_per_frame_set, const 
     return 0;
   }
 
-  const uint64_t target = (system_bytes / 8) / bytes_per_frame_set;
+  const uint64_t target = (system_bytes * 24 / 100) / bytes_per_frame_set;
   return target == 0 ? 1 : target;
 }
 

@@ -157,12 +157,15 @@ static void test_memory_budget() {
   const uint64_t uhd_hdr = VideoFrameBufferPool::allocation_size(3840, 2160, AV_PIX_FMT_RGB48LE);
   const uint64_t uhd_sdr = VideoFrameBufferPool::allocation_size(3840, 2160, AV_PIX_FMT_RGB24);
   check(uhd_hdr == 3840 * 2160 * 6 + 63, "estimate matches UHD RGB48 layout");
-  check(suggested_frame_count(2 * uhd_hdr, 50, 16384) == 21, "warn and suggest a smaller history for UHD RGB48");
+  check(suggested_frame_count(2 * uhd_hdr, 50, 16384) == 41, "warn and suggest a smaller history for UHD RGB48");
   check(suggested_frame_count(2 * uhd_hdr, 10, 16384) == 0, "smaller UHD HDR history does not warn");
+  check(suggested_frame_count(2 * uhd_hdr, 50, 8192) == 20, "suggest the tested smooth UHD HDR buffer on 8 GiB");
+  check(suggested_frame_count(2 * uhd_hdr, 30, 8192) == 20, "warn for the larger UHD HDR buffer on 8 GiB");
+  check(suggested_frame_count(2 * uhd_hdr, 20, 8192) == 0, "the recommended UHD HDR buffer stays below the warning threshold");
   check(suggested_frame_count(2 * uhd_sdr, 50, 16384) == 0, "same UHD 8-bit pair does not warn");
-  check(suggested_frame_count(4 * uhd_sdr, 50, 16384) == 21, "include additional comparison inputs");
+  check(suggested_frame_count(4 * uhd_sdr, 50, 16384) == 41, "include additional comparison inputs");
   check(suggested_frame_count(1024 * 1024, 255, 1024) == 0, "remain quiet just below threshold");
-  check(suggested_frame_count(1024 * 1024, 256, 1024) == 128, "warn at threshold");
+  check(suggested_frame_count(1024 * 1024, 256, 1024) == 245, "warn at threshold");
   check(suggested_frame_count(std::numeric_limits<uint64_t>::max(), 2, 1024) == 1, "overflow-safe bound for huge frame sets");
   check(suggested_frame_count(2 * uhd_hdr, 50, 0) == 0, "do not warn without installed RAM");
   check(suggested_frame_count(2 * uhd_hdr, 1, 128) == 0, "do not recommend reducing below one");
