@@ -124,6 +124,9 @@ class VideoFilterer : public SideAware {
   AVPixelFormat pixel_format_;
   AVColorSpace color_space_;
   AVColorRange color_range_;
+#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
+  AVChromaLocation chroma_location_;
+#endif
   AVRational sample_aspect_ratio_;
   AVRational time_base_;
 

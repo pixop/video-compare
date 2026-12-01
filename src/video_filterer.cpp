@@ -60,6 +60,9 @@ VideoFilterer::VideoFilterer(const Side& side,
       pixel_format_(video_decoder->pixel_format()),
       color_space_(video_decoder->color_space()),
       color_range_(video_decoder->color_range()),
+#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
+      chroma_location_(video_decoder->codec_context()->chroma_sample_location),
+#endif
       sample_aspect_ratio_(video_decoder->sample_aspect_ratio(demuxer_, true)),
       time_base_(demuxer_->time_base()) {
   ScopedLogSide scoped_log_side(side);
@@ -293,12 +296,17 @@ int VideoFilterer::init_filters() {
     ret = AVERROR(ENOMEM);
   } else {
     const int sample_aspect_ratio_den = FFMAX(sample_aspect_ratio_.den, 1);
-    const std::string args =
+    std::string args =
 #if (LIBAVFILTER_VERSION_INT < AV_VERSION_INT(10, 1, 100))
         string_sprintf("video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d", width_, height_, pixel_format_, time_base_.num, time_base_.den, sample_aspect_ratio_.num, sample_aspect_ratio_den);
 #else
         string_sprintf("video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d:colorspace=%d:range=%d", width_, height_, pixel_format_, time_base_.num, time_base_.den, sample_aspect_ratio_.num, sample_aspect_ratio_den, color_space_,
                        color_range_);
+#endif
+
+#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
+    // Keep chroma siting in the source link so filters can negotiate it on every rebuild.
+    args += string_sprintf(":chroma_location=%d", chroma_location_);
 #endif
 
     // buffer video source: the decoded frames go here
@@ -377,6 +385,12 @@ bool VideoFilterer::send(AVFrame* decoded_frame) {
       color_range_ = static_cast<AVColorRange>(decoded_frame->color_range);
       must_reinit = true;
     }
+#if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
+    if (chroma_location_ != decoded_frame->chroma_location) {
+      chroma_location_ = decoded_frame->chroma_location;
+      must_reinit = true;
+    }
+#endif
     if (decoded_frame->sample_aspect_ratio.num > 0 && decoded_frame->sample_aspect_ratio.den > 0) {
       AVRational new_sar = decoded_frame->sample_aspect_ratio;
       av_reduce(&new_sar.num, &new_sar.den, new_sar.num, new_sar.den, MAX_AVRATIONAL_REDUCE);
