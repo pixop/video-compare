@@ -87,6 +87,11 @@ const char* native_hdr_transfer_label(AVColorTransferCharacteristic trc);
 
 std::array<float, 3> mat3_mul(const std::array<float, 9>& m, const std::array<float, 3>& v);
 
+// Upload-only RGB48 to signed linear scRGB RGBA16F. Select once before dispatching rows.
+// Returns nullptr for transfers that use the general scalar conversion.
+using HdrUploadRow = void (*)(const uint16_t* input, uint16_t* output, int width, float scrgb_white_nits);
+HdrUploadRow select_hdr_upload_row(AVColorTransferCharacteristic transfer);
+
 uint16_t float_to_fp16(float value);
 
 // Convert display-referred scRGB framebuffer channels to full-range BT.2020 PQ.

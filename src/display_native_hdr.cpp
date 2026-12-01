@@ -72,11 +72,7 @@ void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, con
   const auto trc = frame.color_trc;
   const auto primaries = frame.color_primaries;
   const float scrgb_white = scrgb_content_white_nits_;
-  if (trc == AVCOL_TRC_SMPTE2084) {
-    hdr_color::ensure_pq_rgb48_lut_initialized();
-  } else if (trc == AVCOL_TRC_ARIB_STD_B67) {
-    hdr_color::ensure_hlg_rgb48_lut_initialized();
-  }
+  const auto convert_row = hdr_color::select_hdr_upload_row(trc);
   row_workers_.run_dynamic(
       roi.h,
       [=, &frame](const int start_row, const int end_row) {
@@ -84,6 +80,10 @@ void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, con
           const uint16_t* in_row = reinterpret_cast<const uint16_t*>(frame.data[0] + roi.x * 6 + frame.linesize[0] * (roi.y + y));
           uint16_t* out_row = reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(out_pixels) + out_pitch_bytes * (roi.y + y) + roi.x * 8);
 
+          if (convert_row) {
+            convert_row(in_row, out_row, roi.w, scrgb_white);
+            continue;
+          }
           for (int x = 0; x < roi.w; ++x) {
             const std::array<float, 3> scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(in_row[0], in_row[1], in_row[2], trc, scrgb_white, hdr_color::kHlgReferencePeakNits, sdr_white_nits_, primaries);
             out_row[x * 4 + 0] = hdr_color::float_to_fp16(scrgb[0]);

@@ -1,8 +1,10 @@
 #include "hdr_color.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -199,6 +201,97 @@ int test_pq_unchanged_after_hlg_refactor() {
   return EXIT_SUCCESS;
 }
 
+// Decode finite binary16 without relying on compiler support for a half type.
+float half_value(const uint16_t bits) {
+  const int exponent = (bits >> 10) & 31;
+  const int mantissa = (bits & 1023) + (exponent ? 1024 : 0);
+  const float magnitude = std::ldexp(static_cast<float>(mantissa), exponent ? exponent - 25 : -24);
+  return bits & 0x8000U ? -magnitude : magnitude;
+}
+
+int test_optimized_hdr_upload() {
+  using namespace hdr_color;
+  if (select_hdr_upload_row(AVCOL_TRC_BT709) || select_hdr_upload_row(AVCOL_TRC_IEC61966_2_1) ||
+      select_hdr_upload_row(AVCOL_TRC_SMPTE170M) || select_hdr_upload_row(AVCOL_TRC_GAMMA28) ||
+      select_hdr_upload_row(AVCOL_TRC_UNSPECIFIED)) {
+    return fail("non-HDR transfer must keep the original scalar upload path");
+  }
+
+  std::vector<uint16_t> input;
+  const auto add = [&](uint16_t r, uint16_t g, uint16_t b) {
+    input.insert(input.end(), {r, g, b});
+  };
+  // Exercise all neutral codes, including black, HLG's breakpoint, and 10,000-nit PQ.
+  for (unsigned code = 0; code < 65536U; ++code) {
+    add(code, code, code);
+  }
+  // Strongly saturated values exercise signed scRGB and colors beyond unity.
+  for (const uint16_t r : {0, 1, 200, 4096, 32767, 32768, 32769, 48000, 65535}) {
+    for (const uint16_t g : {0, 512, 32768, 50000, 65535}) {
+      for (const uint16_t b : {0, 1000, 32768, 53000, 65535}) {
+        add(r, g, b);
+      }
+    }
+  }
+  uint32_t state = 0x15c02d5U;
+  for (unsigned i = 0; i < 65536U * 3U; ++i) {
+    state = state * 1664525U + 1013904223U;
+    input.push_back(static_cast<uint16_t>(state >> 16));
+  }
+  for (const float white : {kWindowsScrgbContentWhiteNits, kMacOsNominalEdrWhiteNits}) {
+    for (const auto transfer : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67}) {
+      const auto convert = select_hdr_upload_row(transfer);
+      if (!convert) {
+        return fail("missing HDR upload converter");
+      }
+      size_t pixel = 0;
+      bool had_negative = false, had_highlight = false;
+      unsigned row = 0;
+      const int widths[] = {0, 1, 7, 127, 128, 129, 263, 1920, 3840};
+      constexpr uint16_t sentinel = 0xdeadU;
+      while (pixel < input.size() / 3) {
+        const int width = std::min(static_cast<int>(input.size() / 3 - pixel), widths[row++ % 9]);
+        std::vector<uint16_t> output(4 * width + 8, sentinel);
+        convert(input.data() + 3 * pixel, output.data() + 4, width, white);
+        for (int i = 0; i < 4; ++i) {
+          if (output[i] != sentinel || output[4 * width + 4 + i] != sentinel) {
+            return fail("HDR upload touched pixels outside the row region");
+          }
+        }
+        for (int i = 0; i < width; ++i, ++pixel) {
+          const auto* rgb = input.data() + 3 * pixel;
+          const auto want = hdr_rgb48_full_range_pixel_to_scrgb_linear(rgb[0], rgb[1], rgb[2], transfer, white);
+          const auto* actual = output.data() + 4 + 4 * i;
+          if (actual[3] != 0x3c00U) {
+            return fail("HDR upload alpha must be exactly one");
+          }
+          for (int k = 0; k < 3; ++k) {
+            const uint16_t reference = float_to_fp16(want[k]);
+            const float ref = half_value(reference), got = half_value(actual[k]);
+            // Compare channel error in nit-equivalent units. At bright levels an adjacent
+            // binary16 bin alone can span multiple nits; below that, allow up to 0.01 nit.
+            const uint16_t magnitude = reference & 0x7fffU;
+            const float one_step_nits = (half_value(magnitude + 1U) - half_value(magnitude)) * white;
+            const float error_nits = std::fabs(got - ref) * white;
+            if ((actual[k] & 0x7c00U) == 0x7c00U || error_nits > std::max(0.01F, one_step_nits) ||
+                ((actual[k] ^ reference) & 0x8000U && ref != 0.0F && got != 0.0F)) {
+              return fail("HDR upload exceeded channel error bound: transfer " + std::to_string(transfer) +
+                          ", white " + std::to_string(white) + ", pixel " + std::to_string(pixel) +
+                          ", error " + std::to_string(error_nits) + " nits");
+            }
+            had_negative |= got < 0.0F;
+            had_highlight |= got > 1.0F;
+          }
+        }
+      }
+      if (!had_negative || !had_highlight) {
+        return fail("HDR upload must preserve negative gamut components and highlights");
+      }
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
 }  // namespace
 
 int main() {
@@ -207,6 +300,7 @@ int main() {
     int (*fn)();
   } cases[] = {
       {"pq_reference", test_pq_reference_luminance},
+      {"optimized_hdr_upload", test_optimized_hdr_upload},
       {"scrgb_neutrals", test_scrgb_neutrals_windows},
       {"sdl_level_guard", test_sdl_level_not_used_as_nits},
       {"above_one", test_above_one_scrgb},

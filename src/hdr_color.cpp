@@ -302,6 +302,55 @@ uint16_t float_to_fp16(float value) {
 
 namespace {
 
+template <bool Hlg>
+void convert_hdr_upload_row(const uint16_t* input, uint16_t* output, const int width, const float scrgb_white_nits) {
+  constexpr int block_width = 128;
+  const float denom = std::max(scrgb_white_nits, 1.0F);
+  const auto& lut = Hlg ? g_hlg_rgb48_signal_to_relative : g_pq_rgb48_full_to_nits;
+  alignas(32) float r[block_width], g[block_width], b[block_width];
+  alignas(32) float out_r[block_width], out_g[block_width], out_b[block_width];
+  for (int x = 0; x < width; x += block_width) {
+    const int count = std::min(block_width, width - x);
+    for (int i = 0; i < count; ++i, input += 3) {
+      const float ri = lut[input[0]], gi = lut[input[1]], bi = lut[input[2]];
+      const float y_scene = kBt2020LumaCoeffR * ri + kBt2020LumaCoeffG * gi + kBt2020LumaCoeffB * bi;
+      const float gain = Hlg ? kHlgReferencePeakNits * std::pow(std::max(y_scene, 0.0F), kHlgSystemGamma - 1.0F) : 1.0F;
+      r[i] = gain * ri / denom;
+      g[i] = gain * gi / denom;
+      b[i] = gain * bi / denom;
+    }
+    // Contiguous component arrays let the compiler vectorize across pixels.
+    for (int i = 0; i < count; ++i) {
+      const auto rgb = mat3_mul(kBt2020ToBt709Matrix, {r[i], g[i], b[i]});
+      out_r[i] = rgb[0];
+      out_g[i] = rgb[1];
+      out_b[i] = rgb[2];
+    }
+    for (int i = 0; i < count; ++i, output += 4) {
+      output[0] = float_to_fp16(out_r[i]);
+      output[1] = float_to_fp16(out_g[i]);
+      output[2] = float_to_fp16(out_b[i]);
+      output[3] = 0x3c00U;  // 1.0 in binary16
+    }
+  }
+}
+
+}  // namespace
+
+HdrUploadRow select_hdr_upload_row(const AVColorTransferCharacteristic transfer) {
+  if (transfer == AVCOL_TRC_SMPTE2084) {
+    ensure_pq_rgb48_lut_initialized();
+    return convert_hdr_upload_row<false>;
+  }
+  if (transfer == AVCOL_TRC_ARIB_STD_B67) {
+    ensure_hlg_rgb48_lut_initialized();
+    return convert_hdr_upload_row<true>;
+  }
+  return nullptr;
+}
+
+namespace {
+
 float scrgb_half_to_float(const uint16_t half) {
   const uint32_t exponent = (half >> 10U) & 0x1fU;
   const uint32_t fraction = half & 0x3ffU;
