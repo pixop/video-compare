@@ -39,6 +39,9 @@ static int test_play_accepts_stale_keys_current_epoch() {
 }
 
 static int test_buffer_playback_accepts_late_raster_until_paused() {
+  if (hdr_scope_job::scope_playback_submit_interval_us(true) != 100000 || hdr_scope_job::scope_playback_submit_interval_us(false) != 250000) {
+    return fail("buffer playback should sample the waveform faster without changing live decode cadence");
+  }
   const std::string left = "L6";
   const std::string right = "R6";
   hdr_scope_job::NativeHdrWaveformResult raster;

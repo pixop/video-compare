@@ -8,6 +8,7 @@ namespace hdr_luminance_waveform {
 namespace {
 
 constexpr int kMinSampleRowsForParallel = 256;
+constexpr int kMaxRowSlices = 8;
 
 int parse_slice_env() {
   const char* env = std::getenv("HDR_WAVEFORM_ROW_SLICES");
@@ -18,7 +19,7 @@ int parse_slice_env() {
   if (parsed <= 0) {
     return 0;
   }
-  return std::min(parsed, 4);
+  return std::min(parsed, kMaxRowSlices);
 }
 
 }  // namespace
@@ -41,7 +42,7 @@ int effective_waveform_row_slices(const int sample_rows, const int sample_width)
   } else if (hc >= 2U) {
     budget = std::min(budget, static_cast<int>(hc) - 1);
   }
-  budget = std::max(1, std::min(budget, 4));
+  budget = std::max(1, budget);
   budget = std::min(budget, sample_rows);
   return budget;
 }

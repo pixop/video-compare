@@ -287,7 +287,7 @@ int test_hlg_peak_in_unsampled_batch_tail() {
   const float expected = hdr_luminance_waveform::absolute_y_nits_from_rgb48(peak[0], peak[1], peak[2], trc);
   const float background_y = hdr_luminance_waveform::absolute_y_nits_from_rgb48(background, background, background, trc);
   std::vector<uint8_t> reference;
-  for (const int slices : {0, 2, 4}) {
+  for (const int slices : {0, 2, 4, 8}) {
     set_waveform_row_slices_env(slices);
     std::vector<uint8_t> rgb;
     hdr_luminance_waveform::PanePlotParams params;
@@ -324,6 +324,13 @@ static int build_hstack_case(const AVFrame& left, const AVFrame& right, Conversi
 }
 
 int test_row_slice_bitmap_parity() {
+  set_waveform_row_slices_env(8);
+  if (hdr_luminance_waveform::configured_waveform_row_slices() != 8) {
+    return fail("explicit eight-slice budget must not be clamped to four");
+  }
+  if (hdr_luminance_waveform::effective_waveform_row_slices(64, 3840) != 1) {
+    return fail("small row counts should still use the serial path");
+  }
   struct Scenario {
     const char* name;
     AVColorTransferCharacteristic trc;
@@ -370,7 +377,7 @@ int test_row_slice_bitmap_parity() {
       if (!build_hstack_case(*left.frame, *right.frame, sc.fit, sc.lcw, sc.lch, sc.rcw, sc.rch, sc.roi_x, sc.roi_y, sc.roi_w, sc.roi_h, sc.pane_w, sc.pane_h, reference, title)) {
       return fail(std::string("slice parity reference build: ") + sc.name);
     }
-    for (const int slices : {2, 4}) {
+    for (const int slices : {2, 4, 8}) {
       std::vector<uint8_t> candidate;
       set_waveform_row_slices_env(slices);
       if (!build_hstack_case(*left.frame, *right.frame, sc.fit, sc.lcw, sc.lch, sc.rcw, sc.rch, sc.roi_x, sc.roi_y, sc.roi_w, sc.roi_h, sc.pane_w, sc.pane_h, candidate, title)) {
@@ -489,10 +496,10 @@ int bench_4k_if_requested() {
     }
     const auto t1 = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / static_cast<double>(reps);
-    const char* slice_tag = slices <= 0 ? "serial" : (slices == 2 ? "slices2" : "slices4");
+    const std::string slice_tag = slices <= 0 ? "serial" : "slices" + std::to_string(slices);
     std::cout << "BENCH " << tag << " 3840x2160 hstack " << slice_tag << ": " << ms << " ms (" << title << ")\n";
   };
-  for (const int slices : {0, 2, 4}) {
+  for (const int slices : {0, 2, 4, 8}) {
     run_with_slices(*pq_left.frame, *pq_right.frame, "PQ", slices);
     run_with_slices(*hlg_left.frame, *hlg_right.frame, "HLG", slices);
   }

@@ -11,6 +11,11 @@ inline bool scope_playback_active(const bool decoder_playing, const bool buffer_
   return decoder_playing || buffer_playing;
 }
 
+// Buffered loops do not continuously decode/convert new frames, so the scope can sample faster.
+inline int64_t scope_playback_submit_interval_us(const bool buffer_playing) {
+  return buffer_playing ? 100000 : 250000;
+}
+
 struct NativeHdrResultAcceptance {
   bool playing{false};
   uint64_t live_epoch{0};

@@ -19,7 +19,8 @@ void VideoCompare::service_native_hdr_scope(const AVFrame* left_display_frame, c
   }
   const std::string left_key = FrameMetadata::require_key(left_display_frame);
   const std::string right_key = FrameMetadata::require_key(right_display_frame);
-  const bool playing = hdr_scope_job::scope_playback_active(display_->get_play(), display_->get_buffer_play_loop_mode() != Display::Loop::Off);
+  const bool buffer_playing = display_->get_buffer_play_loop_mode() != Display::Loop::Off;
+  const bool playing = hdr_scope_job::scope_playback_active(display_->get_play(), buffer_playing);
   const bool paused_forward_step = !playing && forward_navigate_frames > 0;
   const bool pause_edge = !playing && last_native_hdr_scope_playing_;
   if (pause_edge) {
@@ -31,8 +32,8 @@ void VideoCompare::service_native_hdr_scope(const AVFrame* left_display_frame, c
   }
   last_native_hdr_scope_playing_ = playing;
   const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  static constexpr int64_t kNativeHdrLiveScopeMinIntervalUs = 250000;
-  const bool interval_ok = !playing || last_native_hdr_scope_submit_us_ == 0 || (now_us - last_native_hdr_scope_submit_us_) >= kNativeHdrLiveScopeMinIntervalUs;
+  const int64_t submit_interval_us = hdr_scope_job::scope_playback_submit_interval_us(buffer_playing);
+  const bool interval_ok = !playing || last_native_hdr_scope_submit_us_ == 0 || (now_us - last_native_hdr_scope_submit_us_) >= submit_interval_us;
   const auto scope_sample = ScopeUpdateState::capture(left_display_frame, right_display_frame, scope_window_roi, display_->get_swap_left_right());
   const bool scope_state_changed = scope_update_state_.has_changed(scope_sample);
   if (hdr_scope_job::native_hdr_submit_allowed(allow_new_submit, scope_state_changed, force_paused_submit, interval_ok)) {
