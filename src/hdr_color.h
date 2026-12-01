@@ -58,6 +58,10 @@ std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(uint16_t r, uint16_t
 void ensure_hlg_rgb48_lut_initialized();
 float hlg_rgb48_full_range_sample_to_relative_linear(uint16_t sample);
 
+// Process-lifetime RGB48 linearization table, initialized before it is returned.
+// PQ entries are in nits; HLG entries are relative scene-linear values. Other transfers return nullptr.
+const float* hdr_rgb48_linearization_lut(AVColorTransferCharacteristic transfer);
+
 std::array<float, 3> linear_nits_bt2020_neutral_to_scrgb(float nits, float scrgb_content_white_nits);
 std::array<float, 3> pq_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, float scrgb_content_white_nits);
 std::array<float, 3> hdr_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float scrgb_content_white_nits,

@@ -259,6 +259,64 @@ static bool bitmaps_equal(const std::vector<uint8_t>& a, const std::vector<uint8
   return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size()) == 0);
 }
 
+int test_hlg_peak_in_unsampled_batch_tail() {
+  constexpr int frame_w = 141;
+  constexpr int frame_h = 545;
+  constexpr int pane_w = 200;
+  constexpr int pane_h = 150;
+  constexpr int peak_x = 136;
+  constexpr int peak_y = 542;
+  constexpr auto trc = AVCOL_TRC_ARIB_STD_B67;
+
+  FrameHolder frame(frame_w, frame_h, trc);
+  const uint16_t background = hlg_sample(0.55F);
+  frame.fill_neutral(background);
+
+  auto pixel = [&](const int x, const int y) {
+    return reinterpret_cast<uint16_t*>(frame.frame->data[0] + y * frame.frame->linesize[0]) + x * 3;
+  };
+  auto* peak = pixel(peak_x, peak_y);
+  peak[0] = hlg_sample(1.0F);
+  peak[1] = hlg_sample(0.95F);
+  peak[2] = hlg_sample(0.5F);
+  // A brighter pixel outside the ROI must not become the peak.
+  auto* outside = pixel(peak_x + 1, peak_y);
+  outside[0] = outside[1] = outside[2] = 65535;
+
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(frame_w, frame_h, 4, 1, 133, 542);
+  const float expected = hdr_luminance_waveform::absolute_y_nits_from_rgb48(peak[0], peak[1], peak[2], trc);
+  const float background_y = hdr_luminance_waveform::absolute_y_nits_from_rgb48(background, background, background, trc);
+  std::vector<uint8_t> reference;
+  for (const int slices : {0, 2, 4}) {
+    set_waveform_row_slices_env(slices);
+    std::vector<uint8_t> rgb;
+    hdr_luminance_waveform::PanePlotParams params;
+    hdr_luminance_waveform::PaneStats stats;
+    hdr_luminance_waveform::raster_waveform_pane(*frame.frame, horizon, ConversionFit::Stretch, frame_w, frame_h, pane_w, pane_h, trc, rgb, params, stats);
+    if (stats.distribution_row_stride != 2 || (peak_y - horizon.y) % stats.distribution_row_stride == 0 || stats.any_above_10k ||
+        std::fabs(stats.peak_nits - expected) > 0.001F) {
+      return fail("HLG full scan must keep a colored peak in the batch tail on an unsampled row");
+    }
+
+    const int ox = params.plot_x + hdr_luminance_waveform::canvas_x_to_plot_column(peak_x, horizon, params.plot_w);
+    auto color_at = [&](const float nits, const uint8_t r, const uint8_t g, const uint8_t b) {
+      const int y = hdr_luminance_waveform::pq_spaced_plot_row_lookup(nits, params.plot_y, params.plot_h);
+      const size_t idx = (static_cast<size_t>(y) * pane_w + static_cast<size_t>(ox)) * 3;
+      return rgb[idx] == r && rgb[idx + 1] == g && rgb[idx + 2] == b;
+    };
+    if (!color_at(expected, 255, 220, 110) || !color_at(background_y, 170, 170, 170)) {
+      return fail("HLG peak and trace must plot in their own display-nits rows");
+    }
+    if (slices == 0) {
+      reference = std::move(rgb);
+    } else if (!bitmaps_equal(reference, rgb)) {
+      return fail("HLG unsampled batch-tail peak differs between serial and sliced scans");
+    }
+  }
+  set_waveform_row_slices_env(0);
+  return EXIT_SUCCESS;
+}
+
 static int build_hstack_case(const AVFrame& left, const AVFrame& right, ConversionFit fit, int lcw, int lch, int rcw, int rch, int rx, int ry, int rw, int rh, int pw, int ph, std::vector<uint8_t>& rgb,
                              std::string& title) {
   hdr_luminance_waveform::HstackLayout layout;
@@ -467,6 +525,7 @@ int main() {
       {"black_bottom", test_black_visible_at_bottom},
       {"padding_map", test_native_padding_column_map},
       {"outlier_pixel", test_single_pixel_outlier_row},
+      {"hlg_batch_tail_peak", test_hlg_peak_in_unsampled_batch_tail},
       {"graticule_1k", test_graticule_not_erasing_1000_nit_trace},
       {"lut_graticule", test_plot_y_lut_graticule},
       {"low_nits_exact", test_low_nits_exact_plot_rows},

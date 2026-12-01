@@ -107,6 +107,19 @@ void ensure_hlg_rgb48_lut_initialized() {
   std::call_once(g_hlg_lut_once, build_hlg_rgb48_lut);
 }
 
+const float* hdr_rgb48_linearization_lut(const AVColorTransferCharacteristic transfer) {
+  switch (transfer) {
+    case AVCOL_TRC_SMPTE2084:
+      ensure_pq_rgb48_lut_initialized();
+      return g_pq_rgb48_full_to_nits.data();
+    case AVCOL_TRC_ARIB_STD_B67:
+      ensure_hlg_rgb48_lut_initialized();
+      return g_hlg_rgb48_signal_to_relative.data();
+    default:
+      return nullptr;
+  }
+}
+
 float hlg_rgb48_full_range_sample_to_relative_linear(const uint16_t sample) {
   ensure_hlg_rgb48_lut_initialized();
   return g_hlg_rgb48_signal_to_relative[sample];

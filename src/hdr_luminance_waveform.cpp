@@ -133,25 +133,10 @@ void init_pane_layout(const int pane_width, const int pane_height, PanePlotParam
   params_out.plot_h = std::max(1, pane_height - kPlotBottomLegend - params_out.plot_y);
 }
 
-float y_bt2020_nits_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits, const AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED) {
-  if (trc == AVCOL_TRC_SMPTE2084) {
-    hdr_color::ensure_pq_rgb48_lut_initialized();
-    const float rn = hdr_color::pq_rgb48_full_range_sample_to_nits(r);
-    const float gn = hdr_color::pq_rgb48_full_range_sample_to_nits(g);
-    const float bn = hdr_color::pq_rgb48_full_range_sample_to_nits(b);
-    return hdr_color::bt2020_photometric_luminance_nits(rn, gn, bn);
-  }
-  if (trc == AVCOL_TRC_ARIB_STD_B67) {
-    hdr_color::ensure_hlg_rgb48_lut_initialized();
-    const float rs = hdr_color::hlg_rgb48_full_range_sample_to_relative_linear(r);
-    const float gs = hdr_color::hlg_rgb48_full_range_sample_to_relative_linear(g);
-    const float bs = hdr_color::hlg_rgb48_full_range_sample_to_relative_linear(b);
-    const float y_scene = hdr_color::kBt2020LumaCoeffR * rs + hdr_color::kBt2020LumaCoeffG * gs + hdr_color::kBt2020LumaCoeffB * bs;
-    const float y_pos = std::max(y_scene, 0.0F);
-    const float gain = hdr_color::kHlgReferencePeakNits * std::pow(y_pos, hdr_color::kHlgSystemGamma - 1.0F);
-    return gain * y_scene;
-  }
-  return hdr_color::hdr_rgb48_pixel_photometry(r, g, b, trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, primaries).y_bt2020_nits;
+float hlg_scene_luminance_to_nits(const float y_scene) {
+  const float y_pos = std::max(y_scene, 0.0F);
+  const float gain = hdr_color::kHlgReferencePeakNits * std::pow(y_pos, hdr_color::kHlgSystemGamma - 1.0F);
+  return gain * y_scene;
 }
 
 void build_rel_x_to_plot_ox(const WaveformHorizon& horizon, const int plot_w, const int plot_x, std::vector<uint16_t>& rel_x_to_ox) {
@@ -165,8 +150,8 @@ void build_rel_x_to_plot_ox(const WaveformHorizon& horizon, const int plot_w, co
 
 struct PeakScanSlice {
   std::vector<float> column_peak;
-  float peak_nits{0.0F};
-  bool any_above_10k{false};
+  // HLG maxima stay in scene-linear units until all rows have been scanned.
+  float peak_luminance{0.0F};
 };
 
 struct PeakScanContext {
@@ -174,37 +159,75 @@ struct PeakScanContext {
   int linesize{0};
   int bounds_x0{0};
   int bounds_x1{0};
-  int bounds_y0{0};
   int horizon_x{0};
-  int horizon_w{0};
   const std::vector<uint16_t>* rel_x_to_ox{nullptr};
   int plot_x{0};
   int plot_w{0};
   AVColorTransferCharacteristic trc{AVCOL_TRC_UNSPECIFIED};
+  const float* rgb_lut{nullptr};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
   AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};
 };
 
-void peak_scan_row_range(const PeakScanContext& ctx, const int sy0, const int sy1, PeakScanSlice& slice_out) {
-  for (int sy = sy0; sy < sy1; ++sy) {
-    const uint16_t* row = reinterpret_cast<const uint16_t*>(ctx.base + static_cast<ptrdiff_t>(sy) * ctx.linesize);
-    for (int sx = ctx.bounds_x0; sx < ctx.bounds_x1; ++sx) {
-      const int rel = sx - ctx.horizon_x;
-      if (rel < 0 || rel >= ctx.horizon_w) {
-        continue;
+constexpr int kHlgLuminanceBatchSize = 128;
+
+void hlg_scene_luminance_batch(const float* lut, const uint16_t* pixel, const int count, float* luminance) {
+  alignas(32) float r[kHlgLuminanceBatchSize], g[kHlgLuminanceBatchSize], b[kHlgLuminanceBatchSize];
+  for (int i = 0; i < count; ++i, pixel += 3) {
+    r[i] = lut[pixel[0]];
+    g[i] = lut[pixel[1]];
+    b[i] = lut[pixel[2]];
+  }
+  // Separate the table gathers from the BT.2020 dot product so the latter vectorizes.
+  for (int i = 0; i < count; ++i) {
+    luminance[i] = hdr_color::kBt2020LumaCoeffR * r[i] + hdr_color::kBt2020LumaCoeffG * g[i] + hdr_color::kBt2020LumaCoeffB * b[i];
+  }
+}
+
+enum class LuminancePass { Peak, Trace };
+
+template <LuminancePass pass, typename Visit>
+void visit_row_luminance(const PeakScanContext& ctx, const int row_y, const Visit& visit) {
+  const uint16_t* row = reinterpret_cast<const uint16_t*>(ctx.base + static_cast<ptrdiff_t>(row_y) * ctx.linesize);
+  if (ctx.trc == AVCOL_TRC_ARIB_STD_B67) {
+    alignas(32) float luminance[kHlgLuminanceBatchSize];
+    for (int x = ctx.bounds_x0; x < ctx.bounds_x1; x += kHlgLuminanceBatchSize) {
+      const int count = std::min(kHlgLuminanceBatchSize, ctx.bounds_x1 - x);
+      hlg_scene_luminance_batch(ctx.rgb_lut, row + x * 3, count, luminance);
+      if (pass == LuminancePass::Trace) {
+        for (int i = 0; i < count; ++i) {
+          luminance[i] = hlg_scene_luminance_to_nits(luminance[i]);
+        }
       }
-      const uint16_t* px = row + sx * 3;
-      const float y_nits = y_bt2020_nits_from_rgb48(px[0], px[1], px[2], ctx.trc, ctx.sdr_white_nits, ctx.primaries);
-      if (y_nits > kFixedAxisMaxNits + 0.5F) {
-        slice_out.any_above_10k = true;
-      }
-      slice_out.peak_nits = std::max(slice_out.peak_nits, y_nits);
-      const int ox = static_cast<int>((*ctx.rel_x_to_ox)[static_cast<size_t>(rel)]);
-      const int bin = ox - ctx.plot_x;
-      if (bin >= 0 && bin < ctx.plot_w) {
-        slice_out.column_peak[static_cast<size_t>(bin)] = std::max(slice_out.column_peak[static_cast<size_t>(bin)], y_nits);
+      for (int i = 0; i < count; ++i) {
+        visit(x + i, luminance[i]);
       }
     }
+  } else if (ctx.rgb_lut) {
+    const float* lut = ctx.rgb_lut;  // PQ, already display-linear nits.
+    for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
+      const uint16_t* pixel = row + x * 3;
+      visit(x, hdr_color::bt2020_photometric_luminance_nits(lut[pixel[0]], lut[pixel[1]], lut[pixel[2]]));
+    }
+  } else {
+    for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
+      const uint16_t* pixel = row + x * 3;
+      const auto photometry = hdr_color::hdr_rgb48_pixel_photometry(pixel[0], pixel[1], pixel[2], ctx.trc, hdr_color::kHlgReferencePeakNits, ctx.sdr_white_nits, ctx.primaries);
+      visit(x, photometry.y_bt2020_nits);
+    }
+  }
+}
+
+void peak_scan_row_range(const PeakScanContext& ctx, const int sy0, const int sy1, PeakScanSlice& slice_out) {
+  for (int sy = sy0; sy < sy1; ++sy) {
+    visit_row_luminance<LuminancePass::Peak>(ctx, sy, [&](const int sx, const float luminance) {
+      slice_out.peak_luminance = std::max(slice_out.peak_luminance, luminance);
+      const int ox = (*ctx.rel_x_to_ox)[static_cast<size_t>(sx - ctx.horizon_x)];
+      const int bin = ox - ctx.plot_x;
+      if (bin >= 0 && bin < ctx.plot_w) {
+        slice_out.column_peak[static_cast<size_t>(bin)] = std::max(slice_out.column_peak[static_cast<size_t>(bin)], luminance);
+      }
+    });
   }
 }
 
@@ -218,36 +241,23 @@ RowWorkers& waveform_row_workers(const int slice_count) {
   return *pool;
 }
 
-void merge_peak_slices(const std::vector<PeakScanSlice>& slices, std::vector<float>& column_peak, PaneStats& stats_out) {
+void merge_peak_slices(const std::vector<PeakScanSlice>& slices, PeakScanSlice& merged) {
   for (const PeakScanSlice& slice : slices) {
-    if (slice.any_above_10k) {
-      stats_out.any_above_10k = true;
-    }
-    stats_out.peak_nits = std::max(stats_out.peak_nits, slice.peak_nits);
-    for (int bin = 0; bin < static_cast<int>(column_peak.size()); ++bin) {
-      column_peak[static_cast<size_t>(bin)] = std::max(column_peak[static_cast<size_t>(bin)], slice.column_peak[static_cast<size_t>(bin)]);
+    merged.peak_luminance = std::max(merged.peak_luminance, slice.peak_luminance);
+    for (size_t bin = 0; bin < merged.column_peak.size(); ++bin) {
+      merged.column_peak[bin] = std::max(merged.column_peak[bin], slice.column_peak[bin]);
     }
   }
 }
 
 void draw_distribution_trace_rows(const PeakScanContext& ctx, const int bounds_y0, const int bounds_y1, const int dist_stride, const PqPlotYLut& plot_y_lut, const int pane_width, const int pane_height,
                                   std::vector<uint8_t>& rgb) {
-  for (int sy = bounds_y0; sy < bounds_y1; ++sy) {
-    if ((sy - bounds_y0) % dist_stride != 0) {
-      continue;
-    }
-    const uint16_t* row = reinterpret_cast<const uint16_t*>(ctx.base + static_cast<ptrdiff_t>(sy) * ctx.linesize);
-    for (int sx = ctx.bounds_x0; sx < ctx.bounds_x1; ++sx) {
-      const int rel = sx - ctx.horizon_x;
-      if (rel < 0 || rel >= ctx.horizon_w) {
-        continue;
-      }
-      const uint16_t* px = row + sx * 3;
-      const float y_nits = y_bt2020_nits_from_rgb48(px[0], px[1], px[2], ctx.trc, ctx.sdr_white_nits, ctx.primaries);
-      const int ox = static_cast<int>((*ctx.rel_x_to_ox)[static_cast<size_t>(rel)]);
+  for (int sy = bounds_y0; sy < bounds_y1; sy += dist_stride) {
+    visit_row_luminance<LuminancePass::Trace>(ctx, sy, [&](const int sx, const float y_nits) {
+      const int ox = (*ctx.rel_x_to_ox)[static_cast<size_t>(sx - ctx.horizon_x)];
       const int py = plot_y_lut.lookup(std::min(y_nits, kFixedAxisMaxNits));
       set_pixel(rgb, pane_width, pane_height, ox, py, 170, 170, 170);
-    }
+    });
   }
 }
 
@@ -263,7 +273,11 @@ int pq_spaced_plot_y_impl(const float nits, const int plot_y, const int plot_h) 
 }
 
 float absolute_y_nits_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits) {
-  return y_bt2020_nits_from_rgb48(r, g, b, trc, sdr_white_nits);
+  if (const float* lut = hdr_color::hdr_rgb48_linearization_lut(trc)) {
+    const float y = hdr_color::bt2020_photometric_luminance_nits(lut[r], lut[g], lut[b]);
+    return trc == AVCOL_TRC_ARIB_STD_B67 ? hlg_scene_luminance_to_nits(y) : y;
+  }
+  return hdr_color::hdr_rgb48_pixel_photometry(r, g, b, trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits).y_bt2020_nits;
 }
 
 WaveformHorizon shared_waveform_horizon(const int frame_w, const int frame_h, const int roi_x, const int roi_y, const int roi_w, const int roi_h) {
@@ -352,12 +366,6 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
   if (!hdr_metadata::is_native_comparison_transfer(trc)) {
     return;
   }
-  if (trc == AVCOL_TRC_SMPTE2084) {
-    hdr_color::ensure_pq_rgb48_lut_initialized();
-  } else if (trc == AVCOL_TRC_ARIB_STD_B67) {
-    hdr_color::ensure_hlg_rgb48_lut_initialized();
-  }
-
   thread_local PqPlotYLut plot_y_lut;
   plot_y_lut.ensure(params_out.plot_y, params_out.plot_h);
   draw_graticule(rgb, pane_width, pane_height, params_out, plot_y_lut);
@@ -380,32 +388,26 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
     return;
   }
 
-  std::vector<float> column_peak(static_cast<size_t>(plot_w), 0.0F);
+  PeakScanSlice peaks;
+  peaks.column_peak.assign(static_cast<size_t>(plot_w), 0.0F);
 
   PeakScanContext scan_ctx;
   scan_ctx.base = base;
   scan_ctx.linesize = linesize;
   scan_ctx.bounds_x0 = bounds.x0;
   scan_ctx.bounds_x1 = bounds.x1;
-  scan_ctx.bounds_y0 = bounds.y0;
   scan_ctx.horizon_x = horizon.x;
-  scan_ctx.horizon_w = horizon.w;
   scan_ctx.rel_x_to_ox = &rel_x_to_ox;
   scan_ctx.plot_x = params_out.plot_x;
   scan_ctx.plot_w = plot_w;
   scan_ctx.trc = trc;
+  scan_ctx.rgb_lut = hdr_color::hdr_rgb48_linearization_lut(trc);
   scan_ctx.sdr_white_nits = sdr_white_nits;
   scan_ctx.primaries = frame.color_primaries;
 
   const int slice_count = effective_waveform_row_slices(sample_h, bounds.x1 - bounds.x0);
   if (slice_count <= 1) {
-    PeakScanSlice single;
-    single.column_peak = column_peak;
-    peak_scan_row_range(scan_ctx, bounds.y0, bounds.y1, single);
-    column_peak = std::move(single.column_peak);
-    stats_out.peak_nits = single.peak_nits;
-    stats_out.any_above_10k = single.any_above_10k;
-    draw_distribution_trace_rows(scan_ctx, bounds.y0, bounds.y1, dist_stride, plot_y_lut, pane_width, pane_height, rgb);
+    peak_scan_row_range(scan_ctx, bounds.y0, bounds.y1, peaks);
   } else {
     RowWorkers& workers = waveform_row_workers(slice_count);
     std::vector<PeakScanSlice> slices(static_cast<size_t>(slice_count));
@@ -420,12 +422,19 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
       const int sy1 = bounds.y0 + end_row;
       peak_scan_row_range(scan_ctx, sy0, sy1, slices[static_cast<size_t>(worker_idx)]);
     });
-    merge_peak_slices(slices, column_peak, stats_out);
-    draw_distribution_trace_rows(scan_ctx, bounds.y0, bounds.y1, dist_stride, plot_y_lut, pane_width, pane_height, rgb);
+    merge_peak_slices(slices, peaks);
   }
 
+  draw_distribution_trace_rows(scan_ctx, bounds.y0, bounds.y1, dist_stride, plot_y_lut, pane_width, pane_height, rgb);
+
+  // The HLG brightness curve is monotonic. Applying it only to the overall
+  // and column maxima retains single-pixel peaks without a pow() per pixel.
+  const bool hlg = trc == AVCOL_TRC_ARIB_STD_B67;
+  stats_out.peak_nits = hlg ? hlg_scene_luminance_to_nits(peaks.peak_luminance) : peaks.peak_luminance;
+  stats_out.any_above_10k = stats_out.peak_nits > kFixedAxisMaxNits + 0.5F;
   for (int bin = 0; bin < plot_w; ++bin) {
-    const float peak = column_peak[static_cast<size_t>(bin)];
+    const float luminance = peaks.column_peak[static_cast<size_t>(bin)];
+    const float peak = hlg ? hlg_scene_luminance_to_nits(luminance) : luminance;
     if (peak <= 0.0F) {
       continue;
     }
