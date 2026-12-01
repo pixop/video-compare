@@ -35,6 +35,7 @@ tests/test_split_texture_upload_cache$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_sdr_texture_render$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_queue$(EXE): TEST_LIBS = -pthread
+tests/test_row_workers$(EXE): TEST_LIBS = -pthread
 
 tests/test_playback_timing$(EXE): TEST_LIBS = $(LDLIBS)
 
