@@ -19,7 +19,7 @@ void VideoCompare::service_native_hdr_scope(const AVFrame* left_display_frame, c
   }
   const std::string left_key = FrameMetadata::require_key(left_display_frame);
   const std::string right_key = FrameMetadata::require_key(right_display_frame);
-  const bool playing = display_->get_play();
+  const bool playing = hdr_scope_job::scope_playback_active(display_->get_play(), display_->get_buffer_play_loop_mode() != Display::Loop::Off);
   const bool paused_forward_step = !playing && forward_navigate_frames > 0;
   const bool pause_edge = !playing && last_native_hdr_scope_playing_;
   if (pause_edge) {

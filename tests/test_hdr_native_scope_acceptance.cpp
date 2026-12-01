@@ -38,6 +38,30 @@ static int test_play_accepts_stale_keys_current_epoch() {
   return EXIT_SUCCESS;
 }
 
+static int test_buffer_playback_accepts_late_raster_until_paused() {
+  const std::string left = "L6";
+  const std::string right = "R6";
+  hdr_scope_job::NativeHdrWaveformResult raster;
+  raster.ok = true;
+  raster.epoch = 2;
+  raster.submit_seq = 5;
+  raster.left_key = "L2";
+  raster.right_key = "R2";
+  const bool decoder_playing = false;
+  const auto playing = make_acceptance(hdr_scope_job::scope_playback_active(decoder_playing, true), 2, 4, left, right, 0);
+  if (!hdr_scope_job::accept_native_hdr_waveform_result(raster, playing)) {
+    return fail("buffer playback must accept a raster after the displayed frame advances");
+  }
+  const auto paused = make_acceptance(hdr_scope_job::scope_playback_active(decoder_playing, false), 2, 4, left, right, 0);
+  if (hdr_scope_job::accept_native_hdr_waveform_result(raster, paused)) {
+    return fail("stopping buffer playback must require matching keys again");
+  }
+  if (!hdr_scope_job::scope_playback_active(true, false)) {
+    return fail("decoder playback must still be considered active");
+  }
+  return EXIT_SUCCESS;
+}
+
 static int test_play_rejects_old_epoch() {
   hdr_scope_job::NativeHdrWaveformResult result;
   result.ok = true;
@@ -148,6 +172,9 @@ int main() {
     return EXIT_FAILURE;
   }
   if (test_play_accepts_stale_keys_current_epoch() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_buffer_playback_accepts_late_raster_until_paused() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   if (test_play_rejects_old_epoch() != EXIT_SUCCESS) {

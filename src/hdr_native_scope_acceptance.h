@@ -6,6 +6,11 @@
 
 namespace hdr_scope_job {
 
+// Buffered playback advances the displayed frames without playing the decoder.
+inline bool scope_playback_active(const bool decoder_playing, const bool buffer_playing) {
+  return decoder_playing || buffer_playing;
+}
+
 struct NativeHdrResultAcceptance {
   bool playing{false};
   uint64_t live_epoch{0};
