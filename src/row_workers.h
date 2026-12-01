@@ -29,8 +29,6 @@ class RowWorkers {
     }
 
     num_threads_ = requested_threads;
-    stop_requested_.store(false, std::memory_order_relaxed);
-    job_available_.store(false, std::memory_order_relaxed);
 
     workers_.reserve(static_cast<std::size_t>(num_threads_));
 
@@ -42,7 +40,7 @@ class RowWorkers {
   ~RowWorkers() {
     {
       std::lock_guard<std::mutex> lk(mutex_);
-      stop_requested_.store(true, std::memory_order_relaxed);
+      stop_requested_ = true;
       cv_.notify_all();
     }
 
@@ -55,6 +53,7 @@ class RowWorkers {
 
   int size() const { return num_threads_; }
 
+  // Jobs on a pool are synchronous and must be submitted by one caller at a time.
   // Static even split of [0, total_rows)
   // func(start_row, end_row) must be thread-safe and write to disjoint outputs.
   void run_static(const int total_rows, const std::function<void(int, int)>& func) const {
@@ -74,14 +73,14 @@ class RowWorkers {
   // Static even split with worker index passed to func(start,end,worker_idx)
   void run_static_indexed(const int total_rows, const std::function<void(int, int, int)>& func) const {
     if (validate_and_setup_job(total_rows, false, 0, std::function<void(int, int)>(), func, true)) {
-      execute_job(true);
+      execute_job();
     }
   }
 
   // Dynamic chunking with worker index passed to func(start,end,worker_idx)
   void run_dynamic_indexed(const int total_rows, const std::function<void(int, int, int)>& func, int block_rows) const {
     if (validate_and_setup_job(total_rows, true, block_rows, std::function<void(int, int)>(), func, true)) {
-      execute_job(true);
+      execute_job();
     }
   }
 
@@ -111,54 +110,22 @@ class RowWorkers {
     dynamic_mode_ = is_dynamic;
     dynamic_block_size_ = block_size;
     next_row_.store(0, std::memory_order_relaxed);
-    workers_arrived_ = 0;
     workers_finished_ = 0;
     use_indexed_mode_ = use_indexed;
-    job_available_.store(true, std::memory_order_release);
+    ++job_generation_;
     return true;
   }
 
-  void execute_job(bool reset_indexed_mode = false) const {
+  void execute_job() const {
     cv_.notify_all();
 
-    {
-      std::unique_lock<std::mutex> lk(mutex_);
-
-      done_cv_.wait(lk, [this]() { return workers_finished_ == active_workers_locked(); });
-      job_available_.store(false, std::memory_order_relaxed);
-
-      if (reset_indexed_mode) {
-        use_indexed_mode_ = false;
-      }
-    }
-
-    cv_.notify_all();
+    std::unique_lock<std::mutex> lk(mutex_);
+    done_cv_.wait(lk, [this]() { return workers_finished_ == active_workers_locked(); });
   }
 
   void worker_loop(const int worker_index) {
+    std::uint64_t seen_generation = 0;
     for (;;) {
-      // Wait for a job or stop signal
-      int my_rank = -1;
-      {
-        std::unique_lock<std::mutex> lk(mutex_);
-        cv_.wait(lk, [this]() { return stop_requested_.load(std::memory_order_relaxed) || job_available_.load(std::memory_order_acquire); });
-        if (stop_requested_.load(std::memory_order_relaxed)) {
-          return;
-        }
-
-        if (workers_arrived_ < active_workers_locked()) {
-          my_rank = workers_arrived_++;  // rank in [0..active_workers_-1]
-        } else {
-          // Sit out this job; wait until job_available_ becomes false
-          cv_.wait(lk, [this]() { return stop_requested_.load(std::memory_order_relaxed) || !job_available_.load(std::memory_order_acquire); });
-          if (stop_requested_.load(std::memory_order_relaxed)) {
-            return;
-          }
-          continue;
-        }
-      }
-
-      // Take a snapshot of job state outside the lock to minimize lock time
       std::function<void(int, int)> job_function;
       std::function<void(int, int, int)> job_function_indexed;
       int total_rows;
@@ -168,20 +135,32 @@ class RowWorkers {
       int active_workers;
 
       {
-        std::lock_guard<std::mutex> lk(mutex_);
+        std::unique_lock<std::mutex> lk(mutex_);
+        cv_.wait(lk, [this, &seen_generation]() { return stop_requested_ || job_generation_ != seen_generation; });
+        if (stop_requested_) {
+          return;
+        }
+
+        // Join each dispatch at most once, even if a worker finishes early.
+        // Idle workers can skip short jobs without waiting for a separate reset signal.
+        seen_generation = job_generation_;
+        active_workers = active_workers_locked();
+        if (worker_index >= active_workers) {
+          continue;
+        }
+
         job_function = job_function_;
         job_function_indexed = job_function_indexed_;
         total_rows = total_rows_;
         is_dynamic_mode = dynamic_mode_;
         block_size = dynamic_block_size_;
         use_indexed_mode = use_indexed_mode_;
-        active_workers = active_workers_locked();
       }
 
       if (!is_dynamic_mode) {
         // Static mode: divide work evenly among active workers
-        const int start_row = (my_rank * total_rows) / active_workers;
-        const int end_row = ((my_rank + 1) * total_rows) / active_workers;
+        const int start_row = (worker_index * total_rows) / active_workers;
+        const int end_row = ((worker_index + 1) * total_rows) / active_workers;
 
         if (start_row < end_row) {
           if (use_indexed_mode) {
@@ -216,7 +195,6 @@ class RowWorkers {
         std::lock_guard<std::mutex> lk(mutex_);
 
         if (++workers_finished_ == active_workers) {
-          job_available_.store(false, std::memory_order_relaxed);
           done_cv_.notify_one();
         }
       }
@@ -239,9 +217,8 @@ class RowWorkers {
   mutable std::mutex mutex_;
   mutable std::condition_variable cv_;
   mutable std::condition_variable done_cv_;
-  mutable std::atomic<bool> stop_requested_{false};
-  mutable std::atomic<bool> job_available_{false};
-  mutable int workers_arrived_ = 0;
+  bool stop_requested_ = false;
+  mutable std::uint64_t job_generation_ = 0;
   mutable int workers_finished_ = 0;
 };
 

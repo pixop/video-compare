@@ -33,6 +33,7 @@ tests/test_progress_dots$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_split_texture_upload_cache$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_queue$(EXE): TEST_LIBS = -pthread
+tests/test_row_workers$(EXE): TEST_LIBS = -pthread
 
 tests/test_playback_timing$(EXE): TEST_LIBS = $(LDLIBS)
 
