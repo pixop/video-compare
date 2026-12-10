@@ -13,6 +13,7 @@
 #include <vector>
 #include "conversion_geometry.h"
 #include "hdr_color.h"
+#include "hdr_output.h"
 #include "difference_view.h"
 #include "core_types.h"
 #include "font_selection.h"
@@ -332,6 +333,9 @@ class Display {
   SDL_Texture* message_texture_{nullptr};
   int message_width_;
   int message_height_;
+  SDL_Texture* native_hdr_display_warning_texture_{nullptr};
+  int native_hdr_display_warning_width_{0};
+  int native_hdr_display_warning_height_{0};
 
   SDL_Window* window_;
   SDL_Renderer* renderer_;
@@ -535,6 +539,8 @@ class Display {
 
   // Set a pending message to be displayed
   void set_pending_message(const std::string& message);
+  void sync_native_hdr_display_output(const hdr_output::NativeHdrStatus& status);
+  void render_native_hdr_display_warning();
 
   // Notify the user with a message
   void notify_user(const std::string& message);
