@@ -78,6 +78,24 @@ void test_resize() {
     }
     check(!scope.native_hdr_should_present(), "scope should stop repainting when clean");
   }
+
+  scope.clear_native_hdr_preview();
+  check(scope.native_hdr_should_present(), "clearing a waveform must request repaint");
+  scope.render();
+  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> cleared{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(cleared != nullptr, "read cleared scope renderer");
+  Uint8 r = 0, g = 0, b = 0;
+  check(SDL_ReadSurfacePixel(cleared.get(), cleared->w / 4, cleared->h / 2, &r, &g, &b, nullptr), "read cleared waveform pixel");
+  check(r == 0 && g == 0 && b == 0, "clearing the preview must not display the old waveform");
+
+  hdr_scope_job::NativeHdrWaveformResult next;
+  next.ok = true;
+  next.width = 320;
+  next.height = 240;
+  next.rgb.assign(320 * 240 * 3, 153);
+  scope.apply_native_hdr_waveform_result(std::move(next));
+  scope.render();
+  check_trace_and_labels(renderer);
 }
 }  // namespace
 
