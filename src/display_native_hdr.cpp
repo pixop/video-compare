@@ -7,6 +7,7 @@ extern "C" {
 #include "frame_metadata.h"
 #include "hdr_difference.h"
 #include "hdr_luminance_metrics.h"
+#include "hdr_native_upload_staging.h"
 #include "string_utils.h"
 
 namespace {
@@ -52,23 +53,28 @@ AVFrame* Display::capture_native_hdr_screenshot() {
 }
 
 void Display::upload_native_hdr_region(const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect, const AVFrame* subtract_from) {
-  constexpr int channels = 4;
-  // SDL_UpdateTexture copies the region before return, so both sides can reuse the same buffer.
-  if (!hdr_upload_buffer_) {
-    hdr_upload_buffer_.reset(new uint16_t[static_cast<size_t>(video_width_) * video_height_ * channels]);
+  using hdr_native_upload_staging::fp16_staging_pitch_bytes;
+  using hdr_native_upload_staging::fp16_texture_byte_offset;
+  using hdr_native_upload_staging::kFp16RgbaChannels;
+  using hdr_native_upload_staging::roi_tight_staging_enabled;
+  const bool tight_roi = roi_tight_staging_enabled();
+  const size_t staging_elements = hdr_native_upload_staging::fp16_staging_element_count(video_width_, video_height_, roi, tight_roi);
+  if (!hdr_upload_buffer_ || hdr_upload_buffer_capacity_ < staging_elements) {
+    hdr_upload_buffer_.reset(new uint16_t[staging_elements]);
+    hdr_upload_buffer_capacity_ = staging_elements;
   }
   auto* buffer = hdr_upload_buffer_.get();
-  const int pitch = video_width_ * channels * sizeof(uint16_t);
+  const int pitch = fp16_staging_pitch_bytes(video_width_, roi, tight_roi);
   if (subtract_from) {
-    render_hdr_difference_region(*subtract_from, frame, buffer, pitch, roi);
+    render_hdr_difference_region(*subtract_from, frame, buffer, pitch, roi, tight_roi);
   } else {
-    convert_hdr_region(frame, buffer, pitch, roi);
+    convert_hdr_region(frame, buffer, pitch, roi, tight_roi);
   }
-  const auto offset = (static_cast<size_t>(roi.y) * video_width_ + roi.x) * channels;
+  const auto offset = fp16_texture_byte_offset(video_width_, roi, tight_roi) / sizeof(uint16_t);
   update_texture(&texture_rect, buffer + offset, pitch, subtract_from ? "update (native HDR difference)" : "update (native HDR scRGB)");
 }
 
-void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi) {
+void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer) {
   const auto trc = frame.color_trc;
   const auto primaries = frame.color_primaries;
   const float scrgb_white = scrgb_content_white_nits_;
@@ -78,8 +84,11 @@ void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, con
       roi.h,
       [=, &frame](const int start_row, const int end_row) {
         for (int y = start_row; y < end_row; ++y) {
-          const uint16_t* in_row = reinterpret_cast<const uint16_t*>(frame.data[0] + roi.x * 6 + frame.linesize[0] * (roi.y + y));
-          uint16_t* out_row = reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(out_pixels) + out_pitch_bytes * (roi.y + y) + roi.x * 8);
+          const int src_y = roi.y + y;
+          const int dst_y = tight_roi_buffer ? y : src_y;
+          const uint16_t* in_row = reinterpret_cast<const uint16_t*>(frame.data[0] + roi.x * 6 + frame.linesize[0] * src_y);
+          const int dst_x_bytes = tight_roi_buffer ? 0 : roi.x * 8;
+          uint16_t* out_row = reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(out_pixels) + out_pitch_bytes * dst_y + dst_x_bytes);
 
           if (convert_row) {
             convert_row(in_row, out_row, roi.w, scrgb_white);
@@ -102,7 +111,7 @@ void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, con
       suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
 }
 
-void Display::render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, const int out_pitch_bytes, const SDL_Rect& roi) {
+void Display::render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer) {
   const auto left_trc = left.color_trc;
   const auto right_trc = right.color_trc;
   const hdr_difference::Settings settings{
@@ -113,10 +122,12 @@ void Display::render_hdr_difference_region(const AVFrame& left, const AVFrame& r
   row_workers_.run_dynamic(
       roi.h,
       [&](const int start_row, const int end_row) {
-        for (int y = roi.y + start_row; y < roi.y + end_row; ++y) {
+        for (int row = start_row; row < end_row; ++row) {
+          const int y = roi.y + row;
+          const int dst_row = tight_roi_buffer ? row : y;
           const auto* l = reinterpret_cast<const uint16_t*>(left.data[0] + y * left.linesize[0]) + roi.x * 3;
           const auto* r = reinterpret_cast<const uint16_t*>(right.data[0] + y * right.linesize[0]) + roi.x * 3;
-          auto* dst = output + y * (out_pitch_bytes / sizeof(uint16_t)) + roi.x * 4;
+          auto* dst = output + dst_row * (out_pitch_bytes / sizeof(uint16_t)) + (tight_roi_buffer ? 0 : roi.x * 4);
           hdr_difference::write_row(l, r, dst, roi.w, left_trc, right_trc, settings);
         }
       },

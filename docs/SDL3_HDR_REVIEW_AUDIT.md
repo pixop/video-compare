@@ -1,51 +1,88 @@
-# SDL3 HDR review follow-up (base b6aa596)
+# SDL3 HDR review follow-up (base ff4b8f99, merged PR #177)
 
-Worktree: `video-compare-sdl3-hdr-review-fixes` on `fix/sdl3-hdr-review-20261210`. Target: `feature/sdl3-hdr`.
+Worktree: orchestrator-managed on `feature/sdl3-hdr` parent `ff4b8f99e291521db5991d96c8ec51d81368e91a`.
 
-## Verification matrix (this machine)
+All timings below are **synthetic CPU** on Linux (g++ `-Ofast`, SDL **3.4.20** prefix) unless labeled otherwise. **Native HDR GPU/playback** on macOS Metal / Windows D3D11 is **not measured here**.
+
+## Verification matrix (2026-12-10, host Linux 6.14)
 
 | Surface | Command | Result |
 |---------|---------|--------|
-| Full build | Same prefix, `make -j4 SDL3_PREFIX=/tmp/video-compare-sdl3-prefix USE_PKG_CONFIG=1` | **PASS** (final integrated c82b46a) |
-| Unit and smoke checks | `PKG_CONFIG_PATH=/tmp/video-compare-sdl3-prefix/lib/pkgconfig:$PKG_CONFIG_PATH make -j4 SDL3_PREFIX=/tmp/video-compare-sdl3-prefix USE_PKG_CONFIG=1 check` | **PASS** (2026-12-10, final integrated c82b46a) |
-| `make integration` | Same prefix | **PASS** (2026-12-10, final integrated c82b46a) |
-| `test_hdr_native_display_warning` | Same prefix | **PASS** — `HudTextCache` wrap + `display_output_may_clip()` via production types |
-| `test_hdr_scope_resize` (clear_preview regression) | Same prefix, target `tests/test_hdr_scope_resize` | **FAIL** before fix, **OK** after `cc85573` |
+| Pinned SDL build | `bash scripts/build_sdl3_prefix.sh /tmp/vc-sdl3-3420` | **PASS** — SDL 3.4.20 + SDL3_ttf 3.2.2 |
+| Full build | `PKG_CONFIG_PATH=/tmp/vc-sdl3-3420/lib/pkgconfig:$PKG_CONFIG_PATH make -j4 SDL3_PREFIX=/tmp/vc-sdl3-3420 USE_PKG_CONFIG=1` | **PASS** @ worktree HEAD (parent ff4b8f99 + local edits) |
+| Unit/smoke | Same env, `make check` | **PASS** |
+| Integration | Same env, `make integration` | **PASS** |
 | Interactive `--hdr` on Linux | N/A | Expected startup fail per `hdr_output::require_viable_native_hdr_output` |
-| macOS Metal HDR output | N/A locally | Requires hardware; see `docs/HDR_STATUS.md` |
-| Windows D3D11 HDR output | N/A locally | Requires hardware; SDL source audit via `SDL34_SOURCE` when set |
-| Paused static HDR warning without endless repaint | Not automated | **Inferred** — removed `timer_based_update_performed_` latch; warning survives on last presented frame when `possibly_refresh` skips (same as other static HUD) |
+| macOS Metal HDR output | N/A locally | **Open native hardware qualification** (see below) |
+| Windows D3D11 HDR output | N/A locally | **Open native hardware qualification**; optional SDL source audit via `SDL34_SOURCE` |
+
+Env for reproducibility: `PKG_CONFIG_PATH=/tmp/vc-sdl3-3420/lib/pkgconfig:$PKG_CONFIG_PATH`, `SDL3_PREFIX=/tmp/vc-sdl3-3420`, `USE_PKG_CONFIG=1`, `LD_LIBRARY_PATH=/tmp/vc-sdl3-3420/lib` for bench binaries.
 
 ## Finding dispositions
 
 | Finding | Disposition | Evidence |
 |---------|-------------|----------|
-| `HdrWaveformPresentation::clear_preview()` leaves `valid_texture_` true; stale waveform after pause-edge clear | **Fixed** | Regression in `tests/test_hdr_scope_resize.cpp`; root cause `texture_for_present` returned old texture when `pending_rgb_` empty; fix sets `valid_texture_ = false` in `clear_preview()` (`cc85573`) |
-| HDR/EDR disabled warning transient (4s fade toast) | **Fixed** | `set_pending_message` on `SDL_EVENT_WINDOW_HDR_STATE_CHANGED` only showed fading overlay; now `hdr_output::kNativeHdrDisplayInactiveWarning` + `NativeHdrStatus::display_output_may_clip()` drive a top HUD banner via `render_native_hdr_display_warning()` until display HDR is active again |
-| HDR warning lifecycle (`323c67b` review on `222e269`) | **Fixed** | Warning uses `HudLabel::NativeHdrDisplayWarning` + `HudTextCache` (cleared on `clear_hud_text_caches()` / font rebuild / `SDL_EVENT_RENDER_DEVICE_RESET`); no separate texture teardown; no `timer_based_update_performed_` latch; narrow width via `TTF_RenderText_Blended_Wrapped` |
-| Oversized `Display`; domain types | **Partial (minimal)** | Shared warning string; `display_output_may_clip()` used in `render_native_hdr_display_warning()`; no broad `Display` split (Laziness Protocol) |
-| Lazy waveform worker | **Fixed** | Constructor and generic waveform start no longer create the native worker; first valid submit does. Regression `test_hdr_scope_manager_lifecycle` covers idle/invalid/valid submission (`c82b46a`). |
-| Result-age policy while playing (`playing_max_result_age_us`) | **No change** | Gate exists in `hdr_native_scope_acceptance.cpp`; production sets `0` to avoid dropping results under worker latency (`scope_manager_native_hdr.cpp:231`). Needs measured stale-frame evidence before enabling |
-| Redundant paused submissions | **No change** | `force_paused_submit` on pause edge and forward step pairs with `clear_native_hdr_waveform_preview`; covered by `tests/test_hdr_native_scope_acceptance.cpp` |
-| HLG concern | **No change (false positive)** | Per review directive |
-| Adaptive HDR difference scale cache | **Rejected after review** | Candidate `227eb43` in the isolated perf branch uses PTS:filter-generation identity, which can collide across different inputs. Existing split-cache tests demonstrate this. Correctness outweighs modest measured gain. |
-| FP16 ROI staging, batch PQ, contention | **Deferred** | No measured native end-to-end benefit or pixel-equivalence proof; do not change defaults. |
+| PR #177: `clear_preview` stale waveform | **Fixed (shipped in ff4b8f99)** | `tests/test_hdr_scope_resize.cpp` |
+| PR #177: persistent HDR/EDR inactive HUD warning | **Fixed (shipped in ff4b8f99)** | `tests/test_hdr_native_display_warning.cpp` |
+| PR #177: lazy native HDR waveform worker | **Fixed (shipped in ff4b8f99)** | `tests/test_hdr_scope_manager_lifecycle.cpp` |
+| Adaptive HDR white-delta cache (`227eb43` key-only) | **Rejected** | `KeyOnlyAdaptiveWhiteDeltaCache` + `tests/test_hdr_difference_scale_cache.cpp` proves equal PTS/generation keys collide across inputs; **not wired into Display** |
+| Safe adaptive cache (`AdaptiveWhiteDeltaCache`: `AVFrame*` + keys + TRC/primaries + settings) | **Rejected (not shipped)** | Same test file: correctness holds, but `HDR_DIFF_BENCH` shows estimate ~0.6 ms vs adaptive upload ~30–190 ms (1080p/4K); safe repeat-upload gain &lt;1% — not material |
+| FP16 full-canvas staging (`video_width_×video_height_×4` × 2 bytes) | **Documented** | Default path unchanged; 4K full buffer ≈ **66 355 200** bytes (`tests/test_hdr_native_upload_staging.cpp`) |
+| FP16 ROI-tight staging (`VIDEO_COMPARE_HDR_ROI_STAGING=1`) | **Deferred (opt-in only)** | Pixel-equivalence tests PASS; half-ROI 4K alloc **16 588 800** bytes (−75%); `HDR_UPLOAD_BENCH` convert median **5.881 ms** (full) vs **5.887 ms** (tight) — no CPU win on synthetic path |
+| PQ waveform row slices / batching | **No default change** | `HDR_WAVEFORM_BENCH=1` on `tests/test_hdr_luminance_waveform.cpp`, 7-run medians; `test_row_slice_bitmap_parity` unchanged; 4K PQ serial **54.17 ms**, slices8 **52.78 ms** (~2.6%); 1080p PQ serial **18.07 ms** best |
+| `Display` decomposition | **Partial** | `hdr_output::layout_inactive_display_warning` extracted; `render_native_hdr_display_warning` uses shared layout; no broad `Display` split |
+| `playing_max_result_age_us` while playing | **No change** | Production `0` in `scope_manager_native_hdr.cpp`; extended `tests/test_hdr_native_scope_acceptance.cpp` shows nonzero age would drop stale rasters while `0` keeps 200 ms-late results |
+| Paused `force_paused_submit` + preview clear | **No change** | Regression coverage extended for pause-edge submit gate; production policy retained |
 
-## Commits (this branch, after b6aa596)
+## Performance tables (synthetic CPU, 7-run median unless noted)
 
-1. `a36682e` — failing regression test for clear_preview stale texture
-2. `cc85573` — clear_preview invalidates `valid_texture_`
-3. `323c67b` — persistent HDR/EDR display warning + `NativeHdrStatus::display_output_may_clip()`
-4. `222e269` — audit log (`docs/SDL3_HDR_REVIEW_AUDIT.md`)
-5. `11093b6` — HDR warning HUD cache lifecycle + review fix round (after `222e269`)
-6. `c82b46a` — lazy native HDR waveform worker and lifecycle regression
+### HDR adaptive difference (`HDR_DIFF_BENCH=1 ./tests/test_hdr_difference_scale_cache`)
 
-## Performance investigation
+| Workload | estimate_white_delta (ms) | adaptive upload (ms) | safe-cached upload (ms) |
+|----------|---------------------------|----------------------|-------------------------|
+| 1080p PQ | 0.648 | 42.471 | 42.439 |
+| 4K PQ | 0.670 | 172.207 | 171.647 |
+| 1080p HLG | 0.793 | 47.883 | 47.858 |
+| 4K HLG | 0.845 | 189.852 | 190.418 |
+| 1080p SDR (BT.709) | 0.534 | 29.447 | 29.324 |
+| 4K SDR | 0.606 | 121.155 | 125.739 |
 
-CPU synthetic RGB48 microbench, seven runs, medians, SDL 3.4.20 build, no native HDR GPU measurements. Independent investigator: fixed difference 1080p 2.84 ms; adaptive 3.59 ms; estimate alone ~0.60 ms (1080p), ~0.64 ms (4K). Candidate perf worker baseline 3.57 ms per adaptive upload; cached repeat 3.20 ms (about 10% on this microbench only). Rejected because same-key different-input frames can reuse stale scaling and transfer changes were not part of the key. No cache code included. PQ waveform 1080p ~13 ms; 4K ~40 ms versus ~37 ms with eight row slices. Native HDR FP16 full 4K canvas is ~63 MiB; tighter ROI staging could reduce host allocations, but GPU upload or playback gain was not established. Enqueue cost <=13 us. No evidence justifies changing result-age defaults or paused-submit policy.
+Legacy fixed-gain 1080p row-write–only baseline (PR #177 audit): ~2.84 ms fixed vs ~3.59 ms adaptive; estimate alone ~0.60 ms.
+
+### PQ/HLG waveform hstack (`HDR_WAVEFORM_BENCH=1 ./tests/test_hdr_luminance_waveform`)
+
+| Resolution | Transfer | serial (ms) | slices8 (ms) |
+|------------|----------|-------------|--------------|
+| 1920×1080 | PQ | 18.07 | 22.34 |
+| 1920×1080 | HLG | 25.96 | 22.94 |
+| 3840×2160 | PQ | 54.17 | 52.78 |
+| 3840×2160 | HLG | 78.39 | 61.11 |
+
+Default `HDR_WAVEFORM_ROW_SLICES` unchanged (serial). Slices help some 4K HLG cases; 1080p often regresses.
+
+### FP16 upload staging (`HDR_UPLOAD_BENCH=1 ./tests/test_hdr_native_upload_staging`)
+
+| Scenario | Host bytes | convert median (ms) |
+|----------|------------|---------------------|
+| 4K half-ROI, full canvas buffer | 66 355 200 | 5.881 |
+| 4K half-ROI, tight ROI buffer | 16 588 800 | 5.887 |
+
+Enable tight staging in app: `VIDEO_COMPARE_HDR_ROI_STAGING=1` (off by default).
+
+## Regression tests added (this pass)
+
+- `tests/test_hdr_difference_scale_cache.cpp` — key-only collision, safe-cache identity, optional `HDR_DIFF_BENCH`
+- `tests/test_hdr_native_upload_staging.cpp` — ROI pixel equivalence (PQ/HLG/SDR, difference), optional `HDR_UPLOAD_BENCH`
+- `tests/test_hdr_native_scope_acceptance.cpp` — result-age gate simulation, pause-edge submit policy
+- `tests/test_hdr_native_display_warning.cpp` — `layout_inactive_display_warning` centering
+- `tests/test_hdr_luminance_waveform.cpp` — bench protocol: 1080p+4K, 7-run median/min/max
 
 ## Open native hardware qualification
 
-On real HDR-capable macOS Metal and Windows D3D11 outputs, verify PQ/PQ, HLG/HLG, SDR/HDR (including HLG/PQ), subtraction and HDR PNG export. Test monitor changes, HDR/EDR off/on, device reset, narrow and high-DPI windows, paused seeking and switching input, waveform close/reopen, and 4K playback/scope cadence. The Linux tests use software/SDR paths and do not establish native HDR output correctness or performance.
+On real HDR-capable **macOS Metal** and **Windows D3D11** outputs: PQ/PQ, HLG/HLG, SDR/HDR mixes, subtraction, HDR PNG export; monitor/HDR toggle; device reset; DPI; paused seek/input swap; waveform close/reopen; 4K playback/scope cadence. Linux software tests do **not** qualify native HDR output correctness or GPU upload performance.
 
-Final independent read-only review of `b6aa596..c82b46a`: no blockers; identified remaining native Display-level event/paused-paint coverage gap. Final combined build, 43 check invocations and full integration suite passed (exit 0).
+## Limitations
+
+- Microbenches exercise CPU conversion/waveform raster only; they do not model SDL GPU upload, vsync, or panel HDR tone mapping.
+- ROI staging reduces host allocation when enabled but did not reduce measured CPU conversion time on this host.
+- Safe white-delta cache is implemented for audit/tests only; production `render_hdr_difference_region` still calls `estimate_white_delta_nits` each upload in adaptive modes.
