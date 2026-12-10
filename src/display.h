@@ -333,9 +333,6 @@ class Display {
   SDL_Texture* message_texture_{nullptr};
   int message_width_;
   int message_height_;
-  SDL_Texture* native_hdr_display_warning_texture_{nullptr};
-  int native_hdr_display_warning_width_{0};
-  int native_hdr_display_warning_height_{0};
 
   SDL_Window* window_;
   SDL_Renderer* renderer_;
@@ -347,7 +344,7 @@ class Display {
   std::vector<SDL_Rect> progress_dark_rects_;
   bool batch_progress_dots_{false};
 
-  enum class HudLabel : size_t { LeftPosition, RightPosition, SeekTarget, ZoomFactor, PlaybackSpeed, BufferCount, Count };
+  enum class HudLabel : size_t { LeftPosition, RightPosition, SeekTarget, ZoomFactor, PlaybackSpeed, BufferCount, NativeHdrDisplayWarning, Count };
   std::array<HudTextCache, static_cast<size_t>(HudLabel::Count)> hud_text_caches_;
 
   SDL_Event event_;
@@ -384,7 +381,7 @@ class Display {
   void print_verbose_info();
 
   void clear_hud_text_caches();
-  const HudTextCache& cached_hud_text(HudLabel label, const std::string& text, SDL_Color color);
+  const HudTextCache& cached_hud_text(HudLabel label, const std::string& text, SDL_Color color, TTF_Font* font = nullptr, int wrap_width = 0);
   void rebuild_fonts();
   void rebuild_font_dependent_ui();
   bool resolve_embedded_font_for_current_labels();

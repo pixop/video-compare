@@ -20,16 +20,18 @@ class HudTextCache {
     }
     font_ = nullptr;
     text_.clear();
+    wrap_width_ = 0;
     width_ = 0;
     height_ = 0;
     color_ = SDL_Color{};
   }
 
-  void update(SDL_Renderer* renderer, TTF_Font* font, const std::string& text, const SDL_Color color) {
-    if (texture_ != nullptr && font_ == font && text_ == text && color_.r == color.r && color_.g == color.g && color_.b == color.b && color_.a == color.a) {
+  void update(SDL_Renderer* renderer, TTF_Font* font, const std::string& text, const SDL_Color color, const int wrap_width = 0) {
+    if (texture_ != nullptr && font_ == font && text_ == text && wrap_width_ == wrap_width && color_.r == color.r && color_.g == color.g && color_.b == color.b && color_.a == color.a) {
       return;
     }
-    SDL_Surface* surface = TTF_RenderText_Blended(font, text.c_str(), text.length(), color);
+    SDL_Surface* surface = wrap_width > 0 ? TTF_RenderText_Blended_Wrapped(font, text.c_str(), text.length(), color, wrap_width)
+                                          : TTF_RenderText_Blended(font, text.c_str(), text.length(), color);
     if (surface == nullptr) {
       throw std::runtime_error(std::string("Rendering HUD text: ") + SDL_GetError());
     }
@@ -44,6 +46,7 @@ class HudTextCache {
     texture_ = next_texture;
     font_ = font;
     text_ = text;
+    wrap_width_ = wrap_width;
     color_ = color;
     width_ = next_width;
     height_ = next_height;
@@ -57,6 +60,7 @@ class HudTextCache {
   SDL_Texture* texture_{nullptr};
   TTF_Font* font_{nullptr};  // Non-owning; caller clears the cache before closing the font.
   std::string text_;
+  int wrap_width_{0};
   SDL_Color color_{};
   int width_{0};
   int height_{0};

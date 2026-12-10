@@ -499,9 +499,6 @@ Display::~Display() {
   if (message_texture_ != nullptr) {
     SDL_DestroyTexture(message_texture_);
   }
-  if (native_hdr_display_warning_texture_ != nullptr) {
-    SDL_DestroyTexture(native_hdr_display_warning_texture_);
-  }
 
   for (auto help_texture : help_textures_) {
     SDL_DestroyTexture(help_texture);
@@ -893,9 +890,9 @@ void Display::clear_hud_text_caches() {
   }
 }
 
-const HudTextCache& Display::cached_hud_text(const HudLabel label, const std::string& text, const SDL_Color color) {
+const HudTextCache& Display::cached_hud_text(const HudLabel label, const std::string& text, const SDL_Color color, TTF_Font* font, const int wrap_width) {
   HudTextCache& cache = hud_text_caches_[static_cast<size_t>(label)];
-  cache.update(renderer_, small_font_, text, color);
+  cache.update(renderer_, font != nullptr ? font : small_font_, text, color, wrap_width);
   return cache;
 }
 
@@ -3201,47 +3198,39 @@ void Display::sync_native_hdr_display_output(const hdr_output::NativeHdrStatus& 
   const bool was_active = native_hdr_output_active_;
   sdl_sdr_white_level_ = status.sdl_sdr_white_level;
   native_hdr_output_active_ = status.display_hdr_enabled;
-  if (was_active != native_hdr_output_active_ && native_hdr_display_warning_texture_ != nullptr) {
-    SDL_DestroyTexture(native_hdr_display_warning_texture_);
-    native_hdr_display_warning_texture_ = nullptr;
-    native_hdr_display_warning_width_ = 0;
-    native_hdr_display_warning_height_ = 0;
+  if (was_active != native_hdr_output_active_) {
+    hud_text_caches_[static_cast<size_t>(HudLabel::NativeHdrDisplayWarning)].clear();
   }
 }
 
 void Display::render_native_hdr_display_warning() {
-  if (!native_hdr_ || native_hdr_output_active_) {
+  if (!native_hdr_) {
     return;
   }
-  if (native_hdr_display_warning_texture_ == nullptr) {
-    SDL_Surface* text_surface = TTF_RenderText_Blended(big_font_, hdr_output::kNativeHdrDisplayInactiveWarning, std::strlen(hdr_output::kNativeHdrDisplayInactiveWarning), TEXT_COLOR);
-    if (text_surface == nullptr) {
-      return;
-    }
-    native_hdr_display_warning_texture_ = SDL_CreateTextureFromSurface(renderer_, text_surface);
-    native_hdr_display_warning_width_ = text_surface->w;
-    native_hdr_display_warning_height_ = text_surface->h;
-    SDL_DestroySurface(text_surface);
-    if (native_hdr_display_warning_texture_ == nullptr) {
-      native_hdr_display_warning_width_ = 0;
-      native_hdr_display_warning_height_ = 0;
-      return;
-    }
+  hdr_output::NativeHdrStatus status;
+  status.display_hdr_enabled = native_hdr_output_active_;
+  if (!status.display_output_may_clip()) {
+    return;
   }
-  timer_based_update_performed_ = true;
+  static constexpr int WARNING_HORIZONTAL_MARGIN = 16;
+  const int wrap_width = std::max(64, drawable_width_ - WARNING_HORIZONTAL_MARGIN * 2);
+  const HudTextCache& warning_text = cached_hud_text(HudLabel::NativeHdrDisplayWarning, hdr_output::kNativeHdrDisplayInactiveWarning, TEXT_COLOR, big_font_, wrap_width);
+  if (warning_text.texture() == nullptr) {
+    return;
+  }
   const float pad = 4.0F;
   SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA);
-  SDL_FRect fill_rect_f = {static_cast<float>(drawable_width_ / 2 - native_hdr_display_warning_width_ / 2) - pad,
+  SDL_FRect fill_rect_f = {static_cast<float>(drawable_width_ / 2 - warning_text.width() / 2) - pad,
                            pad,
-                           static_cast<float>(native_hdr_display_warning_width_) + 2.0F * pad,
-                           static_cast<float>(native_hdr_display_warning_height_) + 2.0F * pad};
+                           static_cast<float>(warning_text.width()) + 2.0F * pad,
+                           static_cast<float>(warning_text.height()) + 2.0F * pad};
   SDL_RenderFillRect(renderer_, &fill_rect_f);
-  SDL_SetTextureAlphaMod(native_hdr_display_warning_texture_, SDL_ALPHA_OPAQUE);
-  SDL_FRect text_rect_f = {static_cast<float>(drawable_width_ / 2 - native_hdr_display_warning_width_ / 2),
+  SDL_SetTextureAlphaMod(warning_text.texture(), SDL_ALPHA_OPAQUE);
+  SDL_FRect text_rect_f = {static_cast<float>(drawable_width_ / 2 - warning_text.width() / 2),
                            pad + 2.0F,
-                           static_cast<float>(native_hdr_display_warning_width_),
-                           static_cast<float>(native_hdr_display_warning_height_)};
-  SDL_RenderTexture(renderer_, native_hdr_display_warning_texture_, nullptr, &text_rect_f);
+                           static_cast<float>(warning_text.width()),
+                           static_cast<float>(warning_text.height())};
+  SDL_RenderTexture(renderer_, warning_text.texture(), nullptr, &text_rect_f);
 }
 
 void Display::notify_user(const std::string& message) {
