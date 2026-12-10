@@ -56,7 +56,10 @@ void HdrWaveformPresentation::apply(hdr_scope_job::NativeHdrWaveformResult&& res
 
 void HdrWaveformPresentation::clear_preview() {
   pending_rgb_.clear();
+  pending_width_ = 0;
+  pending_height_ = 0;
   title_suffix_.clear();
+  valid_texture_ = false;
   request_repaint();
 }
 
