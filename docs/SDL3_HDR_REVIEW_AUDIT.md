@@ -12,6 +12,7 @@ All timings below are **synthetic CPU** on Linux (g++ `-Ofast`, SDL **3.4.20** p
 | Full build | `PKG_CONFIG_PATH=/tmp/vc-sdl3-3420/lib/pkgconfig:$PKG_CONFIG_PATH make -j4 SDL3_PREFIX=/tmp/vc-sdl3-3420 USE_PKG_CONFIG=1` | **PASS** @ worktree HEAD (parent ff4b8f99 + local edits) |
 | Unit/smoke | Same env, `make check` | **PASS** |
 | Integration | Same env, `make integration` | **PASS** |
+| `integration-macos` CI (PR #178) | One run hit **20 min job timeout** during Homebrew `sdl3` install (cancelled); push run passed in ~4 min with warm cache | Workflow now pins SDL **3.4.20** via `scripts/build_sdl3_prefix.sh` (same as Linux) and sets `HOMEBREW_NO_AUTO_UPDATE` |
 | Interactive `--hdr` on Linux | N/A | Expected startup fail per `hdr_output::require_viable_native_hdr_output` |
 | macOS Metal HDR output | N/A locally | **Open native hardware qualification** (see below) |
 | Windows D3D11 HDR output | N/A locally | **Open native hardware qualification**; optional SDL source audit via `SDL34_SOURCE` |
