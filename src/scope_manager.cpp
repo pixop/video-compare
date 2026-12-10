@@ -47,9 +47,6 @@ ScopeManager::ScopeManager(const ScopesConfig& config, const bool use_10_bpc, co
   maybe_add(config.histogram, ScopeWindow::Type::Histogram);
   maybe_add(config.vectorscope, ScopeWindow::Type::Vectorscope);
   maybe_add(config.waveform, ScopeWindow::Type::Waveform);
-  if (native_hdr_) {
-    ensure_native_hdr_waveform_worker();
-  }
 }
 
 ScopeManager::~ScopeManager() {
@@ -199,7 +196,7 @@ void ScopeManager::start_worker(const size_t idx) {
     return;
   }
   if (native_hdr_ && idx == ScopeWindow::index(ScopeWindow::Type::Waveform)) {
-    ensure_native_hdr_waveform_worker();
+    // Native HDR waveform jobs use submit_native_hdr_waveform_async; defer the worker thread until then.
     return;
   }
   workers_[idx] = std::make_unique<WorkerState>();

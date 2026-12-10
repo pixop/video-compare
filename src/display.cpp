@@ -2,6 +2,7 @@
 #include "sdl_display.h"
 #include <libgen.h>
 #include <algorithm>
+#include <cstring>
 #include <atomic>
 #include <future>
 #include <iomanip>
@@ -387,8 +388,7 @@ Display::Display(const int display_number,
     const hdr_output::NativeHdrStatus hdr_status = hdr_output::probe_native_hdr_after_renderer(renderer_, window_);
     hdr_output::require_viable_native_hdr_output(hdr_status);
     scrgb_content_white_nits_ = hdr_color::platform_scrgb_content_white_nits();
-    sdl_sdr_white_level_ = hdr_status.sdl_sdr_white_level;
-    native_hdr_output_active_ = hdr_status.display_hdr_enabled;
+    sync_native_hdr_display_output(hdr_status);
   }
   // Use native drawable pixels. Setting SDL's logical size would also remap
   // mouse events to drawable coordinates, while input expects window coordinates.
@@ -890,9 +890,9 @@ void Display::clear_hud_text_caches() {
   }
 }
 
-const HudTextCache& Display::cached_hud_text(const HudLabel label, const std::string& text, const SDL_Color color) {
+const HudTextCache& Display::cached_hud_text(const HudLabel label, const std::string& text, const SDL_Color color, TTF_Font* font, const int wrap_width) {
   HudTextCache& cache = hud_text_caches_[static_cast<size_t>(label)];
-  cache.update(renderer_, small_font_, text, color);
+  cache.update(renderer_, font != nullptr ? font : small_font_, text, color, wrap_width);
   return cache;
 }
 
@@ -3139,6 +3139,8 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     timer_based_update_performed_ = timer_based_update_performed_ || (keep_alpha > 0.0F);
   }
 
+  render_native_hdr_display_warning();
+
   if (mode_ == Mode::Split && show_hud_ && compare_mode) {
     // render movable slider(s)
     SDL_SetRenderDrawColor(renderer_, 255, 255, 255, SDL_ALPHA_OPAQUE);
@@ -3187,6 +3189,48 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
 void Display::set_pending_message(const std::string& message) {
   pending_message_ = message;
+}
+
+void Display::sync_native_hdr_display_output(const hdr_output::NativeHdrStatus& status) {
+  if (!native_hdr_) {
+    return;
+  }
+  const bool was_active = native_hdr_output_active_;
+  sdl_sdr_white_level_ = status.sdl_sdr_white_level;
+  native_hdr_output_active_ = status.display_hdr_enabled;
+  if (was_active != native_hdr_output_active_) {
+    hud_text_caches_[static_cast<size_t>(HudLabel::NativeHdrDisplayWarning)].clear();
+  }
+}
+
+void Display::render_native_hdr_display_warning() {
+  if (!native_hdr_) {
+    return;
+  }
+  hdr_output::NativeHdrStatus status;
+  status.display_hdr_enabled = native_hdr_output_active_;
+  if (!status.display_output_may_clip()) {
+    return;
+  }
+  static constexpr int WARNING_HORIZONTAL_MARGIN = 16;
+  const int wrap_width = std::max(64, drawable_width_ - WARNING_HORIZONTAL_MARGIN * 2);
+  const HudTextCache& warning_text = cached_hud_text(HudLabel::NativeHdrDisplayWarning, hdr_output::kNativeHdrDisplayInactiveWarning, TEXT_COLOR, big_font_, wrap_width);
+  if (warning_text.texture() == nullptr) {
+    return;
+  }
+  const float pad = 4.0F;
+  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA);
+  SDL_FRect fill_rect_f = {static_cast<float>(drawable_width_ / 2 - warning_text.width() / 2) - pad,
+                           pad,
+                           static_cast<float>(warning_text.width()) + 2.0F * pad,
+                           static_cast<float>(warning_text.height()) + 2.0F * pad};
+  SDL_RenderFillRect(renderer_, &fill_rect_f);
+  SDL_SetTextureAlphaMod(warning_text.texture(), SDL_ALPHA_OPAQUE);
+  SDL_FRect text_rect_f = {static_cast<float>(drawable_width_ / 2 - warning_text.width() / 2),
+                           pad + 2.0F,
+                           static_cast<float>(warning_text.width()),
+                           static_cast<float>(warning_text.height())};
+  SDL_RenderTexture(renderer_, warning_text.texture(), nullptr, &text_rect_f);
 }
 
 void Display::notify_user(const std::string& message) {
@@ -3476,12 +3520,7 @@ void Display::handle_event(const SDL_Event& event) {
       break;
     case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:
       if (native_hdr_) {
-        const hdr_output::NativeHdrStatus hdr_status = hdr_output::probe_native_hdr_after_renderer(renderer_, window_);
-        sdl_sdr_white_level_ = hdr_status.sdl_sdr_white_level;
-        native_hdr_output_active_ = hdr_status.display_hdr_enabled;
-        if (!hdr_status.display_hdr_enabled) {
-          set_pending_message("HDR/EDR disabled on current display; output may clip");
-        }
+        sync_native_hdr_display_output(hdr_output::probe_native_hdr_after_renderer(renderer_, window_));
       }
       break;
     case SDL_EVENT_MOUSE_WHEEL:

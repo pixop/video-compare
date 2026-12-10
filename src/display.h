@@ -13,6 +13,7 @@
 #include <vector>
 #include "conversion_geometry.h"
 #include "hdr_color.h"
+#include "hdr_output.h"
 #include "difference_view.h"
 #include "core_types.h"
 #include "font_selection.h"
@@ -343,7 +344,7 @@ class Display {
   std::vector<SDL_Rect> progress_dark_rects_;
   bool batch_progress_dots_{false};
 
-  enum class HudLabel : size_t { LeftPosition, RightPosition, SeekTarget, ZoomFactor, PlaybackSpeed, BufferCount, Count };
+  enum class HudLabel : size_t { LeftPosition, RightPosition, SeekTarget, ZoomFactor, PlaybackSpeed, BufferCount, NativeHdrDisplayWarning, Count };
   std::array<HudTextCache, static_cast<size_t>(HudLabel::Count)> hud_text_caches_;
 
   SDL_Event event_;
@@ -380,7 +381,7 @@ class Display {
   void print_verbose_info();
 
   void clear_hud_text_caches();
-  const HudTextCache& cached_hud_text(HudLabel label, const std::string& text, SDL_Color color);
+  const HudTextCache& cached_hud_text(HudLabel label, const std::string& text, SDL_Color color, TTF_Font* font = nullptr, int wrap_width = 0);
   void rebuild_fonts();
   void rebuild_font_dependent_ui();
   bool resolve_embedded_font_for_current_labels();
@@ -535,6 +536,8 @@ class Display {
 
   // Set a pending message to be displayed
   void set_pending_message(const std::string& message);
+  void sync_native_hdr_display_output(const hdr_output::NativeHdrStatus& status);
+  void render_native_hdr_display_warning();
 
   // Notify the user with a message
   void notify_user(const std::string& message);
