@@ -52,6 +52,9 @@ class ScopeManager {
   // Returns true if any scope window is open
   bool has_any() const;
 
+  // True once the native HDR waveform worker thread has been started (first valid submit).
+  bool native_hdr_waveform_worker_running() const { return native_hdr_slot_ != nullptr; }
+
   // Fatal error handling for scope worker threads (e.g. bad filter options causing avfilter parse/config failures)
   bool has_fatal_error() const { return fatal_error_.load(std::memory_order_relaxed); }
   std::string fatal_error_message() const;
