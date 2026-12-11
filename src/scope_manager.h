@@ -54,6 +54,7 @@ class ScopeManager {
 
   // True once the native HDR waveform worker thread has been started (first valid submit).
   bool native_hdr_waveform_worker_running() const { return native_hdr_slot_ != nullptr; }
+  bool native_hdr_scope_window_open() const;
 
   // Fatal error handling for scope worker threads (e.g. bad filter options causing avfilter parse/config failures)
   bool has_fatal_error() const { return fatal_error_.load(std::memory_order_relaxed); }
@@ -96,7 +97,7 @@ class ScopeManager {
     std::mutex mutex_;
     std::condition_variable cv_;
     std::unique_ptr<hdr_scope_job::NativeHdrWaveformJob> pending_;
-    hdr_scope_job::NativeHdrWaveformResult completed_;
+    hdr_scope_job::NativeHdrScopeCompleted completed_;
     bool completed_ready_{false};
     bool stop_{false};
     bool in_flight_{false};
@@ -114,4 +115,5 @@ class ScopeManager {
   void shutdown_native_hdr_waveform_worker();
   void native_hdr_waveform_worker_main();
   void update_native_hdr_updating_flag();
+  uint8_t native_hdr_scope_output_mask() const;
 };

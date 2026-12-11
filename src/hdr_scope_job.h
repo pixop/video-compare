@@ -11,6 +11,9 @@ extern "C" {
 
 namespace hdr_scope_job {
 
+constexpr uint8_t kNativeHdrOutputWaveform = 1u;
+constexpr uint8_t kNativeHdrOutputHistogram = 2u;
+
 struct FrameRef {
   AVFrame* frame{nullptr};
 
@@ -41,6 +44,7 @@ struct NativeHdrWaveformJob {
   int right_content_h{0};
   int pane_width{0};
   int pane_height{0};
+  uint8_t output_mask{0};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
   FrameRef left;
   FrameRef right;

@@ -2,7 +2,10 @@
 
 namespace hdr_scope_job {
 
-bool accept_native_hdr_waveform_result(const NativeHdrWaveformResult& result, const NativeHdrResultAcceptance& acceptance) {
+namespace {
+
+template <typename Result>
+bool accept_native_hdr_scope_payload(const Result& result, const NativeHdrResultAcceptance& acceptance) {
   if (!result.ok || result.epoch != acceptance.live_epoch) {
     return false;
   }
@@ -22,6 +25,16 @@ bool accept_native_hdr_waveform_result(const NativeHdrWaveformResult& result, co
     return false;
   }
   return result.left_key == *acceptance.expected_left_key && result.right_key == *acceptance.expected_right_key;
+}
+
+}  // namespace
+
+bool accept_native_hdr_waveform_result(const NativeHdrWaveformResult& result, const NativeHdrResultAcceptance& acceptance) {
+  return accept_native_hdr_scope_payload(result, acceptance);
+}
+
+bool accept_native_hdr_histogram_result(const NativeHdrHistogramResult& result, const NativeHdrResultAcceptance& acceptance) {
+  return accept_native_hdr_scope_payload(result, acceptance);
 }
 
 }  // namespace hdr_scope_job

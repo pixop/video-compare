@@ -9,12 +9,25 @@ bool ScopeManager::NativeHdrWaveformSlot::scope_busy_locked() const {
   return pending_ != nullptr || in_flight_;
 }
 
+bool ScopeManager::native_hdr_scope_window_open() const {
+  const size_t waveform_idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
+  const size_t histogram_idx = ScopeWindow::index(ScopeWindow::Type::Histogram);
+  return windows_[waveform_idx] != nullptr || windows_[histogram_idx] != nullptr;
+}
+
+uint8_t ScopeManager::native_hdr_scope_output_mask() const {
+  uint8_t mask = 0;
+  if (windows_[ScopeWindow::index(ScopeWindow::Type::Waveform)]) {
+    mask |= hdr_scope_job::kNativeHdrOutputWaveform;
+  }
+  if (windows_[ScopeWindow::index(ScopeWindow::Type::Histogram)]) {
+    mask |= hdr_scope_job::kNativeHdrOutputHistogram;
+  }
+  return mask;
+}
+
 void ScopeManager::update_native_hdr_updating_flag() {
   if (!native_hdr_slot_) {
-    return;
-  }
-  const size_t idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
-  if (!windows_[idx]) {
     return;
   }
   bool busy = false;
@@ -22,13 +35,24 @@ void ScopeManager::update_native_hdr_updating_flag() {
     std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
     busy = native_hdr_slot_->scope_busy_locked();
   }
-  windows_[idx]->set_native_hdr_preview_updating(busy);
+  const size_t waveform_idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
+  const size_t histogram_idx = ScopeWindow::index(ScopeWindow::Type::Histogram);
+  if (windows_[waveform_idx]) {
+    windows_[waveform_idx]->set_native_hdr_preview_updating(busy);
+  }
+  if (windows_[histogram_idx]) {
+    windows_[histogram_idx]->set_native_hdr_preview_updating(busy);
+  }
 }
 
 void ScopeManager::clear_native_hdr_waveform_preview() {
-  const size_t idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
-  if (windows_[idx]) {
-    windows_[idx]->clear_native_hdr_preview();
+  const size_t waveform_idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
+  const size_t histogram_idx = ScopeWindow::index(ScopeWindow::Type::Histogram);
+  if (windows_[waveform_idx]) {
+    windows_[waveform_idx]->clear_native_hdr_preview();
+  }
+  if (windows_[histogram_idx]) {
+    windows_[histogram_idx]->clear_native_hdr_preview();
   }
 }
 
@@ -41,13 +65,10 @@ void ScopeManager::bump_native_hdr_waveform_epoch() {
   if (native_hdr_slot_) {
     std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
     native_hdr_slot_->pending_.reset();
-    native_hdr_slot_->completed_ = hdr_scope_job::NativeHdrWaveformResult{};
+    native_hdr_slot_->completed_ = hdr_scope_job::NativeHdrScopeCompleted{};
     native_hdr_slot_->completed_ready_ = false;
   }
-  const size_t idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
-  if (windows_[idx]) {
-    windows_[idx]->clear_native_hdr_preview();
-  }
+  clear_native_hdr_waveform_preview();
   update_native_hdr_updating_flag();
 }
 
@@ -78,7 +99,7 @@ void ScopeManager::shutdown_native_hdr_waveform_worker() {
     std::lock_guard<std::mutex> lk(slot->mutex_);
     slot->stop_ = true;
     slot->pending_.reset();
-    slot->completed_ = hdr_scope_job::NativeHdrWaveformResult{};
+    slot->completed_ = hdr_scope_job::NativeHdrScopeCompleted{};
     slot->completed_ready_ = false;
   }
   slot->cv_.notify_all();
@@ -106,11 +127,12 @@ void ScopeManager::native_hdr_waveform_worker_main() {
     }
 
     const uint64_t job_epoch = job->epoch;
-    hdr_scope_job::NativeHdrWaveformResult result;
+    const uint8_t output_mask = job->output_mask;
+    hdr_scope_job::NativeHdrScopeCompleted result;
     try {
-      hdr_scope_job::rasterize_native_hdr_waveform(*job, result);
+      hdr_scope_job::compute_native_hdr_scope_job(*job, result);
     } catch (const std::exception& e) {
-      set_fatal_error(std::string("HDR scope waveform error: ") + e.what());
+      set_fatal_error(std::string("HDR native scope error: ") + e.what());
       {
         std::lock_guard<std::mutex> lk(slot->mutex_);
         slot->stop_ = true;
@@ -123,12 +145,27 @@ void ScopeManager::native_hdr_waveform_worker_main() {
     job->left.clear();
     job->right.clear();
 
-    result.completed_at_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const int64_t completed_at_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if ((output_mask & hdr_scope_job::kNativeHdrOutputWaveform) != 0) {
+      result.waveform.completed_at_us = completed_at_us;
+    }
+    if ((output_mask & hdr_scope_job::kNativeHdrOutputHistogram) != 0) {
+      result.histogram.completed_at_us = completed_at_us;
+    }
+
+    bool any_ok = false;
+    if ((output_mask & hdr_scope_job::kNativeHdrOutputWaveform) != 0 && result.waveform.ok) {
+      any_ok = true;
+    }
+    if ((output_mask & hdr_scope_job::kNativeHdrOutputHistogram) != 0 && result.histogram.ok) {
+      any_ok = true;
+    }
+
     {
       std::lock_guard<std::mutex> lk(slot->mutex_);
       slot->in_flight_ = false;
       const uint64_t live_epoch = native_hdr_epoch_.load(std::memory_order_relaxed);
-      if (hdr_scope_job::should_publish_native_hdr_result(job_epoch, live_epoch, result.ok)) {
+      if (hdr_scope_job::should_publish_native_hdr_result(job_epoch, live_epoch, any_ok)) {
         slot->completed_ = std::move(result);
         slot->completed_ready_ = true;
       }
@@ -145,8 +182,8 @@ bool ScopeManager::submit_native_hdr_waveform_async(const AVFrame* left, const A
   if (!native_hdr_) {
     return false;
   }
-  const size_t idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
-  if (!windows_[idx]) {
+  const uint8_t output_mask = native_hdr_scope_output_mask();
+  if (output_mask == 0) {
     return false;
   }
   if (roi.w <= 0 || roi.h <= 0) {
@@ -168,6 +205,7 @@ bool ScopeManager::submit_native_hdr_waveform_async(const AVFrame* left, const A
   job->right_content_h = right_content_h;
   job->pane_width = pane_width;
   job->pane_height = pane_height;
+  job->output_mask = output_mask;
   job->sdr_white_nits = sdr_white_nits;
   if (!hdr_scope_job::fill_frame_refs(*job, left, right)) {
     return false;
@@ -187,13 +225,17 @@ bool ScopeManager::submit_native_hdr_waveform_async(const AVFrame* left, const A
 }
 
 void ScopeManager::render_native_hdr_waveform_if_needed() {
-  const size_t idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
-  auto& window = windows_[idx];
-  if (!window || !native_hdr_) {
-    return;
+  const size_t waveform_idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
+  const size_t histogram_idx = ScopeWindow::index(ScopeWindow::Type::Histogram);
+  if (auto& window = windows_[waveform_idx]) {
+    if (native_hdr_ && window->native_hdr_should_present()) {
+      window->render();
+    }
   }
-  if (window->native_hdr_should_present()) {
-    window->render();
+  if (auto& window = windows_[histogram_idx]) {
+    if (native_hdr_ && window->native_hdr_should_present()) {
+      window->render();
+    }
   }
 }
 
@@ -201,14 +243,16 @@ bool ScopeManager::poll_native_hdr_waveform_ready(const std::string& expected_le
   if (!native_hdr_slot_) {
     return false;
   }
-  const size_t idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
-  auto* window = windows_[idx].get();
-  if (!window) {
+  const size_t waveform_idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
+  const size_t histogram_idx = ScopeWindow::index(ScopeWindow::Type::Histogram);
+  ScopeWindow* waveform_window = windows_[waveform_idx].get();
+  ScopeWindow* histogram_window = windows_[histogram_idx].get();
+  if (!waveform_window && !histogram_window) {
     update_native_hdr_updating_flag();
     return false;
   }
 
-  hdr_scope_job::NativeHdrWaveformResult result;
+  hdr_scope_job::NativeHdrScopeCompleted result;
   bool have_result = false;
   {
     std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
@@ -229,11 +273,20 @@ bool ScopeManager::poll_native_hdr_waveform_ready(const std::string& expected_le
     acceptance.expected_right_key = &expected_right_key;
     acceptance.now_us = now_us;
     acceptance.playing_max_result_age_us = 0;
-    if (hdr_scope_job::accept_native_hdr_waveform_result(result, acceptance)) {
-      const uint64_t applied_seq = result.submit_seq;
-      window->apply_native_hdr_waveform_result(std::move(result));
-      native_hdr_last_applied_seq_ = applied_seq;
+
+    uint64_t applied_seq = native_hdr_last_applied_seq_;
+    if (waveform_window && result.waveform.ok && hdr_scope_job::accept_native_hdr_waveform_result(result.waveform, acceptance)) {
+      applied_seq = std::max(applied_seq, result.waveform.submit_seq);
+      waveform_window->apply_native_hdr_waveform_result(std::move(result.waveform));
       applied = true;
+    }
+    if (histogram_window && result.histogram.ok && hdr_scope_job::accept_native_hdr_histogram_result(result.histogram, acceptance)) {
+      applied_seq = std::max(applied_seq, result.histogram.submit_seq);
+      histogram_window->apply_native_hdr_histogram_result(std::move(result.histogram));
+      applied = true;
+    }
+    if (applied_seq > native_hdr_last_applied_seq_) {
+      native_hdr_last_applied_seq_ = applied_seq;
     }
   }
   update_native_hdr_updating_flag();

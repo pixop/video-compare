@@ -1,0 +1,290 @@
+#include "hdr_luminance_histogram.h"
+#include "hdr_color.h"
+#include "hdr_luminance_scope_row.h"
+#include "hdr_metadata.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace hdr_luminance_histogram {
+
+namespace {
+
+using namespace hdr_luminance_waveform;
+
+std::array<float, kBinCount>& bin_min_nits_mutable() {
+  static std::array<float, kBinCount> table{};
+  static bool init = false;
+  if (!init) {
+    for (int i = 0; i < kBinCount; ++i) {
+      table[static_cast<size_t>(i)] = hdr_color::pq_signal_to_linear_nits(static_cast<float>(i) / static_cast<float>(kBinCount));
+    }
+    init = true;
+  }
+  return table;
+}
+
+void set_pixel(std::vector<uint8_t>& rgb, int width, int height, int x, int y, uint8_t r, uint8_t g, uint8_t b) {
+  if (x < 0 || y < 0 || x >= width || y >= height) {
+    return;
+  }
+  uint8_t* px = rgb.data() + (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 3;
+  px[0] = r;
+  px[1] = g;
+  px[2] = b;
+}
+
+void draw_vline(std::vector<uint8_t>& rgb, int width, int height, int x, int y0, int y1, uint8_t r, uint8_t g, uint8_t b) {
+  const int ya = std::max(0, y0);
+  const int yb = std::min(height - 1, y1);
+  for (int y = ya; y <= yb; ++y) {
+    set_pixel(rgb, width, height, x, y, r, g, b);
+  }
+}
+
+void draw_hline(std::vector<uint8_t>& rgb, int width, int height, int x0, int x1, int y, uint8_t r, uint8_t g, uint8_t b) {
+  const int xa = std::max(0, x0);
+  const int xb = std::min(width - 1, x1);
+  for (int x = xa; x <= xb; ++x) {
+    set_pixel(rgb, width, height, x, y, r, g, b);
+  }
+}
+
+int pq_code_to_plot_x(float pq_code, int plot_x, int plot_w) {
+  const float clamped = std::max(0.0F, std::min(pq_code, 1.0F));
+  return plot_x + static_cast<int>(std::lround(clamped * static_cast<float>(plot_w - 1)));
+}
+
+int nits_tick_plot_x(float nits, int plot_x, int plot_w) {
+  const float pq = hdr_color::linear_nits_to_pq_signal(std::max(0.0F, std::min(nits, kFixedAxisMaxNits)));
+  return pq_code_to_plot_x(pq, plot_x, plot_w);
+}
+
+float peak_percent(const PaneHistogram& pane) {
+  if (pane.valid_total == 0) {
+    return 0.0F;
+  }
+  uint64_t peak = 0;
+  for (uint64_t c : pane.bins) {
+    peak = std::max(peak, c);
+  }
+  return 100.0F * static_cast<float>(peak) / static_cast<float>(pane.valid_total);
+}
+
+float round_percent_ceiling(float peak_percent) {
+  if (peak_percent <= 0.0F) {
+    return 100.0F;
+  }
+  static constexpr std::array<float, 8> kChoices{{100.0F, 50.0F, 25.0F, 20.0F, 10.0F, 5.0F, 2.0F, 1.0F}};
+  for (float choice : kChoices) {
+    if (peak_percent <= choice) {
+      return choice;
+    }
+  }
+  return 1.0F;
+}
+
+struct PanePlot {
+  int plot_x{0};
+  int plot_y{0};
+  int plot_w{0};
+  int plot_h{0};
+};
+
+void init_pane_plot(int pane_width, int pane_height, PanePlot& plot) {
+  plot.plot_x = kDefaultAxisLabelMargin;
+  plot.plot_y = kPlotTopMargin;
+  plot.plot_w = std::max(1, pane_width - kDefaultAxisLabelMargin - 4);
+  plot.plot_h = std::max(1, pane_height - kPlotBottomLegend - plot.plot_y);
+}
+
+void draw_percent_graticule(std::vector<uint8_t>& rgb, int pane_width, int pane_height, const PanePlot& plot, float ceiling) {
+  const auto draw_tick = [&](float pct) {
+    const float frac = (ceiling > 0.0F) ? (pct / ceiling) : 0.0F;
+    const int y = plot.plot_y + static_cast<int>(std::lround((1.0F - frac) * static_cast<float>(plot.plot_h - 1)));
+    draw_hline(rgb, pane_width, pane_height, plot.plot_x, plot.plot_x + plot.plot_w - 1, y, 40, 40, 40);
+    draw_hline(rgb, pane_width, pane_height, plot.plot_x - kAxisTickWidth, plot.plot_x - 1, y, 120, 120, 120);
+  };
+  draw_tick(ceiling);
+  if (ceiling >= 50.0F) {
+    draw_tick(50.0F);
+  }
+  if (ceiling >= 25.0F) {
+    draw_tick(25.0F);
+  }
+  if (ceiling >= 10.0F) {
+    draw_tick(10.0F);
+  }
+}
+
+void draw_nits_graticule(std::vector<uint8_t>& rgb, int pane_width, int pane_height, const PanePlot& plot) {
+  for (const auto& tick : kAxisTicks) {
+    const int x = nits_tick_plot_x(tick.nits, plot.plot_x, plot.plot_w);
+    draw_vline(rgb, pane_width, pane_height, x, plot.plot_y, plot.plot_y + plot.plot_h - 1, 40, 40, 40);
+    draw_hline(rgb, pane_width, pane_height, x, x + kAxisTickWidth - 1, plot.plot_y + plot.plot_h - 1, 120, 120, 120);
+  }
+}
+
+void raster_histogram_pane(const PaneHistogram& pane, int pane_width, int pane_height, float percent_ceiling, std::vector<uint8_t>& rgb) {
+  rgb.assign(static_cast<size_t>(pane_width) * static_cast<size_t>(pane_height) * 3, 0);
+  PanePlot plot;
+  init_pane_plot(pane_width, pane_height, plot);
+  draw_nits_graticule(rgb, pane_width, pane_height, plot);
+  draw_percent_graticule(rgb, pane_width, pane_height, plot, percent_ceiling);
+
+  if (pane.valid_total == 0) {
+    const int msg_y = plot.plot_y + plot.plot_h / 2;
+    draw_hline(rgb, pane_width, pane_height, plot.plot_x + 8, plot.plot_x + plot.plot_w - 8, msg_y, 80, 80, 80);
+    return;
+  }
+
+  const float denom = static_cast<float>(pane.valid_total);
+  const float inv_ceiling = (percent_ceiling > 0.0F) ? (1.0F / percent_ceiling) : 0.0F;
+  for (int bin = 0; bin < kBinCount; ++bin) {
+    const uint64_t count = pane.bins[static_cast<size_t>(bin)];
+    if (count == 0) {
+      continue;
+    }
+    const float pct = 100.0F * static_cast<float>(count) / denom;
+    const float bar_frac = std::min(1.0F, pct * inv_ceiling);
+    const int bar_h = std::max(1, static_cast<int>(std::lround(bar_frac * static_cast<float>(plot.plot_h))));
+    const int x0 = pq_code_to_plot_x(static_cast<float>(bin) / static_cast<float>(kBinCount), plot.plot_x, plot.plot_w);
+    const int x1 = pq_code_to_plot_x(static_cast<float>(bin + 1) / static_cast<float>(kBinCount), plot.plot_x, plot.plot_w);
+    const int y0 = plot.plot_y + plot.plot_h - bar_h;
+    for (int x = x0; x <= x1; ++x) {
+      draw_vline(rgb, pane_width, pane_height, x, y0, plot.plot_y + plot.plot_h - 1, 170, 200, 255);
+    }
+  }
+}
+
+void fill_row_context(hdr_luminance_scope_row::RowScanContext& ctx, const AVFrame& frame, const SampleBounds& bounds, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc, float sdr_white_nits) {
+  ctx.base = frame.data[0];
+  ctx.linesize = frame.linesize[0];
+  ctx.bounds_x0 = bounds.x0;
+  ctx.bounds_x1 = bounds.x1;
+  ctx.fit = fit;
+  ctx.frame_w = frame.width;
+  ctx.frame_h = frame.height;
+  ctx.content_w = content_w;
+  ctx.content_h = content_h;
+  ctx.trc = trc;
+  ctx.rgb_lut = hdr_color::hdr_rgb48_linearization_lut(trc);
+  ctx.sdr_white_nits = sdr_white_nits;
+  ctx.primaries = frame.color_primaries;
+}
+
+void accumulate_bounds(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, const float sdr_white_nits,
+                       const hdr_luminance_scope_row::SampleBounds& bounds,
+                       PaneHistogram& out) {
+  if (!bounds.valid || frame.format != AV_PIX_FMT_RGB48LE || frame.data[0] == nullptr) {
+    return;
+  }
+  if (!hdr_metadata::is_native_comparison_transfer(trc)) {
+    return;
+  }
+  hdr_luminance_scope_row::RowScanContext ctx;
+  fill_row_context(ctx, frame, bounds, fit, content_w, content_h, trc, sdr_white_nits);
+  for (int sy = bounds.y0; sy < bounds.y1; ++sy) {
+    hdr_luminance_scope_row::visit_row_display_y_nits(ctx, sy, [&](int, float y_nits) {
+      const int bin = bin_index_for_display_nits(y_nits);
+      ++out.bins[static_cast<size_t>(bin)];
+      ++out.valid_total;
+    });
+  }
+}
+
+}  // namespace
+
+const std::array<float, kBinCount>& bin_min_nits_inclusive() {
+  return bin_min_nits_mutable();
+}
+
+int bin_index_for_display_nits(float nits) {
+  if (nits >= kFixedAxisMaxNits) {
+    return kBinCount - 1;
+  }
+  if (nits <= 0.0F) {
+    return 0;
+  }
+  const auto& mins = bin_min_nits_mutable();
+  int lo = 0;
+  int hi = kBinCount - 1;
+  while (lo < hi) {
+    const int mid = (lo + hi + 1) / 2;
+    if (nits >= mins[static_cast<size_t>(mid)]) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo;
+}
+
+float percent_of_valid(const uint64_t bin_count, const uint64_t valid_total) {
+  if (valid_total == 0) {
+    return 0.0F;
+  }
+  return 100.0F * static_cast<float>(bin_count) / static_cast<float>(valid_total);
+}
+
+float shared_percent_axis_ceiling(const HistogramData& data) {
+  const float left_peak = peak_percent(data.left);
+  const float right_peak = peak_percent(data.right);
+  if (data.left.valid_total == 0 && data.right.valid_total == 0) {
+    return 100.0F;
+  }
+  return round_percent_ceiling(std::max(left_peak, right_peak));
+}
+
+void accumulate_pane_histogram(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, PaneHistogram& out,
+                               const float sdr_white_nits) {
+  out = {};
+  const hdr_luminance_scope_row::SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
+  accumulate_bounds(frame, fit, content_w, content_h, trc, sdr_white_nits, bounds, out);
+}
+
+void accumulate_pane_histogram_optimized(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
+                                         PaneHistogram& out, const float sdr_white_nits) {
+  accumulate_pane_histogram(frame, horizon, fit, content_w, content_h, trc, out, sdr_white_nits);
+}
+
+void compute_histogram_data(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w, const int right_content_h,
+                            const int roi_x, const int roi_y, const int roi_w, const int roi_h, HistogramData& out, const float sdr_white_nits) {
+  out = {};
+  const WaveformHorizon horizon = shared_waveform_horizon(left.width, left.height, roi_x, roi_y, roi_w, roi_h);
+  accumulate_pane_histogram(left, horizon, fit, left_content_w, left_content_h, left.color_transfer, out.left, sdr_white_nits);
+  const WaveformHorizon right_horizon = shared_waveform_horizon(right.width, right.height, roi_x, roi_y, roi_w, roi_h);
+  accumulate_pane_histogram(right, right_horizon, fit, right_content_w, right_content_h, right.color_transfer, out.right, sdr_white_nits);
+}
+
+std::string build_window_title_suffix(const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const HistogramData& data) {
+  std::string trc_label = hdr_color::native_hdr_transfer_label(left_trc);
+  if (left_trc != right_trc) {
+    trc_label = "L " + trc_label + " / R " + hdr_color::native_hdr_transfer_label(right_trc);
+  }
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "%s — L %llu px / R %llu px", trc_label.c_str(), static_cast<unsigned long long>(data.left.valid_total), static_cast<unsigned long long>(data.right.valid_total));
+  return buf;
+}
+
+bool build_hstack_histogram_bitmap(const HistogramData& data, const int pane_width, const int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::string& title_suffix_out,
+                                   const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc) {
+  layout_out = hstack_layout(pane_width, pane_height);
+  rgb.assign(static_cast<size_t>(layout_out.out_width) * static_cast<size_t>(layout_out.out_height) * 3, 0);
+  const float ceiling = shared_percent_axis_ceiling(data);
+  std::vector<uint8_t> pane_rgb;
+  raster_histogram_pane(data.left, pane_width, pane_height, ceiling, pane_rgb);
+  for (int y = 0; y < pane_height; ++y) {
+    std::memcpy(rgb.data() + (static_cast<size_t>(y) * layout_out.out_width + layout_out.left_pane_x) * 3, pane_rgb.data() + static_cast<size_t>(y) * pane_width * 3, static_cast<size_t>(pane_width) * 3);
+  }
+  raster_histogram_pane(data.right, pane_width, pane_height, ceiling, pane_rgb);
+  for (int y = 0; y < pane_height; ++y) {
+    std::memcpy(rgb.data() + (static_cast<size_t>(y) * layout_out.out_width + layout_out.right_pane_x) * 3, pane_rgb.data() + static_cast<size_t>(y) * pane_width * 3, static_cast<size_t>(pane_width) * 3);
+  }
+  title_suffix_out = build_window_title_suffix(left_trc, right_trc, data);
+  return true;
+}
+
+}  // namespace hdr_luminance_histogram

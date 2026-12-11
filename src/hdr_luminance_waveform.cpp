@@ -1,5 +1,6 @@
 #include "hdr_luminance_waveform.h"
 #include "hdr_luminance_waveform_slice.h"
+#include "hdr_luminance_scope_row.h"
 #include "hdr_color.h"
 #include "hdr_metadata.h"
 #include "row_workers.h"
@@ -36,33 +37,7 @@ IsectRect intersect_rects(const IsectRect& a, const IsectRect& b) {
   return {x0, y0, x1 - x0, y1 - y0};
 }
 
-struct SampleBounds {
-  int x0{0};
-  int y0{0};
-  int x1{0};
-  int y1{0};
-  bool valid{false};
-};
-
-SampleBounds sample_bounds_for_horizon(const WaveformHorizon& horizon, const ConversionFit fit, const int frame_w, const int frame_h, const int content_w, const int content_h) {
-  SampleBounds b;
-  if (!horizon.valid) {
-    return b;
-  }
-  b.x0 = horizon.x;
-  b.y0 = horizon.y;
-  b.x1 = horizon.x + horizon.w;
-  b.y1 = horizon.y + horizon.h;
-  if (fit == ConversionFit::Native && content_w > 0 && content_h > 0) {
-    const ContentRect content = content_rect_in_canvas(fit, frame_w, frame_h, content_w, content_h);
-    b.x0 = std::max(b.x0, content.x);
-    b.y0 = std::max(b.y0, content.y);
-    b.x1 = std::min(b.x1, content.x + content.width);
-    b.y1 = std::min(b.y1, content.y + content.height);
-  }
-  b.valid = b.x1 > b.x0 && b.y1 > b.y0;
-  return b;
-}
+using SampleBounds = hdr_luminance_scope_row::SampleBounds;
 
 struct PqPlotYLut {
   int plot_y{0};
@@ -370,7 +345,7 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
   plot_y_lut.ensure(params_out.plot_y, params_out.plot_h);
   draw_graticule(rgb, pane_width, pane_height, params_out, plot_y_lut);
 
-  const SampleBounds bounds = sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
+  const SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
   if (!bounds.valid) {
     return;
   }

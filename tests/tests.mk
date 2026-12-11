@@ -93,6 +93,9 @@ tests/test_hdr_luminance_metrics$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_hdr_luminance_waveform$(EXE): src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_color.o src/hdr_metadata.o src/core_types.o
 tests/test_hdr_luminance_waveform$(EXE): TEST_LIBS = $(LDLIBS)
 
+tests/test_hdr_luminance_histogram$(EXE): src/hdr_luminance_histogram.o src/hdr_luminance_scope_row.o src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_color.o src/hdr_metadata.o src/core_types.o
+tests/test_hdr_luminance_histogram$(EXE): TEST_LIBS = $(LDLIBS)
+
 tests/test_hdr_scope_job$(EXE): src/hdr_scope_job.o src/core_types.o
 tests/test_hdr_scope_job$(EXE): TEST_LIBS = $(LDLIBS)
 
@@ -105,11 +108,14 @@ tests/test_hdr_native_scope_acceptance$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_hdr_scope_async_stress$(EXE): src/hdr_scope_job.o src/core_types.o
 tests/test_hdr_scope_async_stress$(EXE): TEST_LIBS = $(LDLIBS) -pthread
 
-tests/test_hdr_scope_resize$(EXE): src/scope_window.o src/scope_color.o src/sdl_event_info.o src/hdr_waveform_presentation.o src/font_selection.o src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_color.o src/hdr_metadata.o src/core_types.o
+tests/test_hdr_scope_resize$(EXE): src/scope_window.o src/scope_color.o src/sdl_event_info.o src/hdr_waveform_presentation.o src/hdr_histogram_presentation.o src/font_selection.o \
+	src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_luminance_histogram.o src/hdr_luminance_scope_row.o src/hdr_color.o src/hdr_metadata.o src/core_types.o \
+	src/hdr_scope_waveform_result.o src/hdr_scope_job.o
 tests/test_hdr_scope_resize$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_hdr_scope_manager_lifecycle$(EXE): src/scope_manager.o src/scope_manager_native_hdr.o src/scope_window.o src/scope_color.o src/sdl_event_info.o \
-	src/hdr_waveform_presentation.o src/font_selection.o src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_color.o src/hdr_metadata.o src/core_types.o \
+	src/hdr_waveform_presentation.o src/hdr_histogram_presentation.o src/font_selection.o src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_luminance_histogram.o src/hdr_luminance_scope_row.o \
+	src/hdr_color.o src/hdr_metadata.o src/core_types.o \
 	src/hdr_scope_job.o src/hdr_scope_waveform_result.o src/hdr_native_scope_acceptance.o src/frame_metadata.o src/ffmpeg.o src/side_aware_logger.o src/string_utils.o \
 	src/video_decoder.o src/duration_deriver.o src/demuxer.o src/keyframe_index_probe.o src/keyframe_navigation.o
 tests/test_hdr_scope_manager_lifecycle$(EXE): TEST_LIBS = $(LDLIBS) -pthread

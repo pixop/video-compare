@@ -1,4 +1,5 @@
 #include "hdr_scope_waveform_result.h"
+#include "hdr_luminance_histogram.h"
 #include "hdr_luminance_waveform.h"
 #include "hdr_scope_job.h"
 #include "scope_window.h"
@@ -43,6 +44,39 @@ bool rasterize_native_hdr_waveform(const NativeHdrWaveformJob& job, NativeHdrWav
   out.height = layout.out_height;
   out.ok = true;
   return true;
+}
+
+bool rasterize_native_hdr_histogram(const NativeHdrWaveformJob& job, NativeHdrHistogramResult& out) {
+  out = NativeHdrHistogramResult{};
+  out.epoch = job.epoch;
+  out.submit_seq = job.submit_seq;
+  out.left_key = job.left_key;
+  out.right_key = job.right_key;
+  if (job.left.frame == nullptr || job.right.frame == nullptr || !job_roi_valid(job)) {
+    return false;
+  }
+  hdr_luminance_histogram::HistogramData data;
+  hdr_luminance_histogram::compute_histogram_data(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, job.roi_x, job.roi_y, job.roi_w,
+                                                  job.roi_h, data, job.sdr_white_nits);
+  out.percent_axis_ceiling = hdr_luminance_histogram::shared_percent_axis_ceiling(data);
+  hdr_luminance_waveform::HstackLayout layout;
+  if (!hdr_luminance_histogram::build_hstack_histogram_bitmap(data, job.pane_width, job.pane_height, out.rgb, layout, out.title_suffix, job.left.frame->color_transfer, job.right.frame->color_transfer)) {
+    return false;
+  }
+  out.width = layout.out_width;
+  out.height = layout.out_height;
+  out.ok = true;
+  return true;
+}
+
+void compute_native_hdr_scope_job(const NativeHdrWaveformJob& job, NativeHdrScopeCompleted& out) {
+  out = NativeHdrScopeCompleted{};
+  if ((job.output_mask & kNativeHdrOutputWaveform) != 0) {
+    rasterize_native_hdr_waveform(job, out.waveform);
+  }
+  if ((job.output_mask & kNativeHdrOutputHistogram) != 0) {
+    rasterize_native_hdr_histogram(job, out.histogram);
+  }
 }
 
 }  // namespace hdr_scope_job
