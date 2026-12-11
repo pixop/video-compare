@@ -155,6 +155,7 @@ jobs:
             gcc:p
             make:p
             ffmpeg:p
+            curl:p
             sdl3:p
             sdl3-ttf:p
             pkgconf:p
@@ -176,7 +177,7 @@ jobs:
             echo "FFmpeg failed to start (exit ${status})" >&2
             pacman -Q mingw-w64-ucrt-x86_64-ffmpeg
             cygcheck "$(command -v ffmpeg)" || true
-            objdump -p "$(command -v ffmpeg)" | grep 'DLL Name' || true
+            objdump -p "$(command -v ffmpeg).exe" | grep 'DLL Name' || true
             exit "${status}"
           fi
           pkg-config --modversion sdl3
