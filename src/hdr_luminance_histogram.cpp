@@ -11,7 +11,6 @@
 #include <limits>
 #include <memory>
 #include <thread>
-#include <vector>
 
 namespace hdr_luminance_histogram {
 
@@ -289,6 +288,11 @@ RowWorkers& histogram_row_workers(const int worker_count) {
   return *pool;
 }
 
+std::array<PaneHistogram, kMaxHistogramRowWorkers>& histogram_worker_partials() {
+  thread_local std::array<PaneHistogram, kMaxHistogramRowWorkers> partials{};
+  return partials;
+}
+
 bool prepare_row_accumulation_context(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, const float sdr_white_nits,
                                       const hdr_luminance_scope_row::SampleBounds& bounds, hdr_luminance_scope_row::RowScanContext& ctx_out) {
   if (!bounds.valid || frame.format != AV_PIX_FMT_RGB48LE || frame.data[0] == nullptr) {
@@ -315,19 +319,21 @@ void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, c
     return;
   }
   RowWorkers& workers = histogram_row_workers(worker_count);
-  std::vector<PaneHistogram> partial(static_cast<size_t>(worker_count));
+  std::array<PaneHistogram, kMaxHistogramRowWorkers>& partials = histogram_worker_partials();
+  for (int i = 0; i < worker_count; ++i) {
+    partials[static_cast<size_t>(i)] = {};
+  }
   workers.run_static_indexed(row_count, [&](const int start_row, const int end_row, const int worker_idx) {
     if (worker_idx < 0 || worker_idx >= worker_count) {
       return;
     }
-    PaneHistogram& local = partial[static_cast<size_t>(worker_idx)];
-    local = {};
+    PaneHistogram& local = partials[static_cast<size_t>(worker_idx)];
     const int sy0 = bounds.y0 + start_row;
     const int sy1 = bounds.y0 + end_row;
     accumulate_row_range(ctx, sy0, sy1, local);
   });
-  for (const PaneHistogram& part : partial) {
-    merge_pane_histogram(out, part);
+  for (int i = 0; i < worker_count; ++i) {
+    merge_pane_histogram(out, partials[static_cast<size_t>(i)]);
   }
 }
 

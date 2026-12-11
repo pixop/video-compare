@@ -392,6 +392,36 @@ int test_parallel_matches_serial_row_scan() {
   return EXIT_SUCCESS;
 }
 
+int test_parallel_invalid_and_padded_inputs() {
+  hdr_color::ensure_pq_rgb48_lut_initialized();
+  FrameHolder frame(32, 32, AVCOL_TRC_SMPTE2084);
+  fill_pattern(frame, 4);
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(32, 32, 0, 0, 32, 32);
+  const auto empty_horizon = hdr_luminance_waveform::shared_waveform_horizon(32, 32, 40, 40, 8, 8);
+  hdr_luminance_histogram::PaneHistogram clipped;
+  hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*frame.frame, empty_horizon, ConversionFit::Stretch, 32, 32, AVCOL_TRC_SMPTE2084, clipped, 4);
+  if (clipped.valid_total != 0) {
+    return fail("empty clipped intersection must yield zero valid samples");
+  }
+  uint8_t* saved_plane = frame.frame->data[0];
+  frame.frame->data[0] = nullptr;
+  hdr_luminance_histogram::PaneHistogram null_data;
+  hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*frame.frame, horizon, ConversionFit::Stretch, 32, 32, AVCOL_TRC_SMPTE2084, null_data, 4);
+  frame.frame->data[0] = saved_plane;
+  if (null_data.valid_total != 0) {
+    return fail("null plane data must not accumulate samples");
+  }
+  FrameHolder bad_trc(8, 8, AVCOL_TRC_SMPTE2084);
+  bad_trc.fill_neutral_pq(80.0F);
+  const auto bad_horizon = hdr_luminance_waveform::shared_waveform_horizon(8, 8, 0, 0, 8, 8);
+  hdr_luminance_histogram::PaneHistogram unsupported;
+  hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*bad_trc.frame, bad_horizon, ConversionFit::Stretch, 8, 8, AVCOL_TRC_UNSPECIFIED, unsupported, 4);
+  if (unsupported.valid_total != 0) {
+    return fail("unsupported transfer must leave histogram empty");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_parallel_stale_counts() {
   FrameHolder a(32, 32, AVCOL_TRC_SMPTE2084);
   FrameHolder b(32, 32, AVCOL_TRC_SMPTE2084);
@@ -546,6 +576,9 @@ int main(const int argc, char** argv) {
     return EXIT_FAILURE;
   }
   if (test_parallel_stale_counts() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_parallel_invalid_and_padded_inputs() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   std::cout << "test_hdr_luminance_histogram: OK\n";
