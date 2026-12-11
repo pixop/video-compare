@@ -119,6 +119,7 @@ jobs:
             gcc:p
             make:p
             ffmpeg:p
+            curl:p
             SDL2:p
             SDL2_ttf:p
             pkgconf:p
