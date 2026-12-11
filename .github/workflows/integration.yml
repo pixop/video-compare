@@ -133,8 +133,8 @@ jobs:
           g++ --version | head -1
           echo "PATH=${PATH}"
           type -a ffmpeg
-          ffmpeg_path="$(command -v ffmpeg)"
-          pacman -Qo "${ffmpeg_path}"
+          ffmpeg_path="$(command -v ffmpeg.exe)"
+          pacman -Qo "${ffmpeg_path}" || true
           echo "Installed package versions:"
           pacman -Q
           echo "FFmpeg recursive DLL dependencies:"
