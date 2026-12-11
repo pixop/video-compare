@@ -63,7 +63,7 @@ jobs:
         run: make integration
 
   integration-macos:
-    runs-on: macos-15-intel
+    runs-on: macos-15 # Apple Silicon; Intel Homebrew bottles are no longer maintained
     timeout-minutes: 20
     permissions:
       contents: read
@@ -73,7 +73,11 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install dependencies via Homebrew
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
+          test "$(uname -m)" = arm64
           brew install ffmpeg sdl2 sdl2_ttf pkg-config
 
       - name: Environment
@@ -115,9 +119,11 @@ jobs:
             gcc:p
             make:p
             ffmpeg:p
+            curl:p
             SDL2:p
             SDL2_ttf:p
             pkgconf:p
+            ntldd:p
 
       - name: Environment
         shell: msys2 {0}
@@ -126,7 +132,16 @@ jobs:
           uname -s -m
           echo "MSYSTEM=${MSYSTEM}"
           g++ --version | head -1
-          ffmpeg -version | head -1
+          echo "PATH=${PATH}"
+          type -a ffmpeg
+          ffmpeg_path="$(command -v ffmpeg.exe)"
+          pacman -Qo "${ffmpeg_path}" || true
+          echo "Installed package versions:"
+          pacman -Q
+          echo "FFmpeg recursive DLL dependencies:"
+          ntldd -R "${ffmpeg_path}" || echo "ntldd exited with status $?"
+          echo "FFmpeg startup check:"
+          ffmpeg -version
           pkg-config --modversion sdl2
           pkg-config --modversion SDL2_ttf
           command -v timeout

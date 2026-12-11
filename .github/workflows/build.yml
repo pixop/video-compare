@@ -284,7 +284,7 @@ jobs:
           retention-days: 90
 
   build-macos:
-    runs-on: macos-26-intel
+    runs-on: macos-26 # Apple Silicon; Intel Homebrew bottles are no longer maintained
     permissions:
       contents: read
 
@@ -297,7 +297,11 @@ jobs:
           brew untap aws/tap || true
 
       - name: Install dependencies via Homebrew
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
+          test "$(uname -m)" = arm64
           brew install ffmpeg sdl2 sdl2_ttf
 
       - name: Build
@@ -326,7 +330,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: video-compare-macos
+          name: video-compare-macos-arm64
           path: |
             video-compare
             README.md
