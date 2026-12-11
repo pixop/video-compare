@@ -2,7 +2,6 @@
 #include "hdr_color.h"
 #include "hdr_difference.h"
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -44,55 +43,22 @@ struct SyntheticFrame {
     frame.color_primaries = AVCOL_PRI_BT2020;
   }
 
-  std::string key() const { return "0:0"; }
-
   void set_corner_hotspot(const float nits) {
     const uint16_t hot = pq_sample(nits);
     pixels[0] = pixels[1] = pixels[2] = hot;
   }
 };
 
-void test_key_only_cache_collides_on_input_swap() {
+void test_equal_keys_require_fresh_estimates_on_input_swap() {
   SyntheticFrame left_a(64, 64, 1, AVCOL_TRC_SMPTE2084, pq_sample(40.0F));
   SyntheticFrame right_a(64, 64, 2, AVCOL_TRC_SMPTE2084, pq_sample(55.0F));
   SyntheticFrame left_b(64, 64, 3, AVCOL_TRC_SMPTE2084, pq_sample(500.0F));
   SyntheticFrame right_b(64, 64, 4, AVCOL_TRC_SMPTE2084, pq_sample(20.0F));
   left_b.set_corner_hotspot(900.0F);
-  const std::string key = "0:0";
-  hdr_difference::KeyOnlyAdaptiveWhiteDeltaCache unsafe;
-  const float first = unsafe.get_or_estimate(key, key, left_a.frame, right_a.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, 100.0F);
-  const float reused = unsafe.get_or_estimate(key, key, left_b.frame, right_b.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, 100.0F);
-  check(reused == first, "key-only cache must not be trusted across different inputs with the same key");
-  const float expected_b = hdr_difference::estimate_white_delta_nits(left_b.frame, right_b.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, 100.0F);
-  check(std::fabs(reused - expected_b) > 1.0F, "key-only reuse must diverge from a fresh estimate on swapped inputs");
-}
-
-void test_safe_cache_invalidates_swap_and_transfer() {
-  SyntheticFrame left_a(48, 48, 1, AVCOL_TRC_SMPTE2084, pq_sample(40.0F));
-  SyntheticFrame right_a(48, 48, 2, AVCOL_TRC_SMPTE2084, pq_sample(55.0F));
-  SyntheticFrame left_b(48, 48, 3, AVCOL_TRC_SMPTE2084, pq_sample(500.0F));
-  left_b.set_corner_hotspot(900.0F);
-  const std::string key = "0:0";
-  hdr_difference::AdaptiveWhiteDeltaCache safe;
-  const float a = safe.get_or_estimate(key, key, left_a.frame, right_a.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, 100.0F);
-  const float cached = safe.get_or_estimate(key, key, left_a.frame, right_a.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, 100.0F);
-  check(a == cached, "safe cache must hit on repeated frames");
-  const float swapped = safe.get_or_estimate(key, key, left_b.frame, right_a.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, 100.0F);
-  check(swapped != cached, "pointer change must bypass stale adaptive scale");
-
-  left_a.frame.color_trc = AVCOL_TRC_BT709;
-  const float transfer_change = safe.get_or_estimate(key, key, left_a.frame, right_a.frame, AVCOL_TRC_BT709, AVCOL_TRC_SMPTE2084, false, 100.0F);
-  check(transfer_change != swapped, "transfer change must invalidate adaptive scale");
-}
-
-void test_safe_cache_repeated_frame_pointer_ok() {
-  SyntheticFrame left(32, 32, 1, AVCOL_TRC_SMPTE2084, pq_sample(80.0F));
-  SyntheticFrame right(32, 32, 2, AVCOL_TRC_SMPTE2084, pq_sample(120.0F));
-  hdr_difference::AdaptiveWhiteDeltaCache safe;
-  const std::string key = "0:0";
-  const float first = safe.get_or_estimate(key, key, left.frame, right.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, true, 100.0F);
-  const float second = safe.get_or_estimate(key, key, left.frame, right.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, true, 100.0F);
-  check(first == second, "repeated frame pointers may reuse scale when pixels unchanged");
+  const float scale_a = hdr_difference::estimate_white_delta_nits(left_a.frame, right_a.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, 100.0F);
+  const float scale_b = hdr_difference::estimate_white_delta_nits(left_b.frame, right_b.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, 100.0F);
+  check(scale_a != scale_b, "production fresh estimates must differ when inputs differ despite equal PTS/generation keys");
+  check(std::fabs(scale_b - scale_a) > 1.0F, "swapped inputs must change adaptive white-delta materially");
 }
 
 double median_ms(std::vector<double> samples) {
@@ -123,9 +89,8 @@ void bench_if_requested() {
   for (const auto& c : cases) {
     SyntheticFrame left(c.w, c.h, 1, c.trc, c.fill_l);
     SyntheticFrame right(c.w, c.h, 2, c.trc, c.fill_r);
-  std::vector<double> estimate_only;
-    std::vector<double> uncached_rows;
-    std::vector<double> safe_cached_rows;
+    std::vector<double> estimate_only;
+    std::vector<double> adaptive_upload;
     hdr_difference::Settings settings{difference_view::Mode::AbsLinear, true, 1.0F, 100.0F};
     settings.left_primaries = settings.right_primaries = AVCOL_PRI_BT2020;
     std::vector<uint16_t> out(static_cast<size_t>(c.w) * 4U);
@@ -142,23 +107,10 @@ void bench_if_requested() {
         hdr_difference::write_row(l, r, out.data(), c.w, c.trc, c.trc, settings);
       }
       const auto t3 = std::chrono::steady_clock::now();
-      uncached_rows.push_back(std::chrono::duration<double, std::milli>(t3 - t2).count() + estimate_only.back());
-
-      hdr_difference::AdaptiveWhiteDeltaCache cache;
-      const auto t4 = std::chrono::steady_clock::now();
-      settings.white_delta_nits = cache.get_or_estimate(left.key(), right.key(), left.frame, right.frame, c.trc, c.trc, true, 100.0F);
-      for (int y = 0; y < c.h; ++y) {
-        const auto* l = reinterpret_cast<const uint16_t*>(left.frame.data[0] + y * left.frame.linesize[0]);
-        const auto* r = reinterpret_cast<const uint16_t*>(right.frame.data[0] + y * right.frame.linesize[0]);
-        settings.white_delta_nits = cache.get_or_estimate(left.key(), right.key(), left.frame, right.frame, c.trc, c.trc, true, 100.0F);
-        hdr_difference::write_row(l, r, out.data(), c.w, c.trc, c.trc, settings);
-      }
-      const auto t5 = std::chrono::steady_clock::now();
-      safe_cached_rows.push_back(std::chrono::duration<double, std::milli>(t5 - t4).count());
+      adaptive_upload.push_back(std::chrono::duration<double, std::milli>(t3 - t2).count() + estimate_only.back());
       (void)scale;
     }
-    std::printf("BENCH synthetic CPU %s estimate_median=%.3f ms adaptive_upload_median=%.3f ms safe_cached_upload_median=%.3f ms\n", c.tag, median_ms(estimate_only),
-                median_ms(uncached_rows), median_ms(safe_cached_rows));
+    std::printf("BENCH synthetic CPU %s estimate_median=%.3f ms adaptive_upload_median=%.3f ms\n", c.tag, median_ms(estimate_only), median_ms(adaptive_upload));
   }
 }
 
@@ -166,9 +118,7 @@ void bench_if_requested() {
 
 int main() {
   try {
-    test_key_only_cache_collides_on_input_swap();
-    test_safe_cache_invalidates_swap_and_transfer();
-    test_safe_cache_repeated_frame_pointer_ok();
+    test_equal_keys_require_fresh_estimates_on_input_swap();
     bench_if_requested();
     std::puts("test_hdr_difference_scale_cache: OK");
     return EXIT_SUCCESS;

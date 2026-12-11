@@ -117,6 +117,11 @@ jobs:
       - name: Unit tests
         run: make check
 
+      - name: HDR native display warning (single SDL3 runtime)
+        run: |
+          set -euo pipefail
+          DYLD_PRINT_LIBRARIES=1 ./tests/test_hdr_native_display_warning
+
       - name: Integration tests
         run: make integration
 

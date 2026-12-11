@@ -1,14 +1,12 @@
-#include <array>
 #include "difference_view.h"
 #include "hdr_color.h"
-#include "hdr_difference.h"
+#include "hdr_native_fp16_upload.h"
 #include "hdr_native_upload_staging.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <numeric>
 #include <stdexcept>
 #include <vector>
 
@@ -49,46 +47,17 @@ struct Frame {
   }
 };
 
-void convert_region_serial(const AVFrame& frame, uint16_t* out, int pitch_bytes, const SDL_Rect& roi, bool tight) {
-  const float scrgb_white = 80.0F;
-  const float sdr_white = 100.0F;
-  const auto convert_row = hdr_color::select_hdr_upload_row(frame.color_trc);
-  for (int row = 0; row < roi.h; ++row) {
-    const int src_y = roi.y + row;
-    const int dst_y = tight ? row : src_y;
-    const uint16_t* in_row = reinterpret_cast<const uint16_t*>(frame.data[0] + roi.x * 6 + frame.linesize[0] * src_y);
-    uint16_t* out_row = reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(out) + pitch_bytes * dst_y + (tight ? 0 : roi.x * 8));
-    if (convert_row) {
-      convert_row(in_row, out_row, roi.w, scrgb_white);
-    } else {
-      for (int x = 0; x < roi.w; ++x) {
-        const std::array<float, 3> scrgb =
-            hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(in_row[0], in_row[1], in_row[2], frame.color_trc, scrgb_white, hdr_color::kHlgReferencePeakNits, sdr_white, frame.color_primaries);
-        out_row[x * 4 + 0] = hdr_color::float_to_fp16(scrgb[0]);
-        out_row[x * 4 + 1] = hdr_color::float_to_fp16(scrgb[1]);
-        out_row[x * 4 + 2] = hdr_color::float_to_fp16(scrgb[2]);
-        out_row[x * 4 + 3] = hdr_color::float_to_fp16(1.0F);
-        in_row += 3;
-      }
-    }
+struct UploadCtxHolder {
+  hdr_color::SdrUploadLut lut;
+  hdr_native_fp16_upload::UploadContext ctx;
+  UploadCtxHolder() {
+    ctx.diff_mode = difference_view::Mode::AbsLinear;
+    ctx.diff_luma_only = true;
+    ctx.sdr_lut = &lut;
   }
-}
+};
 
-void difference_region_serial(const AVFrame& left, const AVFrame& right, uint16_t* out, int pitch_bytes, const SDL_Rect& roi, bool tight) {
-  const hdr_difference::Settings settings{
-      difference_view::Mode::AbsLinear, true,
-      hdr_difference::estimate_white_delta_nits(left, right, left.color_trc, right.color_trc, true, 100.0F), 100.0F, left.color_primaries, right.color_primaries};
-  for (int row = 0; row < roi.h; ++row) {
-    const int y = roi.y + row;
-    const int dst_row = tight ? row : y;
-    const auto* l = reinterpret_cast<const uint16_t*>(left.data[0] + y * left.linesize[0]) + roi.x * 3;
-    const auto* r = reinterpret_cast<const uint16_t*>(right.data[0] + y * right.linesize[0]) + roi.x * 3;
-    auto* dst = out + dst_row * (pitch_bytes / static_cast<int>(sizeof(uint16_t))) + (tight ? 0 : roi.x * 4);
-    hdr_difference::write_row(l, r, dst, roi.w, left.color_trc, right.color_trc, settings);
-  }
-}
-
-void verify_sdl_upload_rows(const uint16_t* upload_base, const int pitch_bytes, const std::vector<uint16_t>& canvas_buf, const int canvas_w, const SDL_Rect& roi) {
+void verify_sdl_upload_rows(const uint16_t* upload_base, const int pitch_bytes, const uint16_t* canvas_ref, const int canvas_w, const SDL_Rect& roi) {
   const int row_stride_elems = pitch_bytes / static_cast<int>(sizeof(uint16_t));
   for (int row = 0; row < roi.h; ++row) {
     const uint16_t* upload_row = upload_base + static_cast<size_t>(row) * static_cast<size_t>(row_stride_elems);
@@ -96,7 +65,7 @@ void verify_sdl_upload_rows(const uint16_t* upload_base, const int pitch_bytes, 
       const size_t ref_idx = (static_cast<size_t>(roi.y + row) * static_cast<size_t>(canvas_w) + static_cast<size_t>(roi.x + col)) * 4U;
       const size_t up_idx = static_cast<size_t>(col) * 4U;
       for (int c = 0; c < 4; ++c) {
-        if (upload_row[up_idx + static_cast<size_t>(c)] != canvas_buf[ref_idx + static_cast<size_t>(c)]) {
+        if (upload_row[up_idx + static_cast<size_t>(c)] != canvas_ref[ref_idx + static_cast<size_t>(c)]) {
           throw std::runtime_error("SDL upload row diverges from full-canvas reference");
         }
       }
@@ -104,18 +73,16 @@ void verify_sdl_upload_rows(const uint16_t* upload_base, const int pitch_bytes, 
   }
 }
 
-void verify_production_upload_pointer(const std::vector<uint16_t>& canvas_ref, const int canvas_w, const SDL_Rect& roi, const std::vector<uint16_t>& staging_buf,
-                                      const bool tight) {
-  const int pitch = hdr_native_upload_staging::fp16_staging_pitch_bytes(canvas_w, roi, tight);
-  const size_t element_offset = hdr_native_upload_staging::fp16_texture_element_offset(canvas_w, roi, tight);
-  check(element_offset < staging_buf.size(), "upload element offset in range");
-  const uint16_t* upload_base = staging_buf.data() + element_offset;
-  verify_sdl_upload_rows(upload_base, pitch, canvas_ref, canvas_w, roi);
+void verify_production_upload_view(const hdr_native_fp16_upload::UploadView& view, const uint16_t* canvas_ref, const int canvas_w, const SDL_Rect& roi, const bool tight) {
+  check(view.buffer_base + view.element_offset == view.upload_pixels, "upload pixel pointer must match element offset");
+  check(view.element_offset == hdr_native_upload_staging::fp16_texture_element_offset(canvas_w, roi, tight), "element offset must match production helper");
+  check(view.pitch_bytes == hdr_native_upload_staging::fp16_staging_pitch_bytes(canvas_w, roi, tight), "pitch must match production helper");
+  verify_sdl_upload_rows(view.upload_pixels, view.pitch_bytes, canvas_ref, canvas_w, roi);
   if (!tight && (roi.x != 0 || roi.y != 0)) {
-    const size_t halved = element_offset / 2U;
+    const size_t halved = view.element_offset / 2U;
     bool halved_matches = true;
-    for (int c = 0; c < 4 && halved + static_cast<size_t>(c) < staging_buf.size(); ++c) {
-      if (staging_buf[halved + static_cast<size_t>(c)] != staging_buf[element_offset + static_cast<size_t>(c)]) {
+    for (int c = 0; c < 4; ++c) {
+      if (view.buffer_base[halved + static_cast<size_t>(c)] != view.upload_pixels[static_cast<size_t>(c)]) {
         halved_matches = false;
         break;
       }
@@ -124,19 +91,25 @@ void verify_production_upload_pointer(const std::vector<uint16_t>& canvas_ref, c
   }
 }
 
-bool roi_pixels_equal(const std::vector<uint16_t>& canvas_buf, int canvas_w, const std::vector<uint16_t>& tight_buf, const SDL_Rect& roi) {
-  for (int row = 0; row < roi.h; ++row) {
-    for (int col = 0; col < roi.w; ++col) {
-      const size_t canvas_idx = (static_cast<size_t>(roi.y + row) * static_cast<size_t>(canvas_w) + static_cast<size_t>(roi.x + col)) * 4U;
-      const size_t tight_idx = (static_cast<size_t>(row) * static_cast<size_t>(roi.w) + static_cast<size_t>(col)) * 4U;
-      for (int c = 0; c < 4; ++c) {
-        if (canvas_buf[canvas_idx + static_cast<size_t>(c)] != tight_buf[tight_idx + static_cast<size_t>(c)]) {
-          return false;
-        }
-      }
+void test_production_upload_fixture(const int w, const int h, const AVColorTransferCharacteristic trc, const SDL_Rect& roi, const bool difference, const char* name) {
+  Frame left(w, h, trc);
+  Frame right(w, h, trc);
+  if (difference) {
+    for (size_t i = 0; i < right.pixels.size(); i += 3U) {
+      right.pixels[i] = static_cast<uint16_t>(std::min<int>(65535, right.pixels[i] + 1200));
     }
   }
-  return true;
+  UploadCtxHolder holder;
+  const SDL_Rect full{0, 0, w, h};
+  hdr_native_fp16_upload::StagingBuffer ref_owner;
+  const auto ref_view = hdr_native_fp16_upload::stage_region(ref_owner, w, h, left.av, full, false, holder.ctx, difference ? &right.av : nullptr);
+  const uint16_t* canvas_ref = ref_view.buffer_base;
+  hdr_native_fp16_upload::StagingBuffer owner;
+  for (const bool tight : {false, true}) {
+    const auto view = hdr_native_fp16_upload::stage_region(owner, w, h, left.av, roi, tight, holder.ctx, difference ? &right.av : nullptr);
+    verify_production_upload_view(view, canvas_ref, w, roi, tight);
+  }
+  (void)name;
 }
 
 void test_pixel_equivalence() {
@@ -157,33 +130,11 @@ void test_pixel_equivalence() {
       {"hlg_subtraction_diff", 1920, 1080, AVCOL_TRC_ARIB_STD_B67, SDL_Rect{300, 80, 1200, 600}, true},
   };
   for (const auto& sc : scenarios) {
-    Frame left(sc.w, sc.h, sc.trc);
-    Frame right(sc.w, sc.h, sc.trc);
-    if (sc.difference) {
-      for (size_t i = 0; i < right.pixels.size(); i += 3U) {
-        right.pixels[i] = static_cast<uint16_t>(std::min<int>(65535, right.pixels[i] + 1200));
-      }
-    }
     const size_t canvas_elems = static_cast<size_t>(sc.w) * static_cast<size_t>(sc.h) * 4U;
     const size_t tight_elems = hdr_native_upload_staging::fp16_staging_element_count(sc.w, sc.h, sc.roi, true);
     check(hdr_native_upload_staging::fp16_staging_element_count(sc.w, sc.h, sc.roi, false) == canvas_elems, "full canvas element count");
     check(tight_elems == static_cast<size_t>(sc.roi.w) * static_cast<size_t>(sc.roi.h) * 4U, "tight ROI element count");
-    std::vector<uint16_t> canvas(canvas_elems, 0);
-    std::vector<uint16_t> tight(tight_elems, 0);
-    const int canvas_pitch = hdr_native_upload_staging::fp16_staging_pitch_bytes(sc.w, sc.roi, false);
-    const int tight_pitch = hdr_native_upload_staging::fp16_staging_pitch_bytes(sc.w, sc.roi, true);
-    if (sc.difference) {
-      difference_region_serial(left.av, right.av, canvas.data(), canvas_pitch, sc.roi, false);
-      difference_region_serial(left.av, right.av, tight.data(), tight_pitch, sc.roi, true);
-    } else {
-      convert_region_serial(left.av, canvas.data(), canvas_pitch, sc.roi, false);
-      convert_region_serial(left.av, tight.data(), tight_pitch, sc.roi, true);
-    }
-    if (!roi_pixels_equal(canvas, sc.w, tight, sc.roi)) {
-      throw std::runtime_error(std::string("ROI staging pixel mismatch: ") + sc.name);
-    }
-    verify_production_upload_pointer(canvas, sc.w, sc.roi, canvas, false);
-    verify_production_upload_pointer(canvas, sc.w, sc.roi, tight, true);
+    test_production_upload_fixture(sc.w, sc.h, sc.trc, sc.roi, sc.difference, sc.name);
   }
 }
 
@@ -206,41 +157,33 @@ void test_buffer_capacity_growth_and_dimension_reset() {
   const SDL_Rect full{0, 0, w, h};
   const SDL_Rect right_split{1920, 0, 1920, h};
   const SDL_Rect small{100, 100, 64, 64};
-  size_t capacity_elems = 0;
-  std::vector<uint16_t> buffer;
-  auto ensure_capacity = [&](const SDL_Rect& roi, const bool tight) {
-    const size_t need = hdr_native_upload_staging::fp16_staging_element_count(w, h, roi, tight);
-    if (capacity_elems < need) {
-      buffer.assign(need, 0);
-      capacity_elems = need;
-    }
-    return need;
-  };
-  ensure_capacity(full, false);
-  const size_t grown_cap = capacity_elems;
-  ensure_capacity(right_split, true);
-  check(capacity_elems == grown_cap, "previously grown buffer must not shrink for smaller tight ROI");
-  ensure_capacity(small, false);
-  check(capacity_elems == grown_cap, "full canvas capacity must be retained across ROI changes");
+  UploadCtxHolder holder;
+  hdr_native_fp16_upload::StagingBuffer owner;
   Frame frame(w, h, AVCOL_TRC_SMPTE2084);
-  const int pitch_full = hdr_native_upload_staging::fp16_staging_pitch_bytes(w, full, false);
-  convert_region_serial(frame.av, buffer.data(), pitch_full, full, false);
-  std::vector<uint16_t> ref(static_cast<size_t>(w) * static_cast<size_t>(h) * 4U, 0);
-  convert_region_serial(frame.av, ref.data(), pitch_full, full, false);
-  verify_production_upload_pointer(ref, w, full, buffer, false);
-  convert_region_serial(frame.av, buffer.data(), hdr_native_upload_staging::fp16_staging_pitch_bytes(w, right_split, false), right_split, false);
-  convert_region_serial(frame.av, ref.data(), pitch_full, full, false);
-  verify_production_upload_pointer(ref, w, right_split, buffer, false);
 
-  capacity_elems = 0;
-  buffer.clear();
+  const size_t full_need = hdr_native_upload_staging::fp16_staging_element_count(w, h, full, false);
+  hdr_native_fp16_upload::stage_region(owner, w, h, frame.av, full, false, holder.ctx);
+  const size_t grown_cap = owner.capacity();
+  hdr_native_fp16_upload::stage_region(owner, w, h, frame.av, right_split, true, holder.ctx);
+  check(owner.capacity() == grown_cap, "previously grown buffer must not shrink for smaller tight ROI");
+  hdr_native_fp16_upload::stage_region(owner, w, h, frame.av, small, false, holder.ctx);
+  check(owner.capacity() == grown_cap, "full canvas capacity must be retained across ROI changes");
+
+  hdr_native_fp16_upload::StagingBuffer ref_owner;
+  const auto ref = hdr_native_fp16_upload::stage_region(ref_owner, w, h, frame.av, full, false, holder.ctx);
+  verify_production_upload_view(ref, ref.buffer_base, w, full, false);
+  const auto split = hdr_native_fp16_upload::stage_region(owner, w, h, frame.av, right_split, false, holder.ctx);
+  verify_production_upload_view(split, ref.buffer_base, w, right_split, false);
+
+  owner.reset_dimensions();
   constexpr int w2 = 1920;
   constexpr int h2 = 1080;
+  Frame frame2(w2, h2, AVCOL_TRC_SMPTE2084);
   const SDL_Rect roi2{640, 120, 800, 400};
   const size_t need2 = hdr_native_upload_staging::fp16_staging_element_count(w2, h2, roi2, false);
-  buffer.assign(need2, 0);
-  capacity_elems = need2;
-  check(capacity_elems * sizeof(uint16_t) < grown_cap * sizeof(uint16_t), "dimension change must not inherit oversized capacity without explicit reuse policy");
+  hdr_native_fp16_upload::stage_region(owner, w2, h2, frame2.av, roi2, false, holder.ctx);
+  check(owner.capacity() == need2, "dimension reset must drop oversized capacity");
+  check(owner.capacity() * sizeof(uint16_t) < grown_cap * sizeof(uint16_t), "dimension change must not inherit oversized capacity");
 }
 
 double median(std::vector<double> v) {
@@ -256,17 +199,17 @@ void bench_if_requested() {
   const int h = 2160;
   Frame frame(w, h, AVCOL_TRC_SMPTE2084);
   const SDL_Rect roi{960, 540, 1920, 1080};
-  std::vector<uint16_t> canvas(static_cast<size_t>(w) * static_cast<size_t>(h) * 4U);
-  std::vector<uint16_t> tight(static_cast<size_t>(roi.w) * static_cast<size_t>(roi.h) * 4U);
+  UploadCtxHolder holder;
+  hdr_native_fp16_upload::StagingBuffer owner;
   std::vector<double> full_ms;
   std::vector<double> tight_ms;
   for (int run = 0; run < 7; ++run) {
     const auto t0 = std::chrono::steady_clock::now();
-    convert_region_serial(frame.av, canvas.data(), w * 4 * static_cast<int>(sizeof(uint16_t)), roi, false);
+    hdr_native_fp16_upload::stage_region(owner, w, h, frame.av, roi, false, holder.ctx);
     const auto t1 = std::chrono::steady_clock::now();
     full_ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
     const auto t2 = std::chrono::steady_clock::now();
-    convert_region_serial(frame.av, tight.data(), roi.w * 4 * static_cast<int>(sizeof(uint16_t)), roi, true);
+    hdr_native_fp16_upload::stage_region(owner, w, h, frame.av, roi, true, holder.ctx);
     const auto t3 = std::chrono::steady_clock::now();
     tight_ms.push_back(std::chrono::duration<double, std::milli>(t3 - t2).count());
   }

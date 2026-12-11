@@ -165,6 +165,22 @@ static int test_pause_edge_submit_policy() {
   return EXIT_SUCCESS;
 }
 
+static int test_paused_submit_once_then_reject_unchanged_polls() {
+  if (!hdr_scope_job::native_hdr_submit_allowed(true, false, true, true)) {
+    return fail("pause edge with interval open must force one submission");
+  }
+  if (hdr_scope_job::native_hdr_submit_allowed(true, false, false, true)) {
+    return fail("unchanged paused polls must not submit when interval gate is open");
+  }
+  if (!hdr_scope_job::native_hdr_submit_allowed(true, false, true, true)) {
+    return fail("forward step must force another submission with interval open");
+  }
+  if (hdr_scope_job::native_hdr_submit_allowed(true, false, false, true)) {
+    return fail("unchanged paused polls after forward step must not resubmit");
+  }
+  return EXIT_SUCCESS;
+}
+
 static int test_60fps_simulation_with_200ms_raster() {
   const uint64_t epoch = 1;
   uint64_t last_applied = 0;
@@ -245,6 +261,9 @@ int main() {
     return EXIT_FAILURE;
   }
   if (test_pause_edge_submit_policy() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_paused_submit_once_then_reject_unchanged_polls() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   std::cout << "test_hdr_native_scope_acceptance: OK\n";
