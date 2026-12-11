@@ -48,6 +48,10 @@ tests/test_demuxer_keyframe_seekable$(EXE): src/demuxer.o src/keyframe_index_pro
 	src/ffmpeg.o src/side_aware_logger.o src/core_types.o src/string_utils.o src/video_decoder.o src/duration_deriver.o
 tests/test_demuxer_keyframe_seekable$(EXE): TEST_LIBS = $(LDLIBS)
 
+tests/test_seek_decoder$(EXE): src/demuxer.o src/keyframe_index_probe.o src/keyframe_navigation.o \
+	src/ffmpeg.o src/side_aware_logger.o src/core_types.o src/string_utils.o src/video_decoder.o src/duration_deriver.o
+tests/test_seek_decoder$(EXE): TEST_LIBS = $(LDLIBS)
+
 
 tests/test_format_converter$(EXE): \
 	src/format_converter.o src/frame_metadata.o src/ffmpeg.o src/side_aware_logger.o src/core_types.o
@@ -81,7 +85,7 @@ check: $(test_bin)
 	./tests/test_split_texture_upload_cache$(EXE) --10-bpc
 
 .PHONY: integration
-integration: $(integration_bin) tests/test_playback_keyframe$(EXE)
+integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_seek_decoder$(EXE)
 	@set -e; \
 	if command -v timeout >/dev/null 2>&1 && timeout --version >/dev/null 2>&1; then \
 		wrap="timeout $(integration_timeout_s)s"; \
@@ -92,6 +96,8 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE)
 	trap 'rm -rf "$$media"' EXIT; \
 	echo "Generating integration fixtures in $$media"; \
 	tests/generate_integration_media.sh "$$media"; \
+	echo "Running seek decoder regressions (MPEG-TS, MP4, Matroska)"; \
+	$$wrap ./tests/test_seek_decoder$(EXE) "$$media/seek_marked.ts" "$$media/seek_marked.mp4" "$$media/seek_marked.mkv"; \
 	echo "Running tests/test_playback_keyframe with indexed GOP fixture"; \
 	./tests/test_playback_keyframe "$$media/seek_right_gop25.mp4"; \
 	echo "Running tests/test_demuxer_keyframe_seekable (pipe nonseekable gate)"; \

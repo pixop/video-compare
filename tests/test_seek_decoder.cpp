@@ -1,0 +1,106 @@
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include "demuxer.h"
+#include "ffmpeg.h"
+#include "video_decoder.h"
+
+namespace {
+
+void require(bool condition, const char* message) {
+  if (!condition) {
+    std::fprintf(stderr, "FAIL: %s\n", message);
+    std::exit(EXIT_FAILURE);
+  }
+}
+
+// The generated frame contains eight black/white vertical stripes encoding
+// its source frame number. Check picture identity independently of PTS.
+int frame_number(const AVFrame* frame) {
+  int number = 0;
+  for (int bit = 0; bit < 8; ++bit) {
+    if (frame->data[0][frame->height / 2 * frame->linesize[0] + bit * 16 + 8] > 128) {
+      number |= 1 << bit;
+    }
+  }
+  return number;
+}
+
+int decode_first_frame(Demuxer& demuxer, VideoDecoder& decoder, bool after_seek) {
+  AVPacket packet{};
+  AVFrame* frame = av_frame_alloc();
+  require(frame != nullptr, "allocate frame");
+  bool first_packet = true;
+  int number = -1;
+  while (demuxer(packet)) {
+    if (packet.stream_index == demuxer.video_stream_index()) {
+      if (first_packet && after_seek) {
+        require((packet.flags & AV_PKT_FLAG_KEY) != 0, "seek must start on a video key packet");
+      }
+      first_packet = false;
+      require(decoder.send(&packet), "submit video packet");
+      if (decoder.receive(frame, &demuxer)) {
+        number = frame_number(frame);
+        const int64_t relative_pts = av_rescale_q(frame->pts, demuxer.time_base(), AV_R_MICROSECONDS) - demuxer.video_start_time();
+        require(std::llabs(relative_pts - number * 40000LL) <= 1000, "decoded picture number disagrees with presentation timestamp");
+        av_packet_unref(&packet);
+        break;
+      }
+    }
+    av_packet_unref(&packet);
+  }
+  av_frame_free(&frame);
+  require(number >= 0, "no decoded frame after seek");
+  return number;
+}
+
+void test_file(const std::string& path) {
+  Demuxer demuxer(Side::Left(), "", path, nullptr, nullptr);
+  VideoDecoder decoder(Side::Left(), "", "", demuxer.video_codec_parameters(), UNSET_PEAK_LUMINANCE, nullptr, nullptr);
+  const double origin = demuxer.video_start_time() * AV_TIME_TO_SEC;
+  require(decode_first_frame(demuxer, decoder, false) == 0, "unexpected first picture");
+
+  // Non-keyframe targets, both directions, repeated seeks, and the final GOP.
+  int last_gop_picture = -1;
+  for (const double target : {3.3, 6.7, 2.4, 8.8, 0.0, 9.95}) {
+    const bool backward = true;
+    require(demuxer.seek(static_cast<float>(origin + target), backward), "backward seek");
+    decoder.flush();
+    require(decoder.next_pts() == AV_NOPTS_VALUE, "flush retained stale timestamp extrapolation");
+    const int landed = decode_first_frame(demuxer, decoder, true);
+    require(landed / 25.0 <= target + 0.005 && landed / 25.0 >= target - 2.01, "backward seek missed preceding GOP");
+    last_gop_picture = landed;
+    std::printf("PASS %s: target=%.3f picture=%d\n", path.c_str(), target, landed);
+  }
+
+  require(demuxer.seek(static_cast<float>(origin + 3.3), false), "forward seek");
+  decoder.flush();
+  const int landed = decode_first_frame(demuxer, decoder, true);
+  require(landed / 25.0 >= 3.3 - 0.005 && landed / 25.0 <= 5.31, "forward seek missed following GOP");
+
+  if (demuxer.format_name() == "mpegts") {
+    // A keyframe's DTS precedes its PTS. An exact forward seek must not
+    // skip that keyframe merely because the timestamp search uses DTS.
+    require(demuxer.seek(static_cast<float>(origin + landed / 25.0), false), "forward seek to an exact keyframe");
+    decoder.flush();
+    require(decode_first_frame(demuxer, decoder, true) == landed, "forward seek skipped the target keyframe");
+    require(!demuxer.seek(static_cast<float>(origin + 9.95), false), "forward seek after final random-access point must fail");
+    require(demuxer.seek(static_cast<float>(origin + 9.95), true), "recover from failed forward seek");
+    decoder.flush();
+    require(decode_first_frame(demuxer, decoder, true) == last_gop_picture, "last GOP remains accessible after failed seek");
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc == 1) {
+    std::puts("SKIP seek decoder tests (requires generated media; run make integration)");
+    return EXIT_SUCCESS;
+  }
+  for (int i = 1; i < argc; ++i) {
+    test_file(argv[i]);
+  }
+  return EXIT_SUCCESS;
+}

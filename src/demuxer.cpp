@@ -1,5 +1,7 @@
 #include "demuxer.h"
 #include <iostream>
+#include <algorithm>
+#include <cmath>
 #include "ffmpeg.h"
 #include "keyframe_index_probe.h"
 #include "playback_keyframe.h"
@@ -70,6 +72,7 @@ Demuxer::Demuxer(const Side& side, const std::string& demuxer_name, const std::s
 }
 
 Demuxer::~Demuxer() {
+  av_packet_unref(&seek_packet_);
   close_probe_format_context();
   avformat_close_input(&format_context_);
   av_dict_free(&demuxer_options_copy_);
@@ -151,15 +154,62 @@ AVRational Demuxer::sample_aspect_ratio(AVFrame* frame) const {
 }
 
 bool Demuxer::operator()(AVPacket& packet) {
+  if (seek_packet_.data != nullptr) {
+    av_packet_move_ref(&packet, &seek_packet_);
+    return true;
+  }
   return av_read_frame(format_context_, &packet) >= 0;
 }
 
 bool Demuxer::seek(const float position, const bool backward) {
   ScopedLogSide scoped_log_side(get_side());
 
-  int64_t seek_target = static_cast<int64_t>(position * AV_TIME_BASE);
+  av_packet_unref(&seek_packet_);
+  const int64_t seek_target = static_cast<int64_t>(static_cast<double>(position) * AV_TIME_BASE);
+  const int flags = backward ? AVSEEK_FLAG_BACKWARD : 0;
 
-  return av_seek_frame(format_context_, -1, seek_target, backward ? AVSEEK_FLAG_BACKWARD : 0) >= 0;
+  if (!keyframe_navigation_seekable_ || format_name() != "mpegts") {
+    return av_seek_frame(format_context_, -1, seek_target, flags) >= 0;
+  }
+
+  // MPEG-TS timestamp seeking can land on a dependent frame even without
+  // AVSEEK_FLAG_ANY. Resume at a video random-access packet instead.
+  const int64_t earliest = std::min(video_start_time(), container_start_time()) - AV_TIME_BASE;
+  const int64_t tolerance = std::max<int64_t>(1000, static_cast<int64_t>((std::nextafter(position, INFINITY) - position) * AV_TIME_BASE));
+  int64_t step = AV_TIME_BASE / 8;
+  // DTS may precede keyframe PTS. Begin slightly early for forward seeks so
+  // a keyframe at the requested presentation time is not skipped.
+  int64_t candidate = std::max(earliest, seek_target - (backward ? 0 : step));
+  for (;;) {
+    int result = av_seek_frame(format_context_, -1, candidate, flags);
+    if (result < 0 && candidate == earliest) {
+      result = av_seek_frame(format_context_, -1, 0, AVSEEK_FLAG_BYTE);
+    }
+    if (result >= 0) {
+      while (av_read_frame(format_context_, &seek_packet_) >= 0) {
+        if (seek_packet_.stream_index == video_stream_index_ && (seek_packet_.flags & AV_PKT_FLAG_KEY)) {
+          const int64_t pts = seek_packet_.pts != AV_NOPTS_VALUE ? seek_packet_.pts : seek_packet_.dts;
+          const int64_t pts_us = pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(pts, time_base(), AV_R_MICROSECONDS);
+          if (backward ? (candidate == earliest || (pts_us != AV_NOPTS_VALUE && pts_us <= seek_target + tolerance))
+                       : (pts_us == AV_NOPTS_VALUE || pts_us >= seek_target - tolerance)) {
+            return true;
+          }
+          av_packet_unref(&seek_packet_);
+          if (backward) {
+            break;
+          }
+          continue;
+        }
+        av_packet_unref(&seek_packet_);
+      }
+    }
+    if (!backward || candidate == earliest) {
+      return false;
+    }
+    // Search earlier only when the demuxer missed the preceding keyframe.
+    candidate = std::max(earliest, seek_target - step);
+    step *= 2;
+  }
 }
 
 bool Demuxer::seek_keyframe_owner(const float key_demuxer_seconds) {
