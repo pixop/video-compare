@@ -123,8 +123,10 @@ jobs:
           log=$(mktemp)
           trap 'rm -f "$log"' EXIT
           DYLD_PRINT_LIBRARIES=1 ./tests/test_hdr_native_display_warning 2>&1 | tee "$log"
-          sdl3_count=$(grep -E 'dyld:.*/libSDL3(-[0-9]+)?\.dylib' "$log" | sed -E 's/.*\///' | sort -u | wc -l | tr -d ' ')
-          echo "Unique libSDL3 dylibs loaded: ${sdl3_count}"
+          mapfile -t sdl3_paths < <(grep -E 'dyld:.*/libSDL3.*\.dylib' "$log" | sed -E 's/^dyld:[[:space:]]+//' | sort -u)
+          sdl3_count=${#sdl3_paths[@]}
+          echo "Unique libSDL3 dylib paths loaded: ${sdl3_count}"
+          printf '%s\n' "${sdl3_paths[@]}"
           test "${sdl3_count}" -eq 1
 
       - name: Integration tests

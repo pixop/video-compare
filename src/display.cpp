@@ -21,6 +21,7 @@
 #include "ffmpeg.h"
 #include "format_converter.h"
 #include "hdr_color.h"
+#include "hdr_native_fp16_upload.h"
 #include "sdr_rgb_difference.h"
 #include "hdr_output.h"
 #include "frame_metadata.h"
@@ -796,8 +797,13 @@ void Display::reinitialize_video_dimensions(const unsigned width, const unsigned
     delete[] right_buffer_;
     right_buffer_ = nullptr;
   }
-  hdr_upload_buffer_.reset();
-  hdr_upload_buffer_capacity_ = 0;
+  {
+    hdr_native_fp16_upload::StagingBuffer cleared;
+    cleared.data = std::move(hdr_upload_buffer_);
+    cleared.capacity_elems = hdr_upload_buffer_capacity_;
+    cleared.reset_dimensions();
+    hdr_upload_buffer_capacity_ = 0;
+  }
   left_planes_ = {nullptr, nullptr, nullptr};
   right_planes_ = {nullptr, nullptr, nullptr};
 

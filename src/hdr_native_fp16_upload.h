@@ -13,9 +13,6 @@ class RowWorkers;
 
 namespace hdr_native_fp16_upload {
 
-// Fills untouched staging slots so offset-regression tests stay deterministic.
-constexpr uint16_t kStagingUnsetSentinel = 0xBADDU;
-
 struct StagingBuffer {
   std::unique_ptr<uint16_t[]> data;
   size_t capacity_elems{0};
@@ -39,6 +36,7 @@ struct UploadView {
   uint16_t* upload_pixels{nullptr};
   int pitch_bytes{0};
   size_t element_offset{0};
+  SDL_Rect texture_destination{};
 };
 
 void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx);
@@ -46,7 +44,7 @@ void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, int out_pitc
 void render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx);
 
 // Production upload staging: grow-only buffer, conversion, SDL upload pointer/pitch.
-UploadView stage_region(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, bool tight_roi, const UploadContext& ctx,
-                        const AVFrame* subtract_from = nullptr);
+UploadView stage_region(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_destination, bool tight_roi,
+                        const UploadContext& ctx, const AVFrame* subtract_from = nullptr);
 
 }  // namespace hdr_native_fp16_upload
