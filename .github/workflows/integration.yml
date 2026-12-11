@@ -166,7 +166,19 @@ jobs:
           uname -s -m
           echo "MSYSTEM=${MSYSTEM}"
           g++ --version | head -1
-          ffmpeg -version | head -1
+          command -v ffmpeg
+          # Print full version without a pipe; if Windows cannot load FFmpeg,
+          # show dependency diagnostics and preserve its actual failure status.
+          if ffmpeg -version; then
+            :
+          else
+            status=$?
+            echo "FFmpeg failed to start (exit ${status})" >&2
+            pacman -Q mingw-w64-ucrt-x86_64-ffmpeg
+            cygcheck "$(command -v ffmpeg)" || true
+            objdump -p "$(command -v ffmpeg)" | grep 'DLL Name' || true
+            exit "${status}"
+          fi
           pkg-config --modversion sdl3
           pkg-config --modversion sdl3-ttf
           command -v timeout
