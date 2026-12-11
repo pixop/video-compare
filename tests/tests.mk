@@ -90,7 +90,7 @@ tests/test_hdr_native_upload_staging$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_hdr_luminance_metrics$(EXE): src/hdr_luminance_metrics.o src/hdr_color.o src/hdr_metadata.o src/core_types.o
 tests/test_hdr_luminance_metrics$(EXE): TEST_LIBS = $(LDLIBS)
 
-tests/test_hdr_luminance_waveform$(EXE): src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_color.o src/hdr_metadata.o src/core_types.o
+tests/test_hdr_luminance_waveform$(EXE): src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_luminance_scope_row.o src/hdr_color.o src/hdr_metadata.o src/core_types.o
 tests/test_hdr_luminance_waveform$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_hdr_luminance_histogram$(EXE): src/hdr_luminance_histogram.o src/hdr_luminance_scope_row.o src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_color.o src/hdr_metadata.o src/core_types.o
