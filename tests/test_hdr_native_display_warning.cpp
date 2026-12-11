@@ -34,6 +34,10 @@ int main() {
   if (!check(inactive.display_output_may_clip(), "HDR-inactive display must request clip warning")) {
     return EXIT_FAILURE;
   }
+  const hdr_output::NativeHdrInactiveWarningLayout centered = hdr_output::layout_inactive_display_warning(800, 220, 48);
+  if (!check(centered.text_x == 290.f && centered.fill_w == 228.f, "warning layout must center label with padding")) {
+    return EXIT_FAILURE;
+  }
 
   SDL_IOStream* io1 = SDL_IOFromConstMem(SOURCE_CODE_PRO_REGULAR_TTF, SOURCE_CODE_PRO_REGULAR_TTF_LEN);
   SDL_IOStream* io2 = SDL_IOFromConstMem(SOURCE_CODE_PRO_REGULAR_TTF, SOURCE_CODE_PRO_REGULAR_TTF_LEN);

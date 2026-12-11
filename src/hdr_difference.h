@@ -3,6 +3,7 @@
 #include "difference_view.h"
 #include "hdr_color.h"
 #include <cstdint>
+#include <string>
 
 extern "C" {
 #include <libavutil/pixfmt.h>

@@ -328,13 +328,16 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
           test "$(uname -m)" = arm64
-          brew install ffmpeg sdl3 sdl3_ttf
+          brew install llvm ffmpeg sdl3 sdl3_ttf
+          llvm_cxx="$(brew --prefix llvm)/bin/clang++"
+          "$llvm_cxx" --version
+          echo "LLVM_CXX=$llvm_cxx" >> "$GITHUB_ENV"
 
       - name: Build
-        run: make -j$(sysctl -n hw.ncpu)
+        run: make CXX="$LLVM_CXX" -j$(sysctl -n hw.ncpu)
 
       - name: Run unit tests
-        run: make check
+        run: make CXX="$LLVM_CXX" check
 
       - name: Verify build output
         run: |

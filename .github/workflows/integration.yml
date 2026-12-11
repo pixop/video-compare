@@ -100,26 +100,44 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
           test "$(uname -m)" = arm64
-          brew install ffmpeg sdl3 sdl3_ttf pkg-config
+          brew install llvm ffmpeg sdl3 sdl3_ttf pkg-config
+          llvm_cxx="$(brew --prefix llvm)/bin/clang++"
+          "$llvm_cxx" --version
+          echo "LLVM_CXX=$llvm_cxx" >> "$GITHUB_ENV"
 
       - name: Environment
         run: |
           uname -s -m
           echo "HOMEBREW_PREFIX=${HOMEBREW_PREFIX:-}"
-          g++ --version | head -1
+          "$LLVM_CXX" --version
           ffmpeg -version | head -1
           pkg-config --modversion sdl3
           pkg-config --modversion sdl3-ttf
           command -v timeout || echo "timeout not installed (optional)"
 
       - name: Build
-        run: make -j"$(sysctl -n hw.ncpu)"
+        run: make CXX="$LLVM_CXX" -j"$(sysctl -n hw.ncpu)"
 
       - name: Unit tests
-        run: make check
+        run: make CXX="$LLVM_CXX" check
+
+      - name: HDR native display warning (single SDL3 runtime)
+        run: |
+          set -eu
+          set -o pipefail
+          log=$(mktemp)
+          sdl3_list=$(mktemp)
+          trap 'rm -f "$log" "$sdl3_list"' EXIT
+          DYLD_PRINT_LIBRARIES=1 ./tests/test_hdr_native_display_warning 2>&1 | tee "$log"
+          grep -F 'PASS HDR native display warning cache and display_output_may_clip' "$log"
+          grep -oE '/[^ ]+/libSDL3[^/]*\.dylib' "$log" | grep -v 'SDL3_ttf' | sort -u > "$sdl3_list" || true
+          sdl3_count=$(wc -l < "$sdl3_list" | tr -d ' ')
+          echo "Unique core libSDL3 dylib paths loaded: ${sdl3_count}"
+          cat "$sdl3_list"
+          test "${sdl3_count}" -eq 1
 
       - name: Integration tests
-        run: make integration
+        run: make CXX="$LLVM_CXX" integration
 
   integration-windows:
     runs-on: windows-2025
@@ -141,6 +159,7 @@ jobs:
             gcc:p
             make:p
             ffmpeg:p
+            curl:p
             sdl3:p
             sdl3-ttf:p
             pkgconf:p
@@ -152,7 +171,19 @@ jobs:
           uname -s -m
           echo "MSYSTEM=${MSYSTEM}"
           g++ --version | head -1
-          ffmpeg -version | head -1
+          command -v ffmpeg
+          # Print full version without a pipe; if Windows cannot load FFmpeg,
+          # show dependency diagnostics and preserve its actual failure status.
+          if ffmpeg -version; then
+            :
+          else
+            status=$?
+            echo "FFmpeg failed to start (exit ${status})" >&2
+            pacman -Q mingw-w64-ucrt-x86_64-ffmpeg
+            cygcheck "$(command -v ffmpeg)" || true
+            objdump -p "$(command -v ffmpeg).exe" | grep 'DLL Name' || true
+            exit "${status}"
+          fi
           pkg-config --modversion sdl3
           pkg-config --modversion sdl3-ttf
           command -v timeout

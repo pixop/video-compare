@@ -7,6 +7,8 @@ extern "C" {
 #include "frame_metadata.h"
 #include "hdr_difference.h"
 #include "hdr_luminance_metrics.h"
+#include "hdr_native_fp16_upload.h"
+#include "hdr_native_upload_staging.h"
 #include "string_utils.h"
 
 namespace {
@@ -52,75 +54,40 @@ AVFrame* Display::capture_native_hdr_screenshot() {
 }
 
 void Display::upload_native_hdr_region(const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect, const AVFrame* subtract_from) {
-  constexpr int channels = 4;
-  // SDL_UpdateTexture copies the region before return, so both sides can reuse the same buffer.
-  if (!hdr_upload_buffer_) {
-    hdr_upload_buffer_.reset(new uint16_t[static_cast<size_t>(video_width_) * video_height_ * channels]);
-  }
-  auto* buffer = hdr_upload_buffer_.get();
-  const int pitch = video_width_ * channels * sizeof(uint16_t);
-  if (subtract_from) {
-    render_hdr_difference_region(*subtract_from, frame, buffer, pitch, roi);
-  } else {
-    convert_hdr_region(frame, buffer, pitch, roi);
-  }
-  const auto offset = (static_cast<size_t>(roi.y) * video_width_ + roi.x) * channels;
-  update_texture(&texture_rect, buffer + offset, pitch, subtract_from ? "update (native HDR difference)" : "update (native HDR scRGB)");
+  const bool tight_roi = hdr_native_upload_staging::roi_tight_staging_enabled();
+  hdr_native_fp16_upload::UploadContext ctx;
+  ctx.scrgb_content_white_nits = scrgb_content_white_nits_;
+  ctx.sdr_white_nits = sdr_white_nits_;
+  ctx.diff_mode = diff_mode_;
+  ctx.diff_luma_only = diff_luma_only_;
+  ctx.sdr_lut = &sdr_hdr_upload_lut_;
+  ctx.row_workers = &row_workers_;
+  hdr_native_fp16_upload::StagingBuffer staging;
+  staging.data = std::move(hdr_upload_buffer_);
+  staging.capacity_elems = hdr_upload_buffer_capacity_;
+  const auto prepared = hdr_native_fp16_upload::prepare_texture_upload(staging, video_width_, video_height_, frame, roi, texture_rect, tight_roi, ctx, subtract_from);
+  hdr_upload_buffer_ = std::move(staging.data);
+  hdr_upload_buffer_capacity_ = staging.capacity();
+  update_texture(&prepared.sdl.destination, prepared.sdl.pixels, prepared.sdl.pitch_bytes, subtract_from ? "update (native HDR difference)" : "update (native HDR scRGB)");
 }
 
-void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi) {
-  const auto trc = frame.color_trc;
-  const auto primaries = frame.color_primaries;
-  const float scrgb_white = scrgb_content_white_nits_;
-  const auto convert_row = hdr_color::select_hdr_upload_row(trc);
-  const auto* sdr_lut = convert_row ? nullptr : sdr_hdr_upload_lut_.select(trc, primaries, scrgb_white, sdr_white_nits_);
-  row_workers_.run_dynamic(
-      roi.h,
-      [=, &frame](const int start_row, const int end_row) {
-        for (int y = start_row; y < end_row; ++y) {
-          const uint16_t* in_row = reinterpret_cast<const uint16_t*>(frame.data[0] + roi.x * 6 + frame.linesize[0] * (roi.y + y));
-          uint16_t* out_row = reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(out_pixels) + out_pitch_bytes * (roi.y + y) + roi.x * 8);
-
-          if (convert_row) {
-            convert_row(in_row, out_row, roi.w, scrgb_white);
-            continue;
-          }
-          if (sdr_lut) {
-            hdr_color::SdrUploadLut::convert_row(in_row, out_row, roi.w, *sdr_lut);
-            continue;
-          }
-          for (int x = 0; x < roi.w; ++x) {
-            const std::array<float, 3> scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(in_row[0], in_row[1], in_row[2], trc, scrgb_white, hdr_color::kHlgReferencePeakNits, sdr_white_nits_, primaries);
-            out_row[x * 4 + 0] = hdr_color::float_to_fp16(scrgb[0]);
-            out_row[x * 4 + 1] = hdr_color::float_to_fp16(scrgb[1]);
-            out_row[x * 4 + 2] = hdr_color::float_to_fp16(scrgb[2]);
-            out_row[x * 4 + 3] = hdr_color::float_to_fp16(1.0F);
-            in_row += 3;
-          }
-        }
-      },
-      suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
+void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer) {
+  hdr_native_fp16_upload::UploadContext ctx;
+  ctx.scrgb_content_white_nits = scrgb_content_white_nits_;
+  ctx.sdr_white_nits = sdr_white_nits_;
+  ctx.sdr_lut = &sdr_hdr_upload_lut_;
+  ctx.row_workers = &row_workers_;
+  hdr_native_fp16_upload::convert_hdr_region(frame, out_pixels, out_pitch_bytes, roi, tight_roi_buffer, ctx);
 }
 
-void Display::render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, const int out_pitch_bytes, const SDL_Rect& roi) {
-  const auto left_trc = left.color_trc;
-  const auto right_trc = right.color_trc;
-  const hdr_difference::Settings settings{
-      diff_mode_, diff_luma_only_,
-      diff_mode_ == DiffMode::LegacyAbs ? hdr_difference::kWhiteDeltaNits : hdr_difference::estimate_white_delta_nits(left, right, left_trc, right_trc, diff_luma_only_, sdr_white_nits_),
-      sdr_white_nits_, left.color_primaries, right.color_primaries,
-  };
-  row_workers_.run_dynamic(
-      roi.h,
-      [&](const int start_row, const int end_row) {
-        for (int y = roi.y + start_row; y < roi.y + end_row; ++y) {
-          const auto* l = reinterpret_cast<const uint16_t*>(left.data[0] + y * left.linesize[0]) + roi.x * 3;
-          const auto* r = reinterpret_cast<const uint16_t*>(right.data[0] + y * right.linesize[0]) + roi.x * 3;
-          auto* dst = output + y * (out_pitch_bytes / sizeof(uint16_t)) + roi.x * 4;
-          hdr_difference::write_row(l, r, dst, roi.w, left_trc, right_trc, settings);
-        }
-      },
-      suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
+void Display::render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer) {
+  hdr_native_fp16_upload::UploadContext ctx;
+  ctx.scrgb_content_white_nits = scrgb_content_white_nits_;
+  ctx.sdr_white_nits = sdr_white_nits_;
+  ctx.diff_mode = diff_mode_;
+  ctx.diff_luma_only = diff_luma_only_;
+  ctx.row_workers = &row_workers_;
+  hdr_native_fp16_upload::render_hdr_difference_region(left, right, output, out_pitch_bytes, roi, tight_roi_buffer, ctx);
 }
 
 static std::string format_native_hdr_pixel(const AVFrame* frame, const int x, const int y, const float sdr_white_nits, hdr_color::HdrRgb48PixelPhotometry& photometry_out) {

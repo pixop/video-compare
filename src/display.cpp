@@ -21,6 +21,7 @@
 #include "ffmpeg.h"
 #include "format_converter.h"
 #include "hdr_color.h"
+#include "hdr_native_fp16_upload.h"
 #include "sdr_rgb_difference.h"
 #include "hdr_output.h"
 #include "frame_metadata.h"
@@ -796,7 +797,13 @@ void Display::reinitialize_video_dimensions(const unsigned width, const unsigned
     delete[] right_buffer_;
     right_buffer_ = nullptr;
   }
-  hdr_upload_buffer_.reset();
+  {
+    hdr_native_fp16_upload::StagingBuffer cleared;
+    cleared.data = std::move(hdr_upload_buffer_);
+    cleared.capacity_elems = hdr_upload_buffer_capacity_;
+    cleared.reset_dimensions();
+    hdr_upload_buffer_capacity_ = 0;
+  }
   left_planes_ = {nullptr, nullptr, nullptr};
   right_planes_ = {nullptr, nullptr, nullptr};
 
@@ -3218,18 +3225,13 @@ void Display::render_native_hdr_display_warning() {
   if (warning_text.texture() == nullptr) {
     return;
   }
-  const float pad = 4.0F;
+  const hdr_output::NativeHdrInactiveWarningLayout layout =
+      hdr_output::layout_inactive_display_warning(drawable_width_, warning_text.width(), warning_text.height(), WARNING_HORIZONTAL_MARGIN);
   SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA);
-  SDL_FRect fill_rect_f = {static_cast<float>(drawable_width_ / 2 - warning_text.width() / 2) - pad,
-                           pad,
-                           static_cast<float>(warning_text.width()) + 2.0F * pad,
-                           static_cast<float>(warning_text.height()) + 2.0F * pad};
+  const SDL_FRect fill_rect_f{layout.fill_x, layout.fill_y, layout.fill_w, layout.fill_h};
   SDL_RenderFillRect(renderer_, &fill_rect_f);
   SDL_SetTextureAlphaMod(warning_text.texture(), SDL_ALPHA_OPAQUE);
-  SDL_FRect text_rect_f = {static_cast<float>(drawable_width_ / 2 - warning_text.width() / 2),
-                           pad + 2.0F,
-                           static_cast<float>(warning_text.width()),
-                           static_cast<float>(warning_text.height())};
+  const SDL_FRect text_rect_f{layout.text_x, layout.text_y, static_cast<float>(warning_text.width()), static_cast<float>(warning_text.height())};
   SDL_RenderTexture(renderer_, warning_text.texture(), nullptr, &text_rect_f);
 }
 

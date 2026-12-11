@@ -119,6 +119,68 @@ static int test_rejects_retrograde_sequence() {
   return EXIT_SUCCESS;
 }
 
+static int test_playing_result_age_rejects_stale_raster() {
+  hdr_scope_job::NativeHdrWaveformResult result;
+  result.ok = true;
+  result.epoch = 1;
+  result.submit_seq = 3;
+  result.left_key = "L0";
+  result.right_key = "R0";
+  result.completed_at_us = 1'000'000;
+  auto acceptance = make_acceptance(true, 1, 2, "L10", "R10", 1'350'000);
+  acceptance.playing_max_result_age_us = 200'000;
+  if (hdr_scope_job::accept_native_hdr_waveform_result(result, acceptance)) {
+    return fail("playing age gate must drop results older than playing_max_result_age_us");
+  }
+  acceptance.now_us = 1'150'000;
+  if (!hdr_scope_job::accept_native_hdr_waveform_result(result, acceptance)) {
+    return fail("playing age gate must accept fresh results within the limit");
+  }
+  return EXIT_SUCCESS;
+}
+
+static int test_playing_result_age_zero_keeps_late_raster() {
+  hdr_scope_job::NativeHdrWaveformResult result;
+  result.ok = true;
+  result.epoch = 1;
+  result.submit_seq = 8;
+  result.completed_at_us = 500'000;
+  const std::string left = "L";
+  const std::string right = "R";
+  auto acceptance = make_acceptance(true, 1, 7, left, right, 900'000);
+  acceptance.playing_max_result_age_us = 0;
+  if (!hdr_scope_job::accept_native_hdr_waveform_result(result, acceptance)) {
+    return fail("production playing_max_result_age_us=0 must keep 200ms-late rasters");
+  }
+  return EXIT_SUCCESS;
+}
+
+static int test_pause_edge_submit_policy() {
+  if (!hdr_scope_job::native_hdr_submit_allowed(true, false, true, true)) {
+    return fail("pause edge must allow submit even when scope bitmap unchanged");
+  }
+  if (hdr_scope_job::native_hdr_submit_allowed(true, false, false, false)) {
+    return fail("without pause edge, interval gate must block submit");
+  }
+  return EXIT_SUCCESS;
+}
+
+static int test_paused_submit_once_then_reject_unchanged_polls() {
+  if (!hdr_scope_job::native_hdr_submit_allowed(true, false, true, true)) {
+    return fail("pause edge with interval open must force one submission");
+  }
+  if (hdr_scope_job::native_hdr_submit_allowed(true, false, false, true)) {
+    return fail("unchanged paused polls must not submit when interval gate is open");
+  }
+  if (!hdr_scope_job::native_hdr_submit_allowed(true, false, true, true)) {
+    return fail("forward step must force another submission with interval open");
+  }
+  if (hdr_scope_job::native_hdr_submit_allowed(true, false, false, true)) {
+    return fail("unchanged paused polls after forward step must not resubmit");
+  }
+  return EXIT_SUCCESS;
+}
+
 static int test_60fps_simulation_with_200ms_raster() {
   const uint64_t epoch = 1;
   uint64_t last_applied = 0;
@@ -190,6 +252,18 @@ int main() {
     return EXIT_FAILURE;
   }
   if (test_60fps_simulation_with_200ms_raster() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_playing_result_age_rejects_stale_raster() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_playing_result_age_zero_keeps_late_raster() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_pause_edge_submit_policy() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_paused_submit_once_then_reject_unchanged_polls() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   std::cout << "test_hdr_native_scope_acceptance: OK\n";
