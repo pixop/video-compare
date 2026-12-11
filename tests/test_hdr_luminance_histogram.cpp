@@ -998,8 +998,14 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
   ctx.row_workers = &upload_pool;
   const SDL_Rect roi{0, 0, kWidth, kHeight};
   std::atomic<uint64_t> sink{0};
+  struct StageSample {
+    int64_t elapsed_us{0};
+    std::chrono::steady_clock::time_point begin{};
+    std::chrono::steady_clock::time_point end{};
+  };
   const auto stage_pair = [&]() {
-    const auto t0 = std::chrono::steady_clock::now();
+    StageSample sample;
+    sample.begin = std::chrono::steady_clock::now();
     const auto left_view = hdr_native_fp16_upload::stage_region(staging, kWidth, kHeight, *left.frame, roi, false, ctx);
     const auto right_view = hdr_native_fp16_upload::stage_region(staging, kWidth, kHeight, *right.frame, roi, false, ctx);
     if (left_view.upload_pixels != nullptr) {
@@ -1008,7 +1014,9 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
     if (right_view.upload_pixels != nullptr) {
       sink.fetch_add(right_view.upload_pixels[0], std::memory_order_relaxed);
     }
-    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    sample.end = std::chrono::steady_clock::now();
+    sample.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(sample.end - sample.begin).count();
+    return sample;
   };
   const auto scope_job = [&](int64_t& histogram_us) {
     std::vector<uint8_t> rgb;
@@ -1039,9 +1047,16 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
   std::atomic<bool> run{true};
   std::vector<int64_t> pair_us;
   std::vector<int64_t> histogram_us;
+  std::chrono::steady_clock::time_point staging_begin{};
+  std::chrono::steady_clock::time_point staging_end{};
   std::thread staging_thread([&]() {
     while (run.load(std::memory_order_relaxed)) {
-      pair_us.push_back(stage_pair());
+      const StageSample sample = stage_pair();
+      if (pair_us.empty()) {
+        staging_begin = sample.begin;
+      }
+      staging_end = sample.end;
+      pair_us.push_back(sample.elapsed_us);
     }
   });
   std::thread scope_thread([&]() {
@@ -1066,13 +1081,15 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
       histogram_us.push_back(sample);
     }
   });
-  const auto window_start = std::chrono::steady_clock::now();
   std::this_thread::sleep_for(std::chrono::milliseconds(kWindowMs));
   run.store(false, std::memory_order_relaxed);
   staging_thread.join();
   scope_thread.join();
   ContentionWindow window;
-  window.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - window_start).count();
+  // pairs/s uses the same interval that counted staging pairs: first counted pair through the last, including the in-flight pair after the stop flag. Scope-thread join and pool release stay outside this interval.
+  if (!pair_us.empty()) {
+    window.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(staging_end - staging_begin).count();
+  }
   window.staging_pairs = static_cast<int64_t>(pair_us.size());
   window.staging_p95_us = percentile_us(pair_us, 0.95);
   window.scope_jobs = static_cast<int>(histogram_us.size());
@@ -1102,6 +1119,7 @@ int run_contention() {
   std::cout << "HDR histogram playback contention (two 3840x2160 panes)\n";
   std::cout << "upload=stage_region full-frame scRGB, one warmed buffer, display-equivalent RowWorkers size=" << upload_pool.size() << "\n";
   std::cout << "scope=512x256 panes, waveform then histogram when F1+F3, submit interval 250 ms, window 3000 ms, repeats=2 alternating serial then parallel\n";
+  std::cout << "pairs/s elapsed=first counted staging pair through last counted pair, excluding scope-thread shutdown\n";
   std::cout << "compiler=" << __VERSION__ << " hc=" << std::thread::hardware_concurrency() << "\n";
   for (const auto& c : cases) {
     FrameHolder left(kWidth, kHeight, c.trc, c.primaries);
