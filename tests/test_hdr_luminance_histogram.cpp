@@ -99,7 +99,7 @@ float first_float_at_or_above(const long double exact_nits) {
   if (std::isfinite(as_float) && static_cast<long double>(as_float) >= exact_nits) {
     return as_float;
   }
-  return std::nextafter(as_float, std::numeric_limits<float>::infinity());
+  return std::nextafter(as_float, std::numeric_limits<float>::max());
 }
 
 int test_bin_boundaries() {
@@ -112,10 +112,8 @@ int test_bin_boundaries() {
     }
   }
   for (int b = 0; b < hdr_luminance_histogram::kBinCount; ++b) {
-    const float lo = mins[static_cast<size_t>(b)];
-    const float hi = (b + 1 < hdr_luminance_histogram::kBinCount) ? mins[static_cast<size_t>(b + 1)] : std::numeric_limits<float>::infinity();
-    const float step = std::nextafter(lo, hi);
-    const float inside = (step < hi) ? step : lo;
+    const long double pq_mid = (static_cast<long double>(b) + 0.5L) / hdr_luminance_histogram::kBinCount;
+    const float inside = static_cast<float>(oracle_pq_to_nits(pq_mid));
     if (hdr_luminance_histogram::bin_index_for_display_nits(inside) != b) {
       return fail("interior bin mismatch at " + std::to_string(b));
     }

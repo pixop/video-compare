@@ -40,7 +40,7 @@ float first_float_at_or_above_nits(const long double exact_nits) {
   if (std::isfinite(as_float) && static_cast<long double>(as_float) >= exact_nits) {
     return as_float;
   }
-  return std::nextafter(as_float, std::numeric_limits<float>::infinity());
+  return std::nextafter(as_float, std::numeric_limits<float>::max());
 }
 
 std::array<float, kBinCount> build_bin_min_nits() {
