@@ -90,21 +90,33 @@ float independent_bt2020_y_hlg(const uint16_t r, const uint16_t g, const uint16_
   return hdr_luminance_scope_row::hlg_scene_luminance_to_display_nits(y_scene);
 }
 
+// Smallest finite float that is not below the exact nits value. Nearest-even cast is not this threshold.
+float first_float_at_or_above(const long double exact_nits) {
+  if (exact_nits <= 0.0L) {
+    return 0.0F;
+  }
+  const float as_float = static_cast<float>(exact_nits);
+  if (std::isfinite(as_float) && static_cast<long double>(as_float) >= exact_nits) {
+    return as_float;
+  }
+  return std::nextafter(as_float, std::numeric_limits<float>::infinity());
+}
+
 int test_bin_boundaries() {
   hdr_color::ensure_pq_rgb48_lut_initialized();
   const auto& mins = hdr_luminance_histogram::bin_min_nits_inclusive();
   for (int i = 0; i < hdr_luminance_histogram::kBinCount; ++i) {
     const long double expected = oracle_pq_to_nits(static_cast<long double>(i) / static_cast<long double>(hdr_luminance_histogram::kBinCount));
-    if (std::fabs(static_cast<double>(expected - mins[static_cast<size_t>(i)])) > 0.05) {
-      return fail("bin min nits mismatch at " + std::to_string(i));
+    if (mins[static_cast<size_t>(i)] != first_float_at_or_above(expected)) {
+      return fail("bin min must be the first float at or above the exact PQ edge at " + std::to_string(i));
     }
   }
   for (int b = 0; b < hdr_luminance_histogram::kBinCount; ++b) {
-    const long double pq0 = static_cast<long double>(b) / static_cast<long double>(hdr_luminance_histogram::kBinCount);
-    const long double pq1 = static_cast<long double>(b + 1) / static_cast<long double>(hdr_luminance_histogram::kBinCount);
-    const long double pq_mid = (pq0 + pq1) * 0.5L;
-    const long double nits = oracle_pq_to_nits(pq_mid);
-    if (hdr_luminance_histogram::bin_index_for_display_nits(static_cast<float>(nits)) != b) {
+    const float lo = mins[static_cast<size_t>(b)];
+    const float hi = (b + 1 < hdr_luminance_histogram::kBinCount) ? mins[static_cast<size_t>(b + 1)] : std::numeric_limits<float>::infinity();
+    const float step = std::nextafter(lo, hi);
+    const float inside = (step < hi) ? step : lo;
+    if (hdr_luminance_histogram::bin_index_for_display_nits(inside) != b) {
       return fail("interior bin mismatch at " + std::to_string(b));
     }
   }
@@ -117,26 +129,24 @@ int test_bin_boundaries() {
   if (hdr_luminance_histogram::bin_index_for_display_nits(20000.0F) != 255) {
     return fail("above range bin");
   }
-  const float boundary = static_cast<float>(oracle_pq_to_nits(1.0L / static_cast<long double>(hdr_luminance_histogram::kBinCount)));
-  if (hdr_luminance_histogram::bin_index_for_display_nits(boundary - 1e-4F) != 0) {
-    return fail("lower side of first interior boundary");
-  }
-  if (hdr_luminance_histogram::bin_index_for_display_nits(boundary) != 1) {
-    return fail("upper-bin tie at interior boundary");
-  }
   for (int edge = 1; edge < hdr_luminance_histogram::kBinCount; ++edge) {
     const long double pq_edge = static_cast<long double>(edge) / static_cast<long double>(hdr_luminance_histogram::kBinCount);
-    const float at_edge = static_cast<float>(oracle_pq_to_nits(pq_edge));
-    const float below = std::nextafter(at_edge, 0.0F);
-    const float above = std::nextafter(at_edge, std::numeric_limits<float>::infinity());
-    if (hdr_luminance_histogram::bin_index_for_display_nits(below) != edge - 1) {
-      return fail("float below interior PQ edge must stay in lower bin at edge " + std::to_string(edge));
+    const long double exact = oracle_pq_to_nits(pq_edge);
+    const float upper = first_float_at_or_above(exact);
+    const float lower = std::nextafter(upper, 0.0F);
+    if (!(static_cast<long double>(lower) < exact) || !(static_cast<long double>(upper) >= exact)) {
+      return fail("bounding floats must bracket the exact PQ edge at " + std::to_string(edge));
     }
-    if (hdr_luminance_histogram::bin_index_for_display_nits(at_edge) != edge) {
-      return fail("float at interior PQ edge must use upper bin at edge " + std::to_string(edge));
+    if (hdr_luminance_histogram::bin_index_for_display_nits(lower) != edge - 1) {
+      return fail("float below exact PQ edge must stay in the lower bin at edge " + std::to_string(edge));
     }
-    if (hdr_luminance_histogram::bin_index_for_display_nits(above) != edge) {
-      return fail("float above interior PQ edge must stay in upper bin at edge " + std::to_string(edge));
+    if (hdr_luminance_histogram::bin_index_for_display_nits(upper) != edge) {
+      return fail("first float at or above exact PQ edge must use the upper bin at edge " + std::to_string(edge));
+    }
+    const float nearest = static_cast<float>(exact);
+    const int nearest_bin = (static_cast<long double>(nearest) < exact) ? (edge - 1) : edge;
+    if (hdr_luminance_histogram::bin_index_for_display_nits(nearest) != nearest_bin) {
+      return fail("nearest float is not automatically the upper bin at edge " + std::to_string(edge));
     }
   }
   return EXIT_SUCCESS;
@@ -234,6 +244,64 @@ int test_roi_independent_of_size() {
   return EXIT_SUCCESS;
 }
 
+int test_native_padding_excluded() {
+  FrameHolder frame(32, 32, AVCOL_TRC_SMPTE2084);
+  frame.fill_neutral_pq(10.0F);
+  uint16_t* row = reinterpret_cast<uint16_t*>(frame.frame->data[0]);
+  const uint16_t bright = pq_sample(4000.0F);
+  row[0] = bright;
+  row[1] = bright;
+  row[2] = bright;
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(32, 32, 0, 0, 32, 32);
+  hdr_luminance_histogram::PaneHistogram pane;
+  hdr_luminance_histogram::accumulate_pane_histogram(*frame.frame, horizon, ConversionFit::Native, 8, 8, AVCOL_TRC_SMPTE2084, pane);
+  if (pane.valid_total != 64) {
+    return fail("native padding must be excluded from the histogram count");
+  }
+  const int bright_bin = hdr_luminance_histogram::bin_index_for_display_nits(4000.0F);
+  if (pane.bins[static_cast<size_t>(bright_bin)] != 0) {
+    return fail("bright padding pixel must not enter a histogram bin");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_transfer_accumulation() {
+  hdr_color::ensure_pq_rgb48_lut_initialized();
+  hdr_color::ensure_hlg_rgb48_lut_initialized();
+  const struct Case {
+    AVColorTransferCharacteristic trc;
+    AVColorPrimaries primaries;
+    uint16_t sample;
+  } cases[] = {
+      {AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020, pq_sample(120.0F)},
+      {AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020, static_cast<uint16_t>(std::lround(0.5F * 65535.0F))},
+      {AVCOL_TRC_BT709, AVCOL_PRI_BT709, static_cast<uint16_t>(std::lround(0.4F * 65535.0F))},
+  };
+  for (const Case& c : cases) {
+    FrameHolder frame(2, 2, c.trc, c.primaries);
+    for (int y = 0; y < 2; ++y) {
+      uint16_t* row = reinterpret_cast<uint16_t*>(frame.frame->data[0] + y * frame.frame->linesize[0]);
+      for (int x = 0; x < 2; ++x) {
+        row[x * 3 + 0] = c.sample;
+        row[x * 3 + 1] = c.sample;
+        row[x * 3 + 2] = c.sample;
+      }
+    }
+    const auto photo = hdr_color::hdr_rgb48_pixel_photometry(c.sample, c.sample, c.sample, c.trc, hdr_color::kHlgReferencePeakNits, hdr_color::kDefaultSdrWhiteNits, c.primaries);
+    if (!photo.valid) {
+      return fail("transfer photometry oracle");
+    }
+    const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(2, 2, 0, 0, 2, 2);
+    hdr_luminance_histogram::PaneHistogram pane;
+    hdr_luminance_histogram::accumulate_pane_histogram(*frame.frame, horizon, ConversionFit::Stretch, 2, 2, c.trc, pane);
+    const int bin = hdr_luminance_histogram::bin_index_for_display_nits(photo.y_bt2020_nits);
+    if (pane.valid_total != 4 || pane.bins[static_cast<size_t>(bin)] != 4) {
+      return fail(std::string("histogram bins must match photometry for ") + hdr_color::native_hdr_transfer_label(c.trc));
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_scalar_baseline_matches_optimized() {
   FrameHolder frame(17, 13, AVCOL_TRC_SMPTE2084);
   for (int y = 0; y < frame.frame->height; ++y) {
@@ -320,7 +388,12 @@ int run_benchmark() {
       if (scalar_left.bins != opt_left.bins || scalar_right.bins != opt_right.bins) {
         return fail("benchmark paths disagree on bins");
       }
-      std::cout << size[0] << "x" << size[1] << " " << c.label << " scalar_median_us=" << median_us(scalar_us) << " optimized_median_us=" << median_us(opt_us) << "\n";
+      const auto spread = [](const std::vector<int64_t>& samples) {
+        const auto mm = std::minmax_element(samples.begin(), samples.end());
+        return std::to_string(*mm.second - *mm.first);
+      };
+      std::cout << size[0] << "x" << size[1] << " " << c.label << " scalar_median_us=" << median_us(scalar_us) << " scalar_spread_us=" << spread(scalar_us)
+                << " optimized_median_us=" << median_us(opt_us) << " optimized_spread_us=" << spread(opt_us) << "\n";
     }
   }
   return EXIT_SUCCESS;
@@ -342,6 +415,12 @@ int main(const int argc, char** argv) {
     return EXIT_FAILURE;
   }
   if (test_roi_independent_of_size() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_native_padding_excluded() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_transfer_accumulation() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   if (test_shared_percent_ceiling() != EXIT_SUCCESS) {

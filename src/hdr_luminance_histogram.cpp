@@ -43,14 +43,10 @@ float first_float_at_or_above_nits(const long double exact_nits) {
   return std::nextafter(as_float, std::numeric_limits<float>::infinity());
 }
 
-std::array<float, kBinCount>& bin_min_nits_mutable() {
-  static std::array<float, kBinCount> table{};
-  static bool init = false;
-  if (!init) {
-    for (int i = 0; i < kBinCount; ++i) {
-      table[static_cast<size_t>(i)] = first_float_at_or_above_nits(pq_bin_code_to_nits(i));
-    }
-    init = true;
+std::array<float, kBinCount> build_bin_min_nits() {
+  std::array<float, kBinCount> table{};
+  for (int i = 0; i < kBinCount; ++i) {
+    table[static_cast<size_t>(i)] = first_float_at_or_above_nits(pq_bin_code_to_nits(i));
   }
   return table;
 }
@@ -250,7 +246,8 @@ void accumulate_bounds(const AVFrame& frame, const ConversionFit fit, const int 
 }  // namespace
 
 const std::array<float, kBinCount>& bin_min_nits_inclusive() {
-  return bin_min_nits_mutable();
+  static const std::array<float, kBinCount> table = build_bin_min_nits();
+  return table;
 }
 
 int bin_index_for_display_nits(float nits) {
@@ -260,7 +257,7 @@ int bin_index_for_display_nits(float nits) {
   if (nits <= 0.0F) {
     return 0;
   }
-  const auto& mins = bin_min_nits_mutable();
+  const auto& mins = bin_min_nits_inclusive();
   int lo = 0;
   int hi = kBinCount - 1;
   while (lo < hi) {

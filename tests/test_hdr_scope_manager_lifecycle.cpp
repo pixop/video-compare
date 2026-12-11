@@ -1,5 +1,7 @@
 #define SDL_MAIN_HANDLED
 #include "frame_metadata.h"
+#include "hdr_scope_job.h"
+#include "hdr_scope_waveform_result.h"
 #include "scope_manager.h"
 #include "video_frame_buffer_pool.h"
 #include <SDL3/SDL.h>
@@ -19,10 +21,14 @@ void check(const bool ok, const char* message) {
 
 AVFrame* make_rgb48(VideoFrameBufferPool& pool, const int w, const int h, const int64_t pts) {
   AVFrame* frame = av_frame_alloc();
+  frame->width = w;
+  frame->height = h;
+  frame->format = AV_PIX_FMT_RGB48LE;
   pool.allocate(frame, w, h, AV_PIX_FMT_RGB48LE);
   frame->pts = pts;
   frame->color_trc = AVCOL_TRC_SMPTE2084;
   frame->color_primaries = AVCOL_PRI_BT2020;
+  frame->color_range = AVCOL_RANGE_JPEG;
   FrameMetadata::set_filter_generation(frame, 0);
   FrameMetadata::set_key(frame, FrameMetadata::make_frame_key(frame));
   return frame;
@@ -31,12 +37,42 @@ AVFrame* make_rgb48(VideoFrameBufferPool& pool, const int w, const int h, const 
 void poll_until_applied(ScopeManager& manager, const std::string& left_key, const std::string& right_key) {
   for (int attempt = 0; attempt < 200; ++attempt) {
     const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (manager.poll_native_hdr_waveform_ready(left_key, right_key, false, now_us)) {
+    manager.poll_native_hdr_waveform_ready(left_key, right_key, false, now_us);
+    manager.render_native_hdr_waveform_if_needed();
+    const bool waveform = manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform);
+    const bool histogram = manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram);
+    if (waveform && histogram) {
       return;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   throw std::runtime_error("timed out waiting for native HDR scope result");
+}
+
+void test_dual_scope_job_produces_waveform_and_histogram() {
+  VideoFrameBufferPool pool;
+  AVFrame* left = make_rgb48(pool, 64, 64, 1);
+  AVFrame* right = make_rgb48(pool, 64, 64, 1);
+  hdr_scope_job::NativeHdrWaveformJob job;
+  job.output_mask = hdr_scope_job::kNativeHdrOutputWaveform | hdr_scope_job::kNativeHdrOutputHistogram;
+  job.roi_x = 0;
+  job.roi_y = 0;
+  job.roi_w = 64;
+  job.roi_h = 64;
+  job.fit = ConversionFit::Stretch;
+  job.left_content_w = 64;
+  job.left_content_h = 64;
+  job.right_content_w = 64;
+  job.right_content_h = 64;
+  job.pane_width = 512;
+  job.pane_height = 256;
+  check(hdr_scope_job::fill_frame_refs(job, left, right), "fill_frame_refs");
+  hdr_scope_job::NativeHdrScopeCompleted completed;
+  hdr_scope_job::compute_native_hdr_scope_job(job, completed);
+  check(completed.waveform.ok, "dual-scope job must rasterize waveform");
+  check(completed.histogram.ok, "dual-scope job must compute histogram");
+  av_frame_free(&left);
+  av_frame_free(&right);
 }
 
 void test_no_worker_until_valid_submit() {
@@ -107,6 +143,7 @@ int main() {
     return EXIT_FAILURE;
   }
   try {
+    test_dual_scope_job_produces_waveform_and_histogram();
     test_native_hdr_without_waveform_scope();
     test_no_worker_until_valid_submit();
     test_close_one_scope_while_paused_keeps_survivor_preview();

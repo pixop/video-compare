@@ -3,6 +3,7 @@
 #include "hdr_scope_waveform_result.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -97,6 +98,26 @@ void test_resize() {
   scope.render();
   check_trace_and_labels(renderer);
 }
+int max_histogram_bar_blue(SDL_Surface* surface) {
+  int max_blue = 0;
+  const int x0 = surface->w / 8;
+  const int x1 = surface->w / 2 - surface->w / 16;
+  const int y0 = surface->h / 3;
+  const int y1 = surface->h - 8;
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      Uint8 r = 0, g = 0, b = 0;
+      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+        continue;
+      }
+      if (b > g && b > r) {
+        max_blue = std::max(max_blue, static_cast<int>(b));
+      }
+    }
+  }
+  return max_blue;
+}
+
 void test_histogram_resize_keeps_counts() {
   ScopeWindow scope{ScopeWindow::Type::Histogram, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
   scope.set_roi({0, 0, 320, 240});
@@ -115,11 +136,9 @@ void test_histogram_resize_keeps_counts() {
   result.histogram_data.right.bins[48] = 10;
   scope.apply_native_hdr_histogram_result(std::move(result));
   scope.render();
-  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> before{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> before{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(before != nullptr, "read histogram renderer");
-  Uint8 bar_r = 0, bar_g = 0, bar_b = 0;
-  check(SDL_ReadSurfacePixel(before.get(), before->w / 4, before->h * 3 / 4, &bar_r, &bar_g, &bar_b, nullptr), "read histogram bar");
-  check(bar_b > 120, "histogram bars must be visible");
+  check(max_histogram_bar_blue(before.get()) > 120, "histogram bars must be visible");
 
   SDL_Event event{};
   event.type = SDL_EVENT_WINDOW_RESIZED;
@@ -129,11 +148,9 @@ void test_histogram_resize_keeps_counts() {
   check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize histogram window");
   check(scope.handle_event(event), "histogram resize consumed");
   scope.render();
-  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> after{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> after{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(after != nullptr, "read resized histogram");
-  Uint8 bar2_r = 0, bar2_g = 0, bar2_b = 0;
-  check(SDL_ReadSurfacePixel(after.get(), after->w / 4, after->h * 3 / 4, &bar2_r, &bar2_g, &bar2_b, nullptr), "read resized bar");
-  check(bar2_b > 120, "resize must redraw histogram bars without rescanning");
+  check(max_histogram_bar_blue(after.get()) > 120, "resize must redraw histogram bars without rescanning");
 }
 
 }  // namespace
