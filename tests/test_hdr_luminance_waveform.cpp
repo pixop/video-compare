@@ -1,12 +1,14 @@
 #include "hdr_color.h"
 #include "hdr_luminance_waveform.h"
 #include "hdr_luminance_waveform_slice.h"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <vector>
 extern "C" {
 #include <libavutil/imgutils.h>
 }
@@ -460,6 +462,11 @@ int test_invalid_transfer() {
   return EXIT_SUCCESS;
 }
 
+double bench_median_ms(std::vector<double> samples) {
+  std::sort(samples.begin(), samples.end());
+  return samples[samples.size() / 2];
+}
+
 int bench_4k_if_requested() {
   if (std::getenv("HDR_WAVEFORM_BENCH") == nullptr) {
     return EXIT_SUCCESS;
@@ -477,44 +484,43 @@ int bench_4k_if_requested() {
     }
     return holder;
   };
-  FrameHolder pq_left = make_frame(3840, 2160, AVCOL_TRC_SMPTE2084);
-  FrameHolder pq_right = make_frame(3840, 2160, AVCOL_TRC_SMPTE2084);
-  FrameHolder hlg_left = make_frame(3840, 2160, AVCOL_TRC_ARIB_STD_B67);
-  FrameHolder hlg_right = make_frame(3840, 2160, AVCOL_TRC_ARIB_STD_B67);
+  const struct SizeTag {
+    int w;
+    int h;
+    const char* label;
+  } sizes[] = {{1920, 1080, "1920x1080"}, {3840, 2160, "3840x2160"}};
   std::vector<uint8_t> rgb;
   hdr_luminance_waveform::HstackLayout layout;
   std::string title;
-  auto run_with_slices = [&](const AVFrame& l, const AVFrame& r, const char* tag, const int slices) {
-    set_waveform_row_slices_env(slices);
-    for (int i = 0; i < 2; ++i) {
-      hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, 3840, 2160, 3840, 2160, 0, 0, 3840, 2160, 512, 128, rgb, layout, title);
+  constexpr int kRuns = 7;
+  for (const auto& size : sizes) {
+    FrameHolder pq_left = make_frame(size.w, size.h, AVCOL_TRC_SMPTE2084);
+    FrameHolder pq_right = make_frame(size.w, size.h, AVCOL_TRC_SMPTE2084);
+    FrameHolder hlg_left = make_frame(size.w, size.h, AVCOL_TRC_ARIB_STD_B67);
+    FrameHolder hlg_right = make_frame(size.w, size.h, AVCOL_TRC_ARIB_STD_B67);
+    auto run_with_slices = [&](const AVFrame& l, const AVFrame& r, const char* tag, const int slices) {
+      set_waveform_row_slices_env(slices);
+      for (int i = 0; i < 2; ++i) {
+        hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, size.w, size.h, size.w, size.h, 0, 0, size.w, size.h, 512, 128, rgb, layout, title);
+      }
+      std::vector<double> samples;
+      samples.reserve(kRuns);
+      for (int i = 0; i < kRuns; ++i) {
+        const auto t0 = std::chrono::steady_clock::now();
+        hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, size.w, size.h, size.w, size.h, 0, 0, size.w, size.h, 512, 128, rgb, layout, title);
+        const auto t1 = std::chrono::steady_clock::now();
+        samples.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+      }
+      const std::string slice_tag = slices <= 0 ? "serial" : "slices" + std::to_string(slices);
+      const auto [min_it, max_it] = std::minmax_element(samples.begin(), samples.end());
+      std::cout << "BENCH synthetic CPU " << tag << " " << size.label << " hstack " << slice_tag << " median=" << bench_median_ms(samples) << " ms min=" << *min_it
+                << " ms max=" << *max_it << " ms\n";
+    };
+    for (const int slices : {0, 2, 4, 8}) {
+      run_with_slices(*pq_left.frame, *pq_right.frame, "PQ", slices);
+      run_with_slices(*hlg_left.frame, *hlg_right.frame, "HLG", slices);
     }
-    const auto t0 = std::chrono::steady_clock::now();
-    const int reps = 3;
-    for (int i = 0; i < reps; ++i) {
-      hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, 3840, 2160, 3840, 2160, 0, 0, 3840, 2160, 512, 128, rgb, layout, title);
-    }
-    const auto t1 = std::chrono::steady_clock::now();
-    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / static_cast<double>(reps);
-    const std::string slice_tag = slices <= 0 ? "serial" : "slices" + std::to_string(slices);
-    std::cout << "BENCH " << tag << " 3840x2160 hstack " << slice_tag << ": " << ms << " ms (" << title << ")\n";
-  };
-  for (const int slices : {0, 2, 4, 8}) {
-    run_with_slices(*pq_left.frame, *pq_right.frame, "PQ", slices);
-    run_with_slices(*hlg_left.frame, *hlg_right.frame, "HLG", slices);
   }
-  set_waveform_row_slices_env(0);
-  const auto idle0 = std::chrono::steady_clock::now();
-  for (int i = 0; i < 120; ++i) {
-    (void)i;
-  }
-  const auto idle1 = std::chrono::steady_clock::now();
-  const double idle_ms = std::chrono::duration<double, std::milli>(idle1 - idle0).count();
-  const auto scope0 = std::chrono::steady_clock::now();
-  hdr_luminance_waveform::build_hstack_waveform_bitmap(*pq_left.frame, *pq_right.frame, ConversionFit::Stretch, 3840, 2160, 3840, 2160, 0, 0, 3840, 2160, 512, 128, rgb, layout, title);
-  const auto scope1 = std::chrono::steady_clock::now();
-  const double scope_ms = std::chrono::duration<double, std::milli>(scope1 - scope0).count();
-  std::cout << "BENCH stand-in Linux: idle-loop " << idle_ms << " ms vs single 4K PQ raster(serial) " << scope_ms << " ms (not Mac/Win playback pacing)\n";
   set_waveform_row_slices_env(0);
   return EXIT_SUCCESS;
 }

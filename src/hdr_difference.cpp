@@ -96,6 +96,49 @@ float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const
   return std::max(min_delta_nits, *p99);
 }
 
+float KeyOnlyAdaptiveWhiteDeltaCache::get_or_estimate(const std::string& left_key_in, const std::string& right_key_in, const AVFrame& left, const AVFrame& right,
+                                                    const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const bool luminance_only_in,
+                                                    const float sdr_white_nits_in) {
+  if (!left_key_in.empty() && !right_key_in.empty() && left_key == left_key_in && right_key == right_key_in && luminance_only == luminance_only_in &&
+      sdr_white_nits == sdr_white_nits_in) {
+    return white_delta_nits;
+  }
+  white_delta_nits = estimate_white_delta_nits(left, right, left_trc, right_trc, luminance_only_in, sdr_white_nits_in);
+  left_key = left_key_in;
+  right_key = right_key_in;
+  luminance_only = luminance_only_in;
+  sdr_white_nits = sdr_white_nits_in;
+  return white_delta_nits;
+}
+
+void AdaptiveWhiteDeltaCache::invalidate() {
+  left_frame_ = nullptr;
+  right_frame_ = nullptr;
+  left_key_.clear();
+  right_key_.clear();
+}
+
+float AdaptiveWhiteDeltaCache::get_or_estimate(const std::string& left_key, const std::string& right_key, const AVFrame& left, const AVFrame& right,
+                                               const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const bool luminance_only,
+                                               const float sdr_white_nits) {
+  if (&left == left_frame_ && &right == right_frame_ && left_key_ == left_key && right_key_ == right_key && left_trc_ == left_trc && right_trc_ == right_trc &&
+      left_primaries_ == left.color_primaries && right_primaries_ == right.color_primaries && luminance_only_ == luminance_only && sdr_white_nits_ == sdr_white_nits) {
+    return white_delta_nits_;
+  }
+  white_delta_nits_ = estimate_white_delta_nits(left, right, left_trc, right_trc, luminance_only, sdr_white_nits);
+  left_frame_ = &left;
+  right_frame_ = &right;
+  left_key_ = left_key;
+  right_key_ = right_key;
+  left_trc_ = left_trc;
+  right_trc_ = right_trc;
+  left_primaries_ = left.color_primaries;
+  right_primaries_ = right.color_primaries;
+  luminance_only_ = luminance_only;
+  sdr_white_nits_ = sdr_white_nits;
+  return white_delta_nits_;
+}
+
 void write_row(const uint16_t* left, const uint16_t* right, uint16_t* output, const int pixels,
                const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const Settings& settings) {
   switch (settings.mode) {
