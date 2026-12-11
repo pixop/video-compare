@@ -304,6 +304,116 @@ int test_transfer_accumulation() {
   return EXIT_SUCCESS;
 }
 
+void fill_pattern(FrameHolder& frame, const int seed) {
+  for (int y = 0; y < frame.frame->height; ++y) {
+    uint16_t* row = reinterpret_cast<uint16_t*>(frame.frame->data[0] + y * frame.frame->linesize[0]);
+    for (int x = 0; x < frame.frame->width; ++x) {
+      const float nits = 5.0F + static_cast<float>((x * 7 + y * 11 + seed) % 950);
+      const uint16_t s = pq_sample(nits);
+      row[x * 3 + 0] = s;
+      row[x * 3 + 1] = s;
+      row[x * 3 + 2] = s;
+    }
+  }
+}
+
+bool pane_histograms_equal(const hdr_luminance_histogram::PaneHistogram& a, const hdr_luminance_histogram::PaneHistogram& b) {
+  return a.bins == b.bins && a.valid_total == b.valid_total;
+}
+
+int test_parallel_matches_serial_row_scan() {
+  hdr_color::ensure_pq_rgb48_lut_initialized();
+  hdr_color::ensure_hlg_rgb48_lut_initialized();
+  const int worker_counts[] = {1, 2, 4, 8, 32};
+  const struct TransferCase {
+    AVColorTransferCharacteristic trc;
+    AVColorPrimaries primaries;
+    void (*fill)(FrameHolder&);
+  } transfers[] = {
+      {AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020, [](FrameHolder& f) {
+         for (int y = 0; y < f.frame->height; ++y) {
+           uint16_t* row = reinterpret_cast<uint16_t*>(f.frame->data[0] + y * f.frame->linesize[0]);
+           for (int x = 0; x < f.frame->width; ++x) {
+             const float nits = 20.0F + static_cast<float>((x * 3 + y * 5) % 200);
+             const uint16_t s = pq_sample(nits);
+             row[x * 3 + 0] = s;
+             row[x * 3 + 1] = static_cast<uint16_t>(s + 100);
+             row[x * 3 + 2] = static_cast<uint16_t>(s / 2);
+           }
+         }
+       }},
+      {AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020, [](FrameHolder& f) {
+         for (int y = 0; y < f.frame->height; ++y) {
+           uint16_t* row = reinterpret_cast<uint16_t*>(f.frame->data[0] + y * f.frame->linesize[0]);
+           for (int x = 0; x < f.frame->width; ++x) {
+             const uint16_t s = static_cast<uint16_t>((x * 97 + y * 41) % 65536);
+             row[x * 3 + 0] = s;
+             row[x * 3 + 1] = static_cast<uint16_t>((s + 12000) % 65536);
+             row[x * 3 + 2] = static_cast<uint16_t>((s / 3) % 65536);
+           }
+         }
+       }},
+      {AVCOL_TRC_BT709, AVCOL_PRI_BT709, [](FrameHolder& f) {
+         for (int y = 0; y < f.frame->height; ++y) {
+           uint16_t* row = reinterpret_cast<uint16_t*>(f.frame->data[0] + y * f.frame->linesize[0]);
+           for (int x = 0; x < f.frame->width; ++x) {
+             const uint16_t s = static_cast<uint16_t>((x * 13 + y * 17) % 50000);
+             row[x * 3 + 0] = s;
+             row[x * 3 + 1] = s;
+             row[x * 3 + 2] = static_cast<uint16_t>(std::min(65535, s + 2000));
+           }
+         }
+       }},
+  };
+  for (const auto& tc : transfers) {
+    FrameHolder frame(17, 13, tc.trc, tc.primaries);
+    tc.fill(frame);
+    const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(17, 13, 1, 2, 15, 11);
+    hdr_luminance_histogram::PaneHistogram serial;
+    hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, tc.trc, serial);
+    for (const int workers : worker_counts) {
+      hdr_luminance_histogram::PaneHistogram parallel;
+      hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, tc.trc, parallel, workers);
+      if (!pane_histograms_equal(serial, parallel)) {
+        return fail(std::string("parallel row scan must match serial for ") + hdr_color::native_hdr_transfer_label(tc.trc) + " workers=" + std::to_string(workers));
+      }
+    }
+  }
+  FrameHolder large(64, 64, AVCOL_TRC_SMPTE2084);
+  fill_pattern(large, 9);
+  const auto big_horizon = hdr_luminance_waveform::shared_waveform_horizon(64, 64, 0, 0, 64, 64);
+  hdr_luminance_histogram::PaneHistogram serial_big;
+  hdr_luminance_histogram::PaneHistogram parallel_big;
+  hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*large.frame, big_horizon, ConversionFit::Stretch, 64, 64, AVCOL_TRC_SMPTE2084, serial_big);
+  hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*large.frame, big_horizon, ConversionFit::Stretch, 64, 64, AVCOL_TRC_SMPTE2084, parallel_big, 4);
+  if (!pane_histograms_equal(serial_big, parallel_big)) {
+    return fail("forced parallel on 64 rows must match serial");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_parallel_stale_counts() {
+  FrameHolder a(32, 32, AVCOL_TRC_SMPTE2084);
+  FrameHolder b(32, 32, AVCOL_TRC_SMPTE2084);
+  fill_pattern(a, 3);
+  a.frame->data[0][0] = 0;
+  fill_pattern(b, 99);
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(32, 32, 0, 0, 32, 32);
+  hdr_luminance_histogram::PaneHistogram first;
+  hdr_luminance_histogram::PaneHistogram second;
+  hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*a.frame, horizon, ConversionFit::Stretch, 32, 32, AVCOL_TRC_SMPTE2084, first, 4);
+  hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*b.frame, horizon, ConversionFit::Stretch, 32, 32, AVCOL_TRC_SMPTE2084, second, 4);
+  hdr_luminance_histogram::PaneHistogram serial_second;
+  hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*b.frame, horizon, ConversionFit::Stretch, 32, 32, AVCOL_TRC_SMPTE2084, serial_second);
+  if (!pane_histograms_equal(second, serial_second)) {
+    return fail("second parallel job must not retain prior worker partial counts");
+  }
+  if (pane_histograms_equal(first, second)) {
+    return fail("distinct inputs must yield distinct parallel histograms");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_scalar_baseline_matches_optimized() {
   FrameHolder frame(17, 13, AVCOL_TRC_SMPTE2084);
   for (int y = 0; y < frame.frame->height; ++y) {
@@ -320,24 +430,16 @@ int test_scalar_baseline_matches_optimized() {
   hdr_luminance_histogram::PaneHistogram scalar;
   hdr_luminance_histogram::PaneHistogram optimized;
   hdr_luminance_histogram::accumulate_pane_histogram_scalar_baseline(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, AVCOL_TRC_SMPTE2084, scalar);
-  hdr_luminance_histogram::accumulate_pane_histogram_optimized(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, AVCOL_TRC_SMPTE2084, optimized);
+  hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, AVCOL_TRC_SMPTE2084, optimized);
   if (scalar.bins != optimized.bins || scalar.valid_total != optimized.valid_total) {
-    return fail("optimized path must match scalar bins");
+    return fail("serial row scan must match scalar bins on PQ");
+  }
+  hdr_luminance_histogram::PaneHistogram parallel;
+  hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, AVCOL_TRC_SMPTE2084, parallel, 4);
+  if (!pane_histograms_equal(optimized, parallel)) {
+    return fail("parallel path must match serial row scan");
   }
   return EXIT_SUCCESS;
-}
-
-void fill_pattern(FrameHolder& frame, const int seed) {
-  for (int y = 0; y < frame.frame->height; ++y) {
-    uint16_t* row = reinterpret_cast<uint16_t*>(frame.frame->data[0] + y * frame.frame->linesize[0]);
-    for (int x = 0; x < frame.frame->width; ++x) {
-      const float nits = 5.0F + static_cast<float>((x * 7 + y * 11 + seed) % 950);
-      const uint16_t s = pq_sample(nits);
-      row[x * 3 + 0] = s;
-      row[x * 3 + 1] = s;
-      row[x * 3 + 2] = s;
-    }
-  }
 }
 
 int64_t median_us(std::vector<int64_t>& samples) {
@@ -359,7 +461,8 @@ int run_benchmark() {
   const int sizes[][2]{{1920, 1080}, {3840, 2160}};
   constexpr int kWarmup = 2;
   constexpr int kTimed = 5;
-  std::cout << "HDR histogram CPU benchmark (compute_histogram_data, full-frame ROI, both panes)\n";
+  std::cout << "HDR histogram CPU benchmark (both panes, full-frame ROI)\n";
+  std::cout << "baseline=accumulate_pane_histogram_serial_row_scan candidate=accumulate_pane_histogram_optimized\n";
   for (const auto& size : sizes) {
     for (const auto& c : cases) {
       FrameHolder left(size[0], size[1], c.trc);
@@ -367,35 +470,43 @@ int run_benchmark() {
       fill_pattern(left, 1);
       fill_pattern(right, 2);
       const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(size[0], size[1], 0, 0, size[0], size[1]);
-      hdr_luminance_histogram::PaneHistogram scalar_left;
-      hdr_luminance_histogram::PaneHistogram scalar_right;
-      hdr_luminance_histogram::PaneHistogram opt_left;
-      hdr_luminance_histogram::PaneHistogram opt_right;
+      hdr_luminance_histogram::PaneHistogram base_left;
+      hdr_luminance_histogram::PaneHistogram base_right;
+      hdr_luminance_histogram::PaneHistogram cand_left;
+      hdr_luminance_histogram::PaneHistogram cand_right;
       for (int i = 0; i < kWarmup; ++i) {
-        hdr_luminance_histogram::accumulate_pane_histogram_scalar_baseline(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, scalar_left);
-        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, opt_right);
+        hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, base_left);
+        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, cand_right);
       }
-      std::vector<int64_t> scalar_us;
-      std::vector<int64_t> opt_us;
+      std::vector<int64_t> base_us;
+      std::vector<int64_t> cand_us;
       for (int i = 0; i < kTimed; ++i) {
         const auto t0 = std::chrono::steady_clock::now();
-        hdr_luminance_histogram::accumulate_pane_histogram_scalar_baseline(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, scalar_left);
-        hdr_luminance_histogram::accumulate_pane_histogram_scalar_baseline(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, scalar_right);
-        scalar_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+        hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, base_left);
+        hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, base_right);
+        base_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
         const auto u0 = std::chrono::steady_clock::now();
-        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, opt_left);
-        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, opt_right);
-        opt_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - u0).count());
+        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, cand_left);
+        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, cand_right);
+        cand_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - u0).count());
       }
-      if (scalar_left.bins != opt_left.bins || scalar_right.bins != opt_right.bins) {
+      if (base_left.bins != cand_left.bins || base_right.bins != cand_right.bins || base_left.valid_total != cand_left.valid_total || base_right.valid_total != cand_right.valid_total) {
         return fail("benchmark paths disagree on bins");
       }
       const auto spread = [](const std::vector<int64_t>& samples) {
         const auto mm = std::minmax_element(samples.begin(), samples.end());
         return std::to_string(*mm.second - *mm.first);
       };
-      std::cout << size[0] << "x" << size[1] << " " << c.label << " scalar_median_us=" << median_us(scalar_us) << " scalar_spread_us=" << spread(scalar_us)
-                << " optimized_median_us=" << median_us(opt_us) << " optimized_spread_us=" << spread(opt_us) << "\n";
+      const int64_t base_median = median_us(base_us);
+      const int64_t cand_median = median_us(cand_us);
+      std::cout << size[0] << "x" << size[1] << " " << c.label << " serial_median_us=" << base_median << " serial_spread_us=" << spread(base_us) << " parallel_median_us=" << cand_median
+                << " parallel_spread_us=" << spread(cand_us) << " speedup_x=";
+      if (cand_median > 0) {
+        std::cout << (static_cast<double>(base_median) / static_cast<double>(cand_median));
+      } else {
+        std::cout << "n/a";
+      }
+      std::cout << "\n";
     }
   }
   return EXIT_SUCCESS;
@@ -429,6 +540,12 @@ int main(const int argc, char** argv) {
     return EXIT_FAILURE;
   }
   if (test_scalar_baseline_matches_optimized() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_parallel_matches_serial_row_scan() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_parallel_stale_counts() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   std::cout << "test_hdr_luminance_histogram: OK\n";

@@ -2,12 +2,16 @@
 #include "hdr_color.h"
 #include "hdr_luminance_scope_row.h"
 #include "hdr_metadata.h"
+#include "row_workers.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <thread>
+#include <vector>
 
 namespace hdr_luminance_histogram {
 
@@ -226,23 +230,104 @@ void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, con
   }
 }
 
-void accumulate_bounds(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, const float sdr_white_nits,
-                       const hdr_luminance_scope_row::SampleBounds& bounds,
-                       PaneHistogram& out) {
-  if (!bounds.valid || frame.format != AV_PIX_FMT_RGB48LE || frame.data[0] == nullptr) {
-    return;
-  }
-  if (!hdr_metadata::is_native_comparison_transfer(trc)) {
-    return;
-  }
-  hdr_luminance_scope_row::RowScanContext ctx;
-  fill_row_context(ctx, frame, bounds, fit, content_w, content_h, trc, sdr_white_nits);
-  for (int sy = bounds.y0; sy < bounds.y1; ++sy) {
+constexpr int kMaxHistogramRowWorkers = 4;
+constexpr int kMinHistogramRowsForParallel = 128;
+constexpr int kMinHistogramPixelsForParallel = 512 * 512;
+
+void accumulate_row_range(const hdr_luminance_scope_row::RowScanContext& ctx, const int sy0, const int sy1, PaneHistogram& out) {
+  for (int sy = sy0; sy < sy1; ++sy) {
     hdr_luminance_scope_row::visit_row_display_y_nits(ctx, sy, [&](int, float y_nits) {
       const int bin = bin_index_for_display_nits(y_nits);
       ++out.bins[static_cast<size_t>(bin)];
       ++out.valid_total;
     });
+  }
+}
+
+void merge_pane_histogram(PaneHistogram& into, const PaneHistogram& part) {
+  for (size_t i = 0; i < into.bins.size(); ++i) {
+    into.bins[i] += part.bins[i];
+  }
+  into.valid_total += part.valid_total;
+}
+
+int effective_histogram_row_workers(const int sample_rows, const int sample_width, const int force_row_workers) {
+  if (force_row_workers == 1) {
+    return 1;
+  }
+  int budget = 0;
+  if (force_row_workers >= 2) {
+    budget = std::min(force_row_workers, kMaxHistogramRowWorkers);
+  } else {
+    const unsigned int hc = std::thread::hardware_concurrency();
+    if (hc == 0U) {
+      return 1;
+    }
+    budget = std::min(kMaxHistogramRowWorkers, static_cast<int>(hc / 2));
+    if (budget < 2) {
+      return 1;
+    }
+  }
+  if (sample_rows < kMinHistogramRowsForParallel) {
+    return 1;
+  }
+  const long long pixels = static_cast<long long>(sample_rows) * static_cast<long long>(sample_width);
+  if (pixels < kMinHistogramPixelsForParallel) {
+    return 1;
+  }
+  budget = std::min(budget, sample_rows);
+  return std::max(1, budget);
+}
+
+RowWorkers& histogram_row_workers(const int worker_count) {
+  thread_local std::unique_ptr<RowWorkers> pool;
+  thread_local int pool_size = 0;
+  if (!pool || pool_size != worker_count) {
+    pool = std::make_unique<RowWorkers>(worker_count);
+    pool_size = worker_count;
+  }
+  return *pool;
+}
+
+bool prepare_row_accumulation_context(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, const float sdr_white_nits,
+                                      const hdr_luminance_scope_row::SampleBounds& bounds, hdr_luminance_scope_row::RowScanContext& ctx_out) {
+  if (!bounds.valid || frame.format != AV_PIX_FMT_RGB48LE || frame.data[0] == nullptr) {
+    return false;
+  }
+  if (!hdr_metadata::is_native_comparison_transfer(trc)) {
+    return false;
+  }
+  fill_row_context(ctx_out, frame, bounds, fit, content_w, content_h, trc, sdr_white_nits);
+  return true;
+}
+
+void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, const float sdr_white_nits,
+                                const hdr_luminance_scope_row::SampleBounds& bounds, PaneHistogram& out, const int force_row_workers) {
+  hdr_luminance_scope_row::RowScanContext ctx;
+  if (!prepare_row_accumulation_context(frame, fit, content_w, content_h, trc, sdr_white_nits, bounds, ctx)) {
+    return;
+  }
+  const int row_count = bounds.y1 - bounds.y0;
+  const int sample_width = bounds.x1 - bounds.x0;
+  const int worker_count = effective_histogram_row_workers(row_count, sample_width, force_row_workers);
+  if (worker_count <= 1) {
+    accumulate_row_range(ctx, bounds.y0, bounds.y1, out);
+    return;
+  }
+  RowWorkers& workers = histogram_row_workers(worker_count);
+  std::vector<PaneHistogram> partial(static_cast<size_t>(worker_count));
+  workers.run_static_indexed(row_count, [&](const int start_row, const int end_row, const int worker_idx) {
+    if (worker_idx < 0 || worker_idx >= worker_count) {
+      return;
+    }
+    PaneHistogram& local = partial[static_cast<size_t>(worker_idx)];
+    local = {};
+    const int sy0 = bounds.y0 + start_row;
+    const int sy1 = bounds.y0 + end_row;
+    accumulate_row_range(ctx, sy0, sy1, local);
+  });
+  for (const PaneHistogram& part : partial) {
+    merge_pane_histogram(out, part);
   }
 }
 
@@ -297,11 +382,23 @@ void accumulate_pane_histogram_scalar_baseline(const AVFrame& frame, const Wavef
   accumulate_bounds_scalar(frame, fit, content_w, content_h, trc, sdr_white_nits, bounds, out);
 }
 
-void accumulate_pane_histogram_optimized(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
-                                         PaneHistogram& out, const float sdr_white_nits) {
+void accumulate_pane_histogram_serial_row_scan(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
+                                               PaneHistogram& out, const float sdr_white_nits) {
   out = {};
   const hdr_luminance_scope_row::SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
-  accumulate_bounds(frame, fit, content_w, content_h, trc, sdr_white_nits, bounds, out);
+  accumulate_bounds_row_scan(frame, fit, content_w, content_h, trc, sdr_white_nits, bounds, out, 1);
+}
+
+void accumulate_pane_histogram_with_row_workers(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
+                                                PaneHistogram& out, const int force_row_workers, const float sdr_white_nits) {
+  out = {};
+  const hdr_luminance_scope_row::SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
+  accumulate_bounds_row_scan(frame, fit, content_w, content_h, trc, sdr_white_nits, bounds, out, force_row_workers);
+}
+
+void accumulate_pane_histogram_optimized(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
+                                         PaneHistogram& out, const float sdr_white_nits) {
+  accumulate_pane_histogram_with_row_workers(frame, horizon, fit, content_w, content_h, trc, out, 0, sdr_white_nits);
 }
 
 void accumulate_pane_histogram(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, PaneHistogram& out,

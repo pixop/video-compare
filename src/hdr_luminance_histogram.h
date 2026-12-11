@@ -50,8 +50,16 @@ std::string build_window_title_suffix(AVColorTransferCharacteristic left_trc, AV
 void accumulate_pane_histogram_scalar_baseline(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
                                                PaneHistogram& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
-// Production scan: row visitor with batched HLG LUT gathers (bin updates stay scalar).
+// Serial row visitor with batched HLG LUT gathers (bin updates stay scalar); equality and before-timing oracle.
+void accumulate_pane_histogram_serial_row_scan(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
+                                               PaneHistogram& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+
+// Production scan: serial row visitor or RowWorkers static slices when the ROI is large enough.
 void accumulate_pane_histogram_optimized(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
                                          PaneHistogram& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+
+// force_row_workers: 0 = default policy, 1 = serial, >=2 = use up to that many slices (tests/benchmarks only).
+void accumulate_pane_histogram_with_row_workers(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
+                                                  PaneHistogram& out, int force_row_workers, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
 }  // namespace hdr_luminance_histogram
