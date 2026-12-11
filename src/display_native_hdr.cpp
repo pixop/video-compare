@@ -61,6 +61,7 @@ void Display::upload_native_hdr_region(const AVFrame& frame, const SDL_Rect& roi
   ctx.diff_mode = diff_mode_;
   ctx.diff_luma_only = diff_luma_only_;
   ctx.sdr_lut = &sdr_hdr_upload_lut_;
+  ctx.row_workers = &row_workers_;
   hdr_native_fp16_upload::StagingBuffer staging;
   staging.data = std::move(hdr_upload_buffer_);
   staging.capacity_elems = hdr_upload_buffer_capacity_;
@@ -75,6 +76,7 @@ void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, con
   ctx.scrgb_content_white_nits = scrgb_content_white_nits_;
   ctx.sdr_white_nits = sdr_white_nits_;
   ctx.sdr_lut = &sdr_hdr_upload_lut_;
+  ctx.row_workers = &row_workers_;
   hdr_native_fp16_upload::convert_hdr_region(frame, out_pixels, out_pitch_bytes, roi, tight_roi_buffer, ctx);
 }
 
@@ -84,6 +86,7 @@ void Display::render_hdr_difference_region(const AVFrame& left, const AVFrame& r
   ctx.sdr_white_nits = sdr_white_nits_;
   ctx.diff_mode = diff_mode_;
   ctx.diff_luma_only = diff_luma_only_;
+  ctx.row_workers = &row_workers_;
   hdr_native_fp16_upload::render_hdr_difference_region(left, right, output, out_pitch_bytes, roi, tight_roi_buffer, ctx);
 }
 

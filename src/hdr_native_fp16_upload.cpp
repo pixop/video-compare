@@ -1,7 +1,9 @@
 #include "hdr_native_fp16_upload.h"
 #include "hdr_difference.h"
 #include "row_workers.h"
+#include <algorithm>
 #include <array>
+#include <stdexcept>
 
 extern "C" {
 #include <libavutil/frame.h>
@@ -10,9 +12,11 @@ extern "C" {
 namespace hdr_native_fp16_upload {
 namespace {
 
-RowWorkers& row_workers() {
-  static RowWorkers workers;
-  return workers;
+RowWorkers& require_workers(const UploadContext& ctx) {
+  if (ctx.row_workers == nullptr) {
+    throw std::logic_error("hdr_native_fp16_upload requires UploadContext::row_workers");
+  }
+  return *ctx.row_workers;
 }
 
 }  // namespace
@@ -20,6 +24,7 @@ RowWorkers& row_workers() {
 uint16_t* StagingBuffer::ensure(const size_t staging_elements) {
   if (!data || capacity_elems < staging_elements) {
     data.reset(new uint16_t[staging_elements]);
+    std::fill_n(data.get(), staging_elements, kStagingUnsetSentinel);
     capacity_elems = staging_elements;
   }
   return data.get();
@@ -36,7 +41,7 @@ void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, const int ou
   const float scrgb_white = ctx.scrgb_content_white_nits;
   const auto convert_row = hdr_color::select_hdr_upload_row(trc);
   const auto* sdr_lut = convert_row ? nullptr : (ctx.sdr_lut != nullptr ? ctx.sdr_lut->select(trc, primaries, scrgb_white, ctx.sdr_white_nits) : nullptr);
-  row_workers().run_dynamic(
+  require_workers(ctx).run_dynamic(
       roi.h,
       [=, &frame](const int start_row, const int end_row) {
         for (int y = start_row; y < end_row; ++y) {
@@ -78,7 +83,7 @@ void render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uin
                                                         : hdr_difference::estimate_white_delta_nits(left, right, left_trc, right_trc, ctx.diff_luma_only, ctx.sdr_white_nits),
       ctx.sdr_white_nits, left.color_primaries, right.color_primaries,
   };
-  row_workers().run_dynamic(
+  require_workers(ctx).run_dynamic(
       roi.h,
       [&](const int start_row, const int end_row) {
         for (int row = start_row; row < end_row; ++row) {

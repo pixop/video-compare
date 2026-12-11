@@ -9,8 +9,12 @@
 #include <memory>
 
 struct AVFrame;
+class RowWorkers;
 
 namespace hdr_native_fp16_upload {
+
+// Fills untouched staging slots so offset-regression tests stay deterministic.
+constexpr uint16_t kStagingUnsetSentinel = 0xBADDU;
 
 struct StagingBuffer {
   std::unique_ptr<uint16_t[]> data;
@@ -27,6 +31,7 @@ struct UploadContext {
   difference_view::Mode diff_mode{difference_view::Mode::AbsLinear};
   bool diff_luma_only{false};
   hdr_color::SdrUploadLut* sdr_lut{nullptr};
+  RowWorkers* row_workers{nullptr};
 };
 
 struct UploadView {
