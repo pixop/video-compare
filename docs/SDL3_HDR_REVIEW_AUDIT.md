@@ -12,7 +12,7 @@ All timings below are **synthetic CPU** on Linux (g++ `-Ofast`, SDL **3.4.20** p
 | Full build | `PKG_CONFIG_PATH=/tmp/vc-sdl3-3420/lib/pkgconfig:$PKG_CONFIG_PATH make -j4 SDL3_PREFIX=/tmp/vc-sdl3-3420 USE_PKG_CONFIG=1` | **PASS** (review follow-up head, 2026-12-11) |
 | Unit/smoke | Same env, `make check` | **PASS** (exit 0, 2026-12-11, includes `test_hdr_native_upload_staging` + paused-submit gate) |
 | Integration | Same env, `make integration` | **PASS** (exit 0, 2026-12-11) |
-| macOS integration CI | `.github/workflows/integration.yml` `integration-macos` | **Pending orchestrator CI** — host Linux only; job uses single Homebrew `sdl3`/`sdl3_ttf` + `DYLD_PRINT_LIBRARIES` warning test step |
+| macOS integration CI | `.github/workflows/integration.yml` `integration-macos` | **Pending orchestrator CI** on SHA `262673e…`; step asserts warning PASS line + one core `libSDL3*.dylib` path (`pipefail`, excludes `SDL3_ttf`) |
 | Windows integration CI | `integration-windows` | **Pending orchestrator CI** — not run on this host |
 | Interactive `--hdr` on Linux | N/A | Expected startup fail per `hdr_output::require_viable_native_hdr_output` |
 | macOS Metal HDR output | N/A locally | **Open native hardware qualification** (see below) |
@@ -82,6 +82,18 @@ PR #178 `f63d1e4` built a workspace SDL prefix while Homebrew libs remained on t
 - `tests/test_hdr_native_scope_acceptance.cpp` — result-age gate simulation, pause-edge and forward-step submit with interval open, unchanged paused poll rejection
 - `tests/test_hdr_native_display_warning.cpp` — `layout_inactive_display_warning` centering
 - `tests/test_hdr_luminance_waveform.cpp` — bench protocol: 1080p+4K, 7-run median/min/max
+
+## Replacement-head CI record (orchestrator)
+
+**Head under review:** `262673e2de236da6825eca81f9ebbfd56057cce5` (isolated worktree; GitHub Actions had no runs for this SHA until pushed).
+
+| Workflow job | Required evidence | Recorded result |
+|--------------|-------------------|-----------------|
+| `integration-linux` | `make`, `make check`, `make integration` green | **Local PASS** 2026-12-11 (`PKG_CONFIG_PATH=/tmp/vc-sdl3-3420/lib/pkgconfig`, `SDL3_PREFIX=/tmp/vc-sdl3-3420`, `USE_PKG_CONFIG=1`) — orchestrator: paste Actions run URL |
+| `integration-macos` | Full job green; log contains `PASS HDR native display warning…`; exactly **one** distinct core `libSDL3*.dylib` path | **Pending** — orchestrator: paste run URL after push |
+| `integration-windows` | `make`, `make check`, `make integration` green | **Pending** — orchestrator: paste run URL after push |
+
+Independent review round 6 (262673e): no remaining FP16/upload source blocker; merge gate is cross-platform CI on this SHA.
 
 ## Open native hardware qualification
 
