@@ -36,7 +36,10 @@ float first_float_at_or_above_nits(const long double exact_nits) {
   if (exact_nits <= 0.0L) {
     return 0.0F;
   }
-  const float as_float = static_cast<float>(exact_nits);
+  // Materialize the binary32 rounding before promoting back to wider precision,
+  // including when the translation unit is built with -Ofast.
+  const volatile float rounded = static_cast<float>(exact_nits);
+  const float as_float = rounded;
   if (std::isfinite(as_float) && static_cast<long double>(as_float) >= exact_nits) {
     return as_float;
   }

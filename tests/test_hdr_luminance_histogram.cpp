@@ -95,7 +95,10 @@ float first_float_at_or_above(const long double exact_nits) {
   if (exact_nits <= 0.0L) {
     return 0.0F;
   }
-  const float as_float = static_cast<float>(exact_nits);
+  // Materialize the binary32 rounding before promoting back to wider precision,
+  // including when the translation unit is built with -Ofast.
+  const volatile float rounded = static_cast<float>(exact_nits);
+  const float as_float = rounded;
   if (std::isfinite(as_float) && static_cast<long double>(as_float) >= exact_nits) {
     return as_float;
   }
@@ -141,7 +144,8 @@ int test_bin_boundaries() {
     if (hdr_luminance_histogram::bin_index_for_display_nits(upper) != edge) {
       return fail("first float at or above exact PQ edge must use the upper bin at edge " + std::to_string(edge));
     }
-    const float nearest = static_cast<float>(exact);
+    const volatile float rounded_nearest = static_cast<float>(exact);
+    const float nearest = rounded_nearest;
     const int nearest_bin = (static_cast<long double>(nearest) < exact) ? (edge - 1) : edge;
     if (hdr_luminance_histogram::bin_index_for_display_nits(nearest) != nearest_bin) {
       return fail("nearest float is not automatically the upper bin at edge " + std::to_string(edge));
