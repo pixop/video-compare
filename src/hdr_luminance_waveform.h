@@ -92,4 +92,8 @@ bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, Con
 // Exposed for unit tests (PQ-spaced Y from nits).
 int nits_to_pq_spaced_plot_y(float nits, const PanePlotParams& pane);
 
+// Destroy this thread's reused waveform pool while the thread is still running.
+// The scope worker owns the same thread_local RowWorkers pattern as the histogram.
+void release_waveform_row_workers();
+
 }  // namespace hdr_luminance_waveform

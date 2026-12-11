@@ -206,14 +206,29 @@ void peak_scan_row_range(const PeakScanContext& ctx, const int sy0, const int sy
   }
 }
 
+struct WaveformWorkerSlot {
+  std::unique_ptr<RowWorkers> pool;
+  int pool_size{0};
+};
+
+WaveformWorkerSlot& waveform_worker_slot() {
+  thread_local WaveformWorkerSlot slot;
+  return slot;
+}
+
 RowWorkers& waveform_row_workers(const int slice_count) {
-  thread_local std::unique_ptr<RowWorkers> pool;
-  thread_local int pool_size = 0;
-  if (!pool || pool_size != slice_count) {
-    pool = std::make_unique<RowWorkers>(slice_count);
-    pool_size = slice_count;
+  WaveformWorkerSlot& slot = waveform_worker_slot();
+  if (!slot.pool || slot.pool_size != slice_count) {
+    slot.pool = std::make_unique<RowWorkers>(slice_count);
+    slot.pool_size = slice_count;
   }
-  return *pool;
+  return *slot.pool;
+}
+
+void release_waveform_row_workers_tls() {
+  WaveformWorkerSlot& slot = waveform_worker_slot();
+  slot.pool.reset();
+  slot.pool_size = 0;
 }
 
 void merge_peak_slices(const std::vector<PeakScanSlice>& slices, PeakScanSlice& merged) {
@@ -237,6 +252,8 @@ void draw_distribution_trace_rows(const PeakScanContext& ctx, const int bounds_y
 }
 
 }  // namespace
+
+void release_waveform_row_workers() { release_waveform_row_workers_tls(); }
 
 int pq_spaced_plot_y_impl(const float nits, const int plot_y, const int plot_h) {
   if (plot_h <= 0) {

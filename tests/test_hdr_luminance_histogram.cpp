@@ -18,6 +18,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 extern "C" {
 #include <libavutil/imgutils.h>
 }
@@ -27,6 +33,15 @@ namespace {
 int fail(const std::string& msg) {
   std::cerr << "FAIL: " << msg << "\n";
   return EXIT_FAILURE;
+}
+
+// ExitProcess waits on the loader lock, so a MinGW TLS join deadlock would swallow std::_Exit.
+[[noreturn]] void exit_hung_submitters(const char* msg) {
+  std::cerr << "FAIL: " << msg << "\n";
+#if defined(_WIN32)
+  TerminateProcess(GetCurrentProcess(), static_cast<UINT>(EXIT_FAILURE));
+#endif
+  std::_Exit(EXIT_FAILURE);
 }
 
 constexpr long double kPqM1 = 2610.0L / 16384.0L;
@@ -703,7 +718,15 @@ int test_dispatch_slots_stay_with_submitter() {
   std::array<uint8_t, 4> four_marks{};
   int two_ok = 0;
   int four_ok = 0;
+  std::atomic<int> finished{0};
   std::thread two([&]() {
+    struct ReleasePool {
+      std::atomic<int>& finished;
+      ~ReleasePool() {
+        hdr_luminance_histogram::release_histogram_row_workers();
+        finished.fetch_add(1, std::memory_order_release);
+      }
+    } release_pool{finished};
     arrive(2);
     hdr_luminance_histogram::PaneHistogram parallel;
     hdr_luminance_histogram::PaneHistogram serial;
@@ -714,6 +737,13 @@ int test_dispatch_slots_stay_with_submitter() {
     two_marks = hdr_luminance_histogram::last_histogram_dispatch_slots();
   });
   std::thread four([&]() {
+    struct ReleasePool {
+      std::atomic<int>& finished;
+      ~ReleasePool() {
+        hdr_luminance_histogram::release_histogram_row_workers();
+        finished.fetch_add(1, std::memory_order_release);
+      }
+    } release_pool{finished};
     arrive(2);
     hdr_luminance_histogram::PaneHistogram parallel;
     hdr_luminance_histogram::PaneHistogram serial;
@@ -723,8 +753,26 @@ int test_dispatch_slots_stay_with_submitter() {
     arrive(4);
     four_marks = hdr_luminance_histogram::last_histogram_dispatch_slots();
   });
+  std::atomic<bool> submitters_joined{false};
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+  std::thread join_watchdog([&]() {
+    while (!submitters_joined.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (!submitters_joined.load(std::memory_order_acquire)) {
+      exit_hung_submitters("histogram submitter threads did not exit before the join deadline");
+    }
+  });
+  while (finished.load(std::memory_order_acquire) < 2 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  if (finished.load(std::memory_order_acquire) < 2) {
+    exit_hung_submitters("histogram submitter threads did not release RowWorkers before the join deadline");
+  }
   two.join();
   four.join();
+  submitters_joined.store(true, std::memory_order_release);
+  join_watchdog.join();
   const auto marks_are = [](const std::array<uint8_t, 4>& marks, const int active) {
     for (int i = 0; i < 4; ++i) {
       if (marks[static_cast<size_t>(i)] != (i < active ? 1 : 0)) {
@@ -997,6 +1045,12 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
     }
   });
   std::thread scope_thread([&]() {
+    struct ReleasePools {
+      ~ReleasePools() {
+        hdr_luminance_histogram::release_histogram_row_workers();
+        hdr_luminance_waveform::release_waveform_row_workers();
+      }
+    } release_pools;
     auto next = std::chrono::steady_clock::now();
     while (run.load(std::memory_order_relaxed)) {
       const auto now = std::chrono::steady_clock::now();
@@ -1087,6 +1141,9 @@ int run_contention() {
 }  // namespace
 
 int main(const int argc, char** argv) {
+  struct ReleaseHistogramWorkers {
+    ~ReleaseHistogramWorkers() { hdr_luminance_histogram::release_histogram_row_workers(); }
+  } release_histogram_workers;
   if (argc > 1 && std::string(argv[1]) == "--benchmark") {
     return run_benchmark();
   }

@@ -279,14 +279,29 @@ int effective_histogram_row_workers(const int sample_rows, const int sample_widt
   return std::max(1, budget);
 }
 
+struct HistogramWorkerSlot {
+  std::unique_ptr<RowWorkers> pool;
+  int pool_size{0};
+};
+
+HistogramWorkerSlot& histogram_worker_slot() {
+  thread_local HistogramWorkerSlot slot;
+  return slot;
+}
+
 RowWorkers& histogram_row_workers(const int worker_count) {
-  thread_local std::unique_ptr<RowWorkers> pool;
-  thread_local int pool_size = 0;
-  if (!pool || pool_size != worker_count) {
-    pool = std::make_unique<RowWorkers>(worker_count);
-    pool_size = worker_count;
+  HistogramWorkerSlot& slot = histogram_worker_slot();
+  if (!slot.pool || slot.pool_size != worker_count) {
+    slot.pool = std::make_unique<RowWorkers>(worker_count);
+    slot.pool_size = worker_count;
   }
-  return *pool;
+  return *slot.pool;
+}
+
+void release_histogram_row_workers_tls() {
+  HistogramWorkerSlot& slot = histogram_worker_slot();
+  slot.pool.reset();
+  slot.pool_size = 0;
 }
 
 std::array<PaneHistogram, kMaxHistogramRowWorkers>& histogram_worker_partials() {
@@ -415,6 +430,10 @@ std::array<uint8_t, 4>& histogram_dispatch_slots() {
 
 const std::array<uint8_t, 4>& last_histogram_dispatch_slots() {
   return histogram_dispatch_slots();
+}
+
+void release_histogram_row_workers() {
+  release_histogram_row_workers_tls();
 }
 
 void accumulate_pane_histogram_optimized(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
