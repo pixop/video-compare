@@ -100,23 +100,26 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
           test "$(uname -m)" = arm64
-          brew install ffmpeg sdl3 sdl3_ttf pkg-config
+          brew install llvm ffmpeg sdl3 sdl3_ttf pkg-config
+          llvm_cxx="$(brew --prefix llvm)/bin/clang++"
+          "$llvm_cxx" --version
+          echo "LLVM_CXX=$llvm_cxx" >> "$GITHUB_ENV"
 
       - name: Environment
         run: |
           uname -s -m
           echo "HOMEBREW_PREFIX=${HOMEBREW_PREFIX:-}"
-          g++ --version | head -1
+          "$LLVM_CXX" --version
           ffmpeg -version | head -1
           pkg-config --modversion sdl3
           pkg-config --modversion sdl3-ttf
           command -v timeout || echo "timeout not installed (optional)"
 
       - name: Build
-        run: make -j"$(sysctl -n hw.ncpu)"
+        run: make CXX="$LLVM_CXX" -j"$(sysctl -n hw.ncpu)"
 
       - name: Unit tests
-        run: make check
+        run: make CXX="$LLVM_CXX" check
 
       - name: HDR native display warning (single SDL3 runtime)
         run: |
@@ -134,7 +137,7 @@ jobs:
           test "${sdl3_count}" -eq 1
 
       - name: Integration tests
-        run: make integration
+        run: make CXX="$LLVM_CXX" integration
 
   integration-windows:
     runs-on: windows-2025
