@@ -1,4 +1,6 @@
 #include "scope_manager.h"
+#include "hdr_luminance_histogram.h"
+#include "hdr_luminance_waveform.h"
 #include "hdr_native_scope_acceptance.h"
 #include "hdr_scope_waveform_result.h"
 #include "hdr_scope_job.h"
@@ -135,6 +137,15 @@ void ScopeManager::shutdown_native_hdr_waveform_worker() {
 }
 
 void ScopeManager::native_hdr_waveform_worker_main() {
+  // Drop reused pools before this thread returns. Their thread_local destructors would
+  // otherwise join workers during MinGW DLL_THREAD_DETACH and deadlock on the loader lock.
+  struct ReleaseRowWorkerPools {
+    ~ReleaseRowWorkerPools() {
+      hdr_luminance_histogram::release_histogram_row_workers();
+      hdr_luminance_waveform::release_waveform_row_workers();
+    }
+  } release_row_worker_pools;
+
   NativeHdrWaveformSlot* slot = native_hdr_slot_.get();
   while (true) {
     std::unique_ptr<hdr_scope_job::NativeHdrWaveformJob> job;
