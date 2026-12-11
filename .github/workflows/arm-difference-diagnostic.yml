@@ -1,0 +1,27 @@
+name: ARM SDR difference diagnostic
+on:
+  push:
+    branches:
+      - fix/finish-the-remaining-sdl3-hdr-review-work-for-video-compare-1f585b40
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          set -eu
+          test "$(uname -m)" = arm64
+          g++ --version
+          for flags in "-Ofast" "-O3" "-Ofast -fno-vectorize -fno-slp-vectorize" "-O0"; do
+            echo "=== baseline $flags ==="
+            g++ -std=c++14 $flags -Isrc tests/test_sdr_rgb_difference.cpp -o /tmp/sdr-diff
+            /tmp/sdr-diff || echo "exit $?"
+          done
+          # Probe whether explicitly nonnegative table indexing changes the outcome.
+          python3 -c 'from pathlib import Path; p=Path("src/sdr_rgb_difference.h"); s=p.read_text().replace("const Sample* zero_delta = lut + max;", "").replace("zero_delta[delta]", "lut[static_cast<unsigned>(max + delta)]"); p.write_text(s)'
+          echo "=== nonnegative index -Ofast ==="
+          g++ -std=c++14 -Ofast -Isrc tests/test_sdr_rgb_difference.cpp -o /tmp/sdr-diff
+          /tmp/sdr-diff || echo "exit $?"

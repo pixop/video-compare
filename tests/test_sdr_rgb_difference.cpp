@@ -50,7 +50,11 @@ bool test_scanlines() {
                        : mode == Mode::SignedDiverging ? (delta >= 0 ? mid + mag_s[a] : mid - mag_s[a])
                        : mag_u[a];
         if (dest[offset + i] != static_cast<Sample>(want << shift)) {
-          std::fprintf(stderr, "SDR RGB difference mismatch: %d bpc mode %d delta %d\n", Bpc, static_cast<int>(mode), delta);
+          std::fprintf(stderr,
+                       "SDR RGB difference mismatch: %d bpc mode %d delta %d pair %d sample %d actual %u expected %u magnitude %u LUT %u\n",
+                       Bpc, static_cast<int>(mode), delta, base, i, static_cast<unsigned>(dest[offset + i]),
+                       static_cast<unsigned>(static_cast<Sample>(want << shift)), mag_u[a],
+                       mode == Mode::LegacyAbs ? 0u : static_cast<unsigned>(lut[max + delta]));
           return false;
         }
       }
