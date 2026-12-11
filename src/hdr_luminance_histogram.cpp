@@ -308,7 +308,9 @@ bool prepare_row_accumulation_context(const AVFrame& frame, const ConversionFit 
 
 void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, const float sdr_white_nits,
                                 const hdr_luminance_scope_row::SampleBounds& bounds, PaneHistogram& out, const int force_row_workers) {
-  histogram_dispatch_slots().fill(0);
+  // Cleared on the submitter before validation. The callback captures this array; workers must not look up their own thread-local copy.
+  std::array<uint8_t, 4>& submitter_slots = histogram_dispatch_slots();
+  submitter_slots.fill(0);
   hdr_luminance_scope_row::RowScanContext ctx;
   if (!prepare_row_accumulation_context(frame, fit, content_w, content_h, trc, sdr_white_nits, bounds, ctx)) {
     return;
@@ -329,7 +331,7 @@ void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, c
     if (worker_idx < 0 || worker_idx >= worker_count) {
       return;
     }
-    histogram_dispatch_slots()[static_cast<size_t>(worker_idx)] = 1;
+    submitter_slots[static_cast<size_t>(worker_idx)] = 1;
     PaneHistogram& local = partials[static_cast<size_t>(worker_idx)];
     const int sy0 = bounds.y0 + start_row;
     const int sy1 = bounds.y0 + end_row;
@@ -406,8 +408,8 @@ void accumulate_pane_histogram_with_row_workers(const AVFrame& frame, const Wave
 }
 
 std::array<uint8_t, 4>& histogram_dispatch_slots() {
-  // Shared with the worker threads. One submitter; each slot is written by a single worker, and RowWorkers joins before the caller reads.
-  static std::array<uint8_t, 4> slots{};
+  // One array per submitting thread. RowWorkers joins before that thread reads the marks.
+  thread_local std::array<uint8_t, 4> slots{};
   return slots;
 }
 

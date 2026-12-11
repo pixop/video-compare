@@ -62,7 +62,7 @@ void accumulate_pane_histogram_optimized(const AVFrame& frame, const hdr_luminan
 void accumulate_pane_histogram_with_row_workers(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
                                                   PaneHistogram& out, int force_row_workers, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
-// Slots set by the latest scan on this thread. One mark per dispatched slice. All zeros means the scan did not enter RowWorkers.
+// Marks from the latest scan on this submitting thread. Each dispatched slice writes one byte through the submitter's array. All zeros means the scan did not enter RowWorkers.
 const std::array<uint8_t, 4>& last_histogram_dispatch_slots();
 
 }  // namespace hdr_luminance_histogram

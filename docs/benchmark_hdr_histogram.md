@@ -1,62 +1,70 @@
 # HDR luminance histogram CPU benchmark
 
-Record measurements on the **exact candidate git SHA** after a full build. Link this file from the PR body.
+Measurements below are from this worktree, parent `5c0f8d339977b377f3b48301229cbf1bdb82d496`, built before the orchestrator commit. The speedup denominator is `accumulate_pane_histogram_serial_row_scan` in that binary: the extracted production row scan from `accumulate_pane_histogram_optimized` at `1e06dac45cc9ebd7d0b8a3c8ef73bb2e0fb96e0a`. A second checkout of that SHA was not built. Bin arrays were equal before each timing line was printed.
 
-## Command (after `make` / `make check`)
+## Command
 
 ```bash
-SHA=$(git rev-parse HEAD)
 make tests/test_hdr_luminance_histogram SDL3_PREFIX=/tmp/video-compare-sdl3-prefix
 ./tests/test_hdr_luminance_histogram --benchmark
 ./tests/test_hdr_luminance_histogram --contention
 ```
 
-`--benchmark` times **both panes** at 1920×1080 and 3840×2160 for PQ, HLG, and BT.709 SDR on a deterministic RGB48 pattern, with warmup (2) and median of five runs. It compares:
+`--benchmark` times both panes, including dispatch and reduction. Warmup 2, timed 5, spread = max−min. `--contention` is separate and is not part of the speedup table.
 
-- **baseline:** `accumulate_pane_histogram_serial_row_scan` (pre-parallel production row visitor)
-- **candidate:** `accumulate_pane_histogram_optimized` (RowWorkers static slices, cap 4, ≤ half hardware threads, small-ROI serial fallback)
-
-Bin equality is checked before printing timings. Frame fill and LUT warmup are outside the timed interval.
-
-## Report fields
-
-- git SHA, CPU model, compiler and `OPTFLAGS`
-- Deterministic fill pattern and ROI (full frame unless noted)
-- Warmup iterations, timed iterations, median and spread (µs) for **both** panes at 1080p and 4K per transfer
-- Measured speedup (serial_median / parallel_median); no fixed factor is promised
-- Note whether conversion batches vectorize under the reported compiler flags; bin scatter stays scalar
-
-## Measured locally (optimization worktree, uncommitted atop `1e06dac`)
+## Host
 
 - CPU: Intel Core i7-13700K (24 threads)
 - Compiler: g++ 13.3.0, `OPTFLAGS=-Ofast`, `SDL3_PREFIX=/tmp/video-compare-sdl3-prefix`
-- Fill: full-frame RGB48, both panes, `nits = 5 + (x*7 + y*11 + seed) % 950` then `pq_sample` (PQ code). The same codes are decoded as PQ, HLG, or BT.709 according to the frame transfer (decoder stress, not transfer-accurate HLG/SDR encode).
-- Warmup 2, timed 5, spread = max−min of the five samples. All bin arrays matched before each line was printed.
-- Default parallel policy: up to **4** workers, at most **half** reported hardware threads (12→4 here), serial when ROI &lt; 128 rows or &lt; 512×512 pixels.
+- Shipping pool: min(4, hardware_threads/2) = 4 on this host
+- Scene: five horizontal bands (shadow, midtone, highlight, peak, black/peak stripes), unbalanced RGB. Left seed 1, right seed 2. Full-frame ROI.
+- PQ: `pow(relative, 2.2) * 4000` nits through `linear_nits_to_pq_signal`, peak stripe at 10,000 nits
+- HLG: BT.2100 inverse OETF of the same relative scene light
+- BT.709: inverse gamma 2.4, default 100-nit SDR white
+- HLG dot-product batches stay as they were. Bin scatter stays scalar. No new floating-point flags.
 
 | Size | Transfer | Serial median µs | Serial spread µs | Parallel median µs | Parallel spread µs | Speedup |
 |------|----------|------------------|------------------|--------------------|--------------------|---------|
-| 1920×1080 | PQ | 35593 | 969 | 9734 | 1524 | 3.66× |
-| 1920×1080 | HLG | 55369 | 1828 | 14250 | 218 | 3.89× |
-| 1920×1080 | SDR | 53060 | 950 | 13992 | 845 | 3.79× |
-| 3840×2160 | PQ | 143016 | 3284 | 36435 | 1329 | 3.93× |
-| 3840×2160 | HLG | 218493 | 3695 | 56243 | 910 | 3.88× |
-| 3840×2160 | SDR | 209971 | 5337 | 54077 | 5517 | 3.88× |
+| 1920×1080 | PQ | 33749 | 755 | 9118 | 219 | 3.70× |
+| 1920×1080 | HLG | 48659 | 1135 | 12839 | 157 | 3.79× |
+| 1920×1080 | SDR | 51602 | 2472 | 13626 | 1071 | 3.79× |
+| 3840×2160 | PQ | 128683 | 2888 | 35540 | 3946 | 3.62× |
+| 3840×2160 | HLG | 191304 | 1031 | 49766 | 4865 | 3.84× |
+| 3840×2160 | SDR | 203796 | 7725 | 52028 | 777 | 3.92× |
 
-Linux CI agents may lack SDL3 dev packages for a full app build; hosted `build-linux` / `integration-linux` jobs are the authoritative compile gate for merge.
+No full-frame case was slower than serial. Clipped PQ ROIs on the 3840×2160 frame: 3840×127 and 2047×128 stayed on the caller (0 slots); 2048×128 dispatched 4 slots. Outputs matched the serial scan in each case.
 
-## CPU contention (same host, uncommitted atop `0319def`)
+## Playback contention
 
-`--contention` times two full-frame 3840×2160 PQ panes with the shipping policy (`accumulate_pane_histogram_optimized`) against the serial row scan. Bins are compared before timing. Background threads stream a second 4K-sized `uint16` buffer for the whole sample. Warmup 2, timed 5. `hc=24`.
+No HDR display. Two 3840×2160 panes are staged through `hdr_native_fp16_upload::stage_region` (full-frame scRGB, one warmed buffer, SDR LUT selected per transfer) on a separate `RowWorkers` pool of 24, the display default. The scope thread uses the histogram pool, not the upload pool.
 
-| Load | Parallel median µs | Parallel spread µs | Serial median µs | Serial spread µs |
-|------|--------------------|--------------------|------------------|------------------|
-| Idle | 37172 | 2410 | 145297 | 1913 |
-| 12 background threads | 73754 | 5248 | 146660 | 1573 |
-| 24 background threads | 191132 | 48279 | 402393 | 233499 |
+Scope panes are 512×256. F1 is histogram only. F1+F3 builds the waveform bitmap, then the histogram, and starts a job every 250 ms unless the previous job is still running. Each window is 3000 ms after one uncounted warmup pair and one uncounted scope job. Repeats alternate serial then parallel. `pairs/s` uses the measured window length, including the in-flight job after the stop flag.
 
-Half the machine busy still leaves the 4-worker scan about 2.0× faster than serial (73.8 ms vs 146.7 ms). Pinning all 24 threads makes both paths slow and noisy; parallel stays faster (191 ms vs 402 ms) but the spread is tens of milliseconds. The worker cap was left at 4. This is CPU contention, not frame pacing.
+| Transfer | Mode | Repeat | Histogram | Staging pairs/s | Staging p95 µs | Scope jobs | Histogram median µs | Histogram spread µs |
+|----------|------|--------|-----------|-----------------|----------------|------------|---------------------|---------------------|
+| PQ | F1 | 0 | serial | 192.0 | 5623 | 12 | 195506 | 35651 |
+| PQ | F1 | 0 | parallel | 185.7 | 6628 | 12 | 65376 | 17750 |
+| PQ | F1 | 1 | serial | 181.5 | 7113 | 12 | 207269 | 109325 |
+| PQ | F1 | 1 | parallel | 191.4 | 5863 | 12 | 64929 | 11469 |
+| PQ | F1+F3 | 0 | serial | 167.3 | 7098 | 10 | 206265 | 110890 |
+| PQ | F1+F3 | 0 | parallel | 179.6 | 6404 | 12 | 62402 | 10477 |
+| PQ | F1+F3 | 1 | serial | 182.4 | 5927 | 10 | 214635 | 21720 |
+| PQ | F1+F3 | 1 | parallel | 169.9 | 7654 | 12 | 69464 | 38641 |
+| HLG | F1 | 0 | serial | 73.8 | 14273 | 10 | 320969 | 107977 |
+| HLG | F1 | 0 | parallel | 69.8 | 16500 | 12 | 109202 | 18862 |
+| HLG | F1 | 1 | serial | 67.7 | 14469 | 9 | 360558 | 149202 |
+| HLG | F1 | 1 | parallel | 70.5 | 16211 | 12 | 108791 | 25191 |
+| HLG | F1+F3 | 0 | serial | 65.8 | 15184 | 7 | 355894 | 186686 |
+| HLG | F1+F3 | 0 | parallel | 67.6 | 16897 | 12 | 109324 | 19958 |
+| HLG | F1+F3 | 1 | serial | 68.3 | 14281 | 7 | 347775 | 157841 |
+| HLG | F1+F3 | 1 | parallel | 69.0 | 16098 | 12 | 107959 | 17847 |
+| SDR | F1 | 0 | serial | 266.1 | 3914 | 8 | 409454 | 180338 |
+| SDR | F1 | 0 | parallel | 279.1 | 3922 | 12 | 118593 | 17881 |
+| SDR | F1 | 1 | serial | 253.0 | 4244 | 8 | 424882 | 240553 |
+| SDR | F1 | 1 | parallel | 272.5 | 3954 | 13 | 118448 | 68646 |
+| SDR | F1+F3 | 0 | serial | 262.3 | 4075 | 4 | 438570 | 141278 |
+| SDR | F1+F3 | 0 | parallel | 233.0 | 4406 | 7 | 120293 | 68624 |
+| SDR | F1+F3 | 1 | serial | 241.1 | 4460 | 4 | 399014 | 31902 |
+| SDR | F1+F3 | 1 | parallel | 228.6 | 4449 | 7 | 119246 | 71822 |
 
-## Playback comparison
-
-Not measured. This Linux host cannot present HDR (`src/hdr_output.cpp` requires Metal or D3D11). No F1 or F1+F3 dropped-frame or present-interval numbers are claimed. `integration-windows` was already reported failed and was not re-run from this host.
+The shipping cap stays at 4. Histogram median latency stays well below the matching serial run in every window. Staging throughput stays inside the serial repeat spread except SDR F1+F3, where parallel is about 5–11% below that window’s serial run while completing 7 scope jobs instead of 4. HLG staging p95 is repeatably about 2 ms higher (16.2–16.9 ms versus 14.3–15.2 ms) with no throughput drop. Those two cases are the slow ones; they are not large enough to lower the cap or the 128-row / 512×512 cutoffs.
