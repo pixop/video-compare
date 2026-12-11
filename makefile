@@ -1,4 +1,12 @@
-CXXFLAGS = -g3 -Ofast -std=c++14 -D__STDC_CONSTANT_MACROS \
+OPTFLAGS = -Ofast
+# Apple Clang 17 on ARM64 miscompiles the exhaustive SDR difference test
+# with -Ofast (correct LUT entry 7, output 0). -O3 passes with vectorization
+# enabled; keep normal optimization without fast-math on this platform.
+ifeq ($(shell uname -s)-$(shell uname -m),Darwin-arm64)
+  OPTFLAGS = -O3
+endif
+
+CXXFLAGS = -g3 $(OPTFLAGS) -std=c++14 -D__STDC_CONSTANT_MACROS \
 		   -Wall -Wextra -Wno-deprecated -Wno-deprecated-declarations \
 		   -Wdisabled-optimization -Wctor-dtor-privacy \
 		   -Woverloaded-virtual -Wno-unused -Wno-missing-field-initializers
