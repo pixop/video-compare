@@ -14,6 +14,8 @@ namespace {
 
 using namespace hdr_luminance_waveform;
 
+using SampleBounds = hdr_luminance_scope_row::SampleBounds;
+
 std::array<float, kBinCount>& bin_min_nits_mutable() {
   static std::array<float, kBinCount> table{};
   static bool init = false;
@@ -253,10 +255,12 @@ void accumulate_pane_histogram_optimized(const AVFrame& frame, const WaveformHor
 void compute_histogram_data(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w, const int right_content_h,
                             const int roi_x, const int roi_y, const int roi_w, const int roi_h, HistogramData& out, const float sdr_white_nits) {
   out = {};
+  const AVColorTransferCharacteristic left_trc = hdr_metadata::is_native_comparison_transfer(left.color_trc) ? left.color_trc : AVCOL_TRC_UNSPECIFIED;
+  const AVColorTransferCharacteristic right_trc = hdr_metadata::is_native_comparison_transfer(right.color_trc) ? right.color_trc : AVCOL_TRC_UNSPECIFIED;
   const WaveformHorizon horizon = shared_waveform_horizon(left.width, left.height, roi_x, roi_y, roi_w, roi_h);
-  accumulate_pane_histogram(left, horizon, fit, left_content_w, left_content_h, left.color_transfer, out.left, sdr_white_nits);
+  accumulate_pane_histogram(left, horizon, fit, left_content_w, left_content_h, left_trc, out.left, sdr_white_nits);
   const WaveformHorizon right_horizon = shared_waveform_horizon(right.width, right.height, roi_x, roi_y, roi_w, roi_h);
-  accumulate_pane_histogram(right, right_horizon, fit, right_content_w, right_content_h, right.color_transfer, out.right, sdr_white_nits);
+  accumulate_pane_histogram(right, right_horizon, fit, right_content_w, right_content_h, right_trc, out.right, sdr_white_nits);
 }
 
 std::string build_window_title_suffix(const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const HistogramData& data) {

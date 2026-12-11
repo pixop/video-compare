@@ -1,6 +1,7 @@
 #include "hdr_scope_waveform_result.h"
 #include "hdr_luminance_histogram.h"
 #include "hdr_luminance_waveform.h"
+#include "hdr_metadata.h"
 #include "hdr_scope_job.h"
 #include "scope_window.h"
 
@@ -60,7 +61,11 @@ bool rasterize_native_hdr_histogram(const NativeHdrWaveformJob& job, NativeHdrHi
                                                   job.roi_h, data, job.sdr_white_nits);
   out.percent_axis_ceiling = hdr_luminance_histogram::shared_percent_axis_ceiling(data);
   hdr_luminance_waveform::HstackLayout layout;
-  if (!hdr_luminance_histogram::build_hstack_histogram_bitmap(data, job.pane_width, job.pane_height, out.rgb, layout, out.title_suffix, job.left.frame->color_transfer, job.right.frame->color_transfer)) {
+  const AVColorTransferCharacteristic left_trc =
+      hdr_metadata::is_native_comparison_transfer(job.left.frame->color_trc) ? job.left.frame->color_trc : AVCOL_TRC_UNSPECIFIED;
+  const AVColorTransferCharacteristic right_trc =
+      hdr_metadata::is_native_comparison_transfer(job.right.frame->color_trc) ? job.right.frame->color_trc : AVCOL_TRC_UNSPECIFIED;
+  if (!hdr_luminance_histogram::build_hstack_histogram_bitmap(data, job.pane_width, job.pane_height, out.rgb, layout, out.title_suffix, left_trc, right_trc)) {
     return false;
   }
   out.width = layout.out_width;
