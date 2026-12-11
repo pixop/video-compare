@@ -85,7 +85,7 @@ jobs:
         run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" integration
 
   integration-macos:
-    runs-on: macos-15-intel
+    runs-on: macos-15 # Apple Silicon; Intel Homebrew bottles are no longer maintained
     timeout-minutes: 20
     permissions:
       contents: read
@@ -99,6 +99,7 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
+          test "$(uname -m)" = arm64
           brew install ffmpeg sdl3 sdl3_ttf pkg-config
 
       - name: Environment
