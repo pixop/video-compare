@@ -1,8 +1,10 @@
 #define SDL_MAIN_HANDLED
 #include "scope_window.h"
+#include "hdr_histogram_presentation.h"
 #include "hdr_scope_waveform_result.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -97,6 +99,84 @@ void test_resize() {
   scope.render();
   check_trace_and_labels(renderer);
 }
+int max_histogram_bar_blue(SDL_Surface* surface) {
+  int max_blue = 0;
+  const int x0 = surface->w / 8;
+  const int x1 = surface->w / 2 - surface->w / 16;
+  const int y0 = surface->h / 3;
+  const int y1 = surface->h - 8;
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      Uint8 r = 0, g = 0, b = 0;
+      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+        continue;
+      }
+      if (b > g && b > r) {
+        max_blue = std::max(max_blue, static_cast<int>(b));
+      }
+    }
+  }
+  return max_blue;
+}
+
+void test_histogram_percent_tick_labels() {
+  struct Case {
+    float ceiling;
+    std::array<const char*, 4> labels;
+  };
+  const Case cases[] = {
+      {1.0F, {"1%", "0.5%", "0.25%", "0%"}},
+      {2.0F, {"2%", "1%", "0.5%", "0%"}},
+      {5.0F, {"5%", "2.5%", "1.25%", "0%"}},
+      {10.0F, {"10%", "5%", "2.5%", "0%"}},
+      {20.0F, {"20%", "10%", "5%", "0%"}},
+      {25.0F, {"25%", "12.5%", "6.25%", "0%"}},
+      {50.0F, {"50%", "25%", "12.5%", "0%"}},
+      {100.0F, {"100%", "50%", "25%", "0%"}},
+  };
+  for (const auto& c : cases) {
+    const std::array<float, 4> ticks{{c.ceiling, c.ceiling / 2.0F, c.ceiling / 4.0F, 0.0F}};
+    for (size_t i = 0; i < ticks.size(); ++i) {
+      check(format_hdr_histogram_percent_tick(ticks[i]) == c.labels[i], "percentage tick labels must represent actual graticule values");
+    }
+  }
+}
+
+void test_histogram_resize_keeps_counts() {
+  ScopeWindow scope{ScopeWindow::Type::Histogram, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
+  scope.set_roi({0, 0, 320, 240});
+  auto* window = SDL_GetWindowFromID(scope.window_id());
+  auto* renderer = SDL_GetRenderer(window);
+  check(renderer != nullptr, "get histogram renderer");
+  hdr_scope_job::NativeHdrHistogramResult result;
+  result.ok = true;
+  result.histogram_data_valid = true;
+  result.left_trc = AVCOL_TRC_SMPTE2084;
+  result.right_trc = AVCOL_TRC_SMPTE2084;
+  result.percent_axis_ceiling = 25.0F;
+  result.histogram_data.left.valid_total = 100;
+  result.histogram_data.left.bins[32] = 25;
+  result.histogram_data.right.valid_total = 100;
+  result.histogram_data.right.bins[48] = 10;
+  scope.apply_native_hdr_histogram_result(std::move(result));
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> before{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(before != nullptr, "read histogram renderer");
+  check(max_histogram_bar_blue(before.get()) > 120, "histogram bars must be visible");
+
+  SDL_Event event{};
+  event.type = SDL_EVENT_WINDOW_RESIZED;
+  event.window.windowID = scope.window_id();
+  event.window.data1 = 480;
+  event.window.data2 = 240;
+  check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize histogram window");
+  check(scope.handle_event(event), "histogram resize consumed");
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> after{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(after != nullptr, "read resized histogram");
+  check(max_histogram_bar_blue(after.get()) > 120, "resize must redraw histogram bars without rescanning");
+}
+
 }  // namespace
 
 int main() {
@@ -114,6 +194,8 @@ int main() {
   int result = EXIT_SUCCESS;
   try {
     test_resize();
+    test_histogram_percent_tick_labels();
+    test_histogram_resize_keeps_counts();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());

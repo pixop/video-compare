@@ -54,6 +54,10 @@ class ScopeManager {
 
   // True once the native HDR waveform worker thread has been started (first valid submit).
   bool native_hdr_waveform_worker_running() const { return native_hdr_slot_ != nullptr; }
+  bool native_hdr_scope_window_open() const;
+  bool native_hdr_scope_resubmit_due_pending() const;
+  void clear_native_hdr_scope_resubmit_due();
+  bool native_hdr_scope_preview_retained(ScopeWindow::Type type) const;
 
   // Fatal error handling for scope worker threads (e.g. bad filter options causing avfilter parse/config failures)
   bool has_fatal_error() const { return fatal_error_.load(std::memory_order_relaxed); }
@@ -96,7 +100,7 @@ class ScopeManager {
     std::mutex mutex_;
     std::condition_variable cv_;
     std::unique_ptr<hdr_scope_job::NativeHdrWaveformJob> pending_;
-    hdr_scope_job::NativeHdrWaveformResult completed_;
+    hdr_scope_job::NativeHdrScopeCompleted completed_;
     bool completed_ready_{false};
     bool stop_{false};
     bool in_flight_{false};
@@ -108,10 +112,13 @@ class ScopeManager {
   std::atomic<uint64_t> native_hdr_submit_seq_{0};
   uint64_t native_hdr_last_applied_seq_{0};
   std::unique_ptr<NativeHdrWaveformSlot> native_hdr_slot_;
+  bool native_hdr_scope_resubmit_due_{false};
 
   void ensure_native_hdr_waveform_worker();
-  void invalidate_native_hdr_waveform_for_close();
+  void invalidate_native_hdr_waveform_for_close(size_t closed_idx);
+  void invalidate_native_hdr_work_without_clearing_previews();
   void shutdown_native_hdr_waveform_worker();
   void native_hdr_waveform_worker_main();
   void update_native_hdr_updating_flag();
+  uint8_t native_hdr_scope_output_mask() const;
 };

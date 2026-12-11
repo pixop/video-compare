@@ -1,5 +1,7 @@
 #include "hdr_scope_waveform_result.h"
+#include "hdr_luminance_histogram.h"
 #include "hdr_luminance_waveform.h"
+#include "hdr_metadata.h"
 #include "hdr_scope_job.h"
 #include "scope_window.h"
 
@@ -43,6 +45,40 @@ bool rasterize_native_hdr_waveform(const NativeHdrWaveformJob& job, NativeHdrWav
   out.height = layout.out_height;
   out.ok = true;
   return true;
+}
+
+bool rasterize_native_hdr_histogram(const NativeHdrWaveformJob& job, NativeHdrHistogramResult& out) {
+  out = NativeHdrHistogramResult{};
+  out.epoch = job.epoch;
+  out.submit_seq = job.submit_seq;
+  out.left_key = job.left_key;
+  out.right_key = job.right_key;
+  if (job.left.frame == nullptr || job.right.frame == nullptr || !job_roi_valid(job)) {
+    return false;
+  }
+  hdr_luminance_histogram::HistogramData data;
+  hdr_luminance_histogram::compute_histogram_data(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, job.roi_x, job.roi_y, job.roi_w,
+                                                  job.roi_h, data, job.sdr_white_nits);
+  out.histogram_data = data;
+  out.histogram_data_valid = true;
+  out.percent_axis_ceiling = hdr_luminance_histogram::shared_percent_axis_ceiling(data);
+  out.left_trc = hdr_metadata::is_native_comparison_transfer(job.left.frame->color_trc) ? job.left.frame->color_trc : AVCOL_TRC_UNSPECIFIED;
+  out.right_trc = hdr_metadata::is_native_comparison_transfer(job.right.frame->color_trc) ? job.right.frame->color_trc : AVCOL_TRC_UNSPECIFIED;
+  out.title_suffix = hdr_luminance_histogram::build_window_title_suffix(out.left_trc, out.right_trc, data);
+  out.width = job.pane_width * 2;
+  out.height = job.pane_height;
+  out.ok = true;
+  return true;
+}
+
+void compute_native_hdr_scope_job(const NativeHdrWaveformJob& job, NativeHdrScopeCompleted& out) {
+  out = NativeHdrScopeCompleted{};
+  if ((job.output_mask & kNativeHdrOutputWaveform) != 0) {
+    rasterize_native_hdr_waveform(job, out.waveform);
+  }
+  if ((job.output_mask & kNativeHdrOutputHistogram) != 0) {
+    rasterize_native_hdr_histogram(job, out.histogram);
+  }
 }
 
 }  // namespace hdr_scope_job

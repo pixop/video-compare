@@ -91,15 +91,17 @@ bool ScopeManager::handle_event(const SDL_Event& event) {
 bool ScopeManager::request_toggle(ScopeWindow::Type type) {
   const size_t idx = ScopeWindow::index(type);
   if (windows_[idx]) {
-    // Close existing
     stop_worker(idx);
     destroy_window(idx);
     return false;
-  } else {
-    create_window(idx);
-    start_worker(idx);
-    return true;
   }
+  create_window(idx);
+  start_worker(idx);
+  if (native_hdr_) {
+    invalidate_native_hdr_work_without_clearing_previews();
+    native_hdr_scope_resubmit_due_ = true;
+  }
+  return true;
 }
 
 void ScopeManager::set_roi(const ScopeWindow::Roi& roi) {
@@ -195,8 +197,8 @@ void ScopeManager::start_worker(const size_t idx) {
   if (workers_[idx]) {
     return;
   }
-  if (native_hdr_ && idx == ScopeWindow::index(ScopeWindow::Type::Waveform)) {
-    // Native HDR waveform jobs use submit_native_hdr_waveform_async; defer the worker thread until then.
+  if (native_hdr_ && (idx == ScopeWindow::index(ScopeWindow::Type::Waveform) || idx == ScopeWindow::index(ScopeWindow::Type::Histogram))) {
+    // Native HDR scope jobs use submit_native_hdr_waveform_async; defer the FFmpeg worker thread.
     return;
   }
   workers_[idx] = std::make_unique<WorkerState>();
@@ -243,8 +245,8 @@ void ScopeManager::start_worker(const size_t idx) {
 }
 
 void ScopeManager::stop_worker(const size_t idx) {
-  if (native_hdr_ && idx == ScopeWindow::index(ScopeWindow::Type::Waveform)) {
-    invalidate_native_hdr_waveform_for_close();
+  if (native_hdr_ && (idx == ScopeWindow::index(ScopeWindow::Type::Waveform) || idx == ScopeWindow::index(ScopeWindow::Type::Histogram))) {
+    invalidate_native_hdr_waveform_for_close(idx);
     return;
   }
   auto& worker_state_ptr = workers_[idx];

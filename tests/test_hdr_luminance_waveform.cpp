@@ -512,9 +512,9 @@ int bench_4k_if_requested() {
         samples.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
       }
       const std::string slice_tag = slices <= 0 ? "serial" : "slices" + std::to_string(slices);
-      const auto [min_it, max_it] = std::minmax_element(samples.begin(), samples.end());
-      std::cout << "BENCH synthetic CPU " << tag << " " << size.label << " hstack " << slice_tag << " median=" << bench_median_ms(samples) << " ms min=" << *min_it
-                << " ms max=" << *max_it << " ms\n";
+      const auto minmax = std::minmax_element(samples.begin(), samples.end());
+      std::cout << "BENCH synthetic CPU " << tag << " " << size.label << " hstack " << slice_tag << " median=" << bench_median_ms(samples) << " ms min=" << *minmax.first
+                << " ms max=" << *minmax.second << " ms\n";
     };
     for (const int slices : {0, 2, 4, 8}) {
       run_with_slices(*pq_left.frame, *pq_right.frame, "PQ", slices);

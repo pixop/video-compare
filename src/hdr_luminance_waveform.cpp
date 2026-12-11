@@ -1,5 +1,6 @@
 #include "hdr_luminance_waveform.h"
 #include "hdr_luminance_waveform_slice.h"
+#include "hdr_luminance_scope_row.h"
 #include "hdr_color.h"
 #include "hdr_metadata.h"
 #include "row_workers.h"
@@ -36,33 +37,7 @@ IsectRect intersect_rects(const IsectRect& a, const IsectRect& b) {
   return {x0, y0, x1 - x0, y1 - y0};
 }
 
-struct SampleBounds {
-  int x0{0};
-  int y0{0};
-  int x1{0};
-  int y1{0};
-  bool valid{false};
-};
-
-SampleBounds sample_bounds_for_horizon(const WaveformHorizon& horizon, const ConversionFit fit, const int frame_w, const int frame_h, const int content_w, const int content_h) {
-  SampleBounds b;
-  if (!horizon.valid) {
-    return b;
-  }
-  b.x0 = horizon.x;
-  b.y0 = horizon.y;
-  b.x1 = horizon.x + horizon.w;
-  b.y1 = horizon.y + horizon.h;
-  if (fit == ConversionFit::Native && content_w > 0 && content_h > 0) {
-    const ContentRect content = content_rect_in_canvas(fit, frame_w, frame_h, content_w, content_h);
-    b.x0 = std::max(b.x0, content.x);
-    b.y0 = std::max(b.y0, content.y);
-    b.x1 = std::min(b.x1, content.x + content.width);
-    b.y1 = std::min(b.y1, content.y + content.height);
-  }
-  b.valid = b.x1 > b.x0 && b.y1 > b.y0;
-  return b;
-}
+using SampleBounds = hdr_luminance_scope_row::SampleBounds;
 
 struct PqPlotYLut {
   int plot_y{0};
@@ -231,14 +206,29 @@ void peak_scan_row_range(const PeakScanContext& ctx, const int sy0, const int sy
   }
 }
 
+struct WaveformWorkerSlot {
+  std::unique_ptr<RowWorkers> pool;
+  int pool_size{0};
+};
+
+WaveformWorkerSlot& waveform_worker_slot() {
+  thread_local WaveformWorkerSlot slot;
+  return slot;
+}
+
 RowWorkers& waveform_row_workers(const int slice_count) {
-  thread_local std::unique_ptr<RowWorkers> pool;
-  thread_local int pool_size = 0;
-  if (!pool || pool_size != slice_count) {
-    pool = std::make_unique<RowWorkers>(slice_count);
-    pool_size = slice_count;
+  WaveformWorkerSlot& slot = waveform_worker_slot();
+  if (!slot.pool || slot.pool_size != slice_count) {
+    slot.pool = std::make_unique<RowWorkers>(slice_count);
+    slot.pool_size = slice_count;
   }
-  return *pool;
+  return *slot.pool;
+}
+
+void release_waveform_row_workers_tls() {
+  WaveformWorkerSlot& slot = waveform_worker_slot();
+  slot.pool.reset();
+  slot.pool_size = 0;
 }
 
 void merge_peak_slices(const std::vector<PeakScanSlice>& slices, PeakScanSlice& merged) {
@@ -262,6 +252,8 @@ void draw_distribution_trace_rows(const PeakScanContext& ctx, const int bounds_y
 }
 
 }  // namespace
+
+void release_waveform_row_workers() { release_waveform_row_workers_tls(); }
 
 int pq_spaced_plot_y_impl(const float nits, const int plot_y, const int plot_h) {
   if (plot_h <= 0) {
@@ -370,7 +362,7 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
   plot_y_lut.ensure(params_out.plot_y, params_out.plot_h);
   draw_graticule(rgb, pane_width, pane_height, params_out, plot_y_lut);
 
-  const SampleBounds bounds = sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
+  const SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
   if (!bounds.valid) {
     return;
   }

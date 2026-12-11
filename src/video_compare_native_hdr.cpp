@@ -35,7 +35,8 @@ void VideoCompare::service_native_hdr_scope(const AVFrame* left_display_frame, c
   const int64_t submit_interval_us = hdr_scope_job::scope_playback_submit_interval_us(buffer_playing);
   const bool interval_ok = !playing || last_native_hdr_scope_submit_us_ == 0 || (now_us - last_native_hdr_scope_submit_us_) >= submit_interval_us;
   const auto scope_sample = ScopeUpdateState::capture(left_display_frame, right_display_frame, scope_window_roi, display_->get_swap_left_right());
-  const bool scope_state_changed = scope_update_state_.has_changed(scope_sample);
+  const bool scope_set_resubmit_due = scope_manager_->native_hdr_scope_resubmit_due_pending();
+  const bool scope_state_changed = scope_update_state_.has_changed(scope_sample) || scope_set_resubmit_due;
   if (hdr_scope_job::native_hdr_submit_allowed(allow_new_submit, scope_state_changed, force_paused_submit, interval_ok)) {
     // The displayed frames already identify the active rendition, crop, and swap.
     const int left_cw = FrameMetadata::get_original_width(left_display_frame, left_display_frame->width);
@@ -46,6 +47,7 @@ void VideoCompare::service_native_hdr_scope(const AVFrame* left_display_frame, c
                                                          config_.scopes.height, left_key, right_key, static_cast<float>(config_.sdr_white_nits))) {
       scope_update_state_.update(scope_sample);
       last_native_hdr_scope_submit_us_ = now_us;
+      scope_manager_->clear_native_hdr_scope_resubmit_due();
     }
   }
   scope_manager_->poll_native_hdr_waveform_ready(left_key, right_key, playing, now_us);

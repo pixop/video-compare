@@ -231,6 +231,8 @@ tagged cutouts and a side-by-side PNG without overlays. If their color tags diff
 uses BT.2020 PQ and the same SDR reference white as playback. Matching inputs are joined without
 conversion. Export requires an FFmpeg PNG encoder that can write the color tags.
 
+In native HDR, **F1** toggles a side-by-side **luminance histogram** (percent of pixels per PQ-code bin, 0–10,000 nits) and **F3** toggles the matching **luminance waveform**. Both scopes sample the displayed canvas ROI with the same photometry as the waveform; **F2** vectorscope and legacy FFmpeg histogram color modes are unavailable. Histogram and waveform can stay open together and share one asynchronous worker.
+
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory
