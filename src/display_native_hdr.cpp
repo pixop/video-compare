@@ -65,10 +65,11 @@ void Display::upload_native_hdr_region(const AVFrame& frame, const SDL_Rect& roi
   hdr_native_fp16_upload::StagingBuffer staging;
   staging.data = std::move(hdr_upload_buffer_);
   staging.capacity_elems = hdr_upload_buffer_capacity_;
-  const auto view = hdr_native_fp16_upload::stage_region(staging, video_width_, video_height_, frame, roi, texture_rect, tight_roi, ctx, subtract_from);
+  const auto staged = hdr_native_fp16_upload::stage_region(staging, video_width_, video_height_, frame, roi, tight_roi, ctx, subtract_from);
   hdr_upload_buffer_ = std::move(staging.data);
   hdr_upload_buffer_capacity_ = staging.capacity();
-  update_texture(&view.texture_destination, view.upload_pixels, view.pitch_bytes, subtract_from ? "update (native HDR difference)" : "update (native HDR scRGB)");
+  const auto upload = hdr_native_fp16_upload::make_texture_upload(staged, texture_rect);
+  update_texture(&upload.destination, upload.pixels, upload.pitch_bytes, subtract_from ? "update (native HDR difference)" : "update (native HDR scRGB)");
 }
 
 void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer) {

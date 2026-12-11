@@ -71,23 +71,32 @@ void prefill_new_staging_growth(hdr_native_fp16_upload::StagingBuffer& staging, 
   }
 }
 
-hdr_native_fp16_upload::UploadView stage_region_checked(hdr_native_fp16_upload::StagingBuffer& staging, const int canvas_w, const int canvas_h, const AVFrame& frame, const SDL_Rect& roi,
-                                                        const SDL_Rect& texture_destination, const bool tight_roi, hdr_native_fp16_upload::UploadContext& ctx, const AVFrame* subtract_from,
-                                                        const bool prefill_sentinel) {
+struct ProductionUpload {
+  hdr_native_fp16_upload::UploadView staged;
+  hdr_native_fp16_upload::TextureUpload sdl;
+};
+
+ProductionUpload production_texture_upload_checked(hdr_native_fp16_upload::StagingBuffer& staging, const int canvas_w, const int canvas_h, const AVFrame& frame, const SDL_Rect& roi,
+                                                   const SDL_Rect& texture_destination, const bool tight_roi, hdr_native_fp16_upload::UploadContext& ctx, const AVFrame* subtract_from,
+                                                   const bool prefill_sentinel) {
   const size_t staging_elements = hdr_native_upload_staging::fp16_staging_element_count(canvas_w, canvas_h, roi, tight_roi);
   if (prefill_sentinel) {
     prefill_new_staging_growth(staging, staging_elements);
   }
-  const auto view = hdr_native_fp16_upload::stage_region(staging, canvas_w, canvas_h, frame, roi, texture_destination, tight_roi, ctx, subtract_from);
-  check(SDL_RectsEqual(&view.texture_destination, &texture_destination), "production upload must echo SDL texture destination for update_texture");
-  return view;
+  ProductionUpload out;
+  out.staged = hdr_native_fp16_upload::stage_region(staging, canvas_w, canvas_h, frame, roi, tight_roi, ctx, subtract_from);
+  out.sdl = hdr_native_fp16_upload::make_texture_upload(out.staged, texture_destination);
+  check(SDL_RectsEqual(&out.sdl.destination, &texture_destination), "update_texture destination must come from make_texture_upload(texture_rect)");
+  check(out.sdl.pixels == out.staged.upload_pixels, "update_texture pixels must match staged upload pointer");
+  check(out.sdl.pitch_bytes == out.staged.pitch_bytes, "update_texture pitch must match staged upload pitch");
+  return out;
 }
 
 const uint16_t* build_canvas_reference(const int w, const int h, const Frame& left, const Frame* right, UploadCtxHolder& holder, hdr_native_fp16_upload::StagingBuffer& ref_owner) {
   const SDL_Rect full{0, 0, w, h};
   const AVFrame* subtract = right != nullptr ? &right->av : nullptr;
-  const auto ref_view = stage_region_checked(ref_owner, w, h, left.av, full, full, false, holder.ctx, subtract, false);
-  return ref_view.buffer_base;
+  const auto ref_upload = production_texture_upload_checked(ref_owner, w, h, left.av, full, full, false, holder.ctx, subtract, false);
+  return ref_upload.staged.buffer_base;
 }
 
 void verify_sdl_upload_rows(const uint16_t* upload_base, const int pitch_bytes, const uint16_t* canvas_ref, const int canvas_w, const SDL_Rect& roi) {
@@ -125,7 +134,8 @@ void test_fp16_halved_offset_regression_on_fresh_buffer() {
   Frame frame(w, h, AVCOL_TRC_SMPTE2084);
   UploadCtxHolder holder;
   hdr_native_fp16_upload::StagingBuffer fresh;
-  const auto view = stage_region_checked(fresh, w, h, frame.av, right_split, right_split, false, holder.ctx, nullptr, true);
+  const auto produced = production_texture_upload_checked(fresh, w, h, frame.av, right_split, right_split, false, holder.ctx, nullptr, true);
+  const auto& view = produced.staged;
   const size_t expected = hdr_native_upload_staging::fp16_texture_element_offset(w, right_split, false);
   const size_t defective_halved = expected / 2U;
   check(view.element_offset == expected, "right-split upload must use full element offset");
@@ -133,9 +143,10 @@ void test_fp16_halved_offset_regression_on_fresh_buffer() {
   check(view.buffer_base[defective_halved] == kTestStagingSentinel, "halved-offset site must remain test-sentinel on a fresh buffer");
 }
 
-void verify_production_upload_view(const hdr_native_fp16_upload::UploadView& view, const uint16_t* canvas_ref, const int canvas_w, const SDL_Rect& roi, const SDL_Rect& texture_destination,
-                                   const bool tight) {
-  check(SDL_RectsEqual(&view.texture_destination, &texture_destination), "upload view must carry the SDL destination passed to production");
+void verify_production_upload_view(const ProductionUpload& produced, const uint16_t* canvas_ref, const int canvas_w, const SDL_Rect& roi, const SDL_Rect& texture_destination, const bool tight) {
+  check(SDL_RectsEqual(&produced.sdl.destination, &texture_destination), "SDL upload destination must match production texture_rect");
+  check(produced.sdl.pixels == produced.staged.upload_pixels, "SDL upload must use staged pixel pointer");
+  const auto& view = produced.staged;
   check(view.buffer_base + view.element_offset == view.upload_pixels, "upload pixel pointer must match element offset");
   check(view.pitch_bytes == hdr_native_upload_staging::fp16_staging_pitch_bytes(canvas_w, roi, tight), "pitch must match production helper");
   if (tight) {
@@ -143,7 +154,7 @@ void verify_production_upload_view(const hdr_native_fp16_upload::UploadView& vie
   } else {
     verify_fp16_offset_not_halved(view, canvas_w, roi);
   }
-  verify_sdl_upload_rows(view.upload_pixels, view.pitch_bytes, canvas_ref, canvas_w, roi);
+  verify_sdl_upload_rows(produced.sdl.pixels, produced.sdl.pitch_bytes, canvas_ref, canvas_w, roi);
 }
 
 void test_production_upload_fixture(const int w, const int h, const AVColorTransferCharacteristic trc, const SDL_Rect& roi, const bool difference, const SDL_Rect* texture_rect) {
@@ -164,8 +175,26 @@ void test_production_upload_fixture(const int w, const int h, const AVColorTrans
   }
   hdr_native_fp16_upload::StagingBuffer owner;
   for (const bool tight : {false, true}) {
-    const auto view = stage_region_checked(owner, w, h, left.av, roi, texture_destination, tight, holder.ctx, difference ? &right.av : nullptr, false);
-    verify_production_upload_view(view, canvas_ref, w, roi, texture_destination, tight);
+    const auto produced = production_texture_upload_checked(owner, w, h, left.av, roi, texture_destination, tight, holder.ctx, difference ? &right.av : nullptr, false);
+    verify_production_upload_view(produced, canvas_ref, w, roi, texture_destination, tight);
+  }
+}
+
+void test_small_canvas_stacked_upload_boundary() {
+  constexpr int w = 640;
+  constexpr int h = 480;
+  const SDL_Rect roi{48, 32, 320, 180};
+  const SDL_Rect texture_destination{48, 240, 320, 180};
+  check(roi.x != 0 && roi.y != 0, "small fixture must use nonzero source ROI origin");
+  check(!SDL_RectsEqual(&texture_destination, &roi), "stacked destination must differ from source ROI");
+  Frame frame(w, h, AVCOL_TRC_SMPTE2084);
+  UploadCtxHolder holder;
+  hdr_native_fp16_upload::StagingBuffer ref_owner;
+  const uint16_t* canvas_ref = build_canvas_reference(w, h, frame, nullptr, holder, ref_owner);
+  hdr_native_fp16_upload::StagingBuffer owner;
+  for (const bool tight : {false, true}) {
+    const auto produced = production_texture_upload_checked(owner, w, h, frame.av, roi, texture_destination, tight, holder.ctx, nullptr, false);
+    verify_production_upload_view(produced, canvas_ref, w, roi, texture_destination, tight);
   }
 }
 
@@ -210,9 +239,9 @@ void test_fresh_tight_right_split_capacity() {
   const uint16_t* canvas_ref = build_canvas_reference(w, h, frame, nullptr, holder, ref_owner);
   hdr_native_fp16_upload::StagingBuffer fresh;
   check(fresh.capacity() == 0U, "fresh owner must start with zero capacity");
-  const auto view = stage_region_checked(fresh, w, h, frame.av, right_split, right_split, true, holder.ctx, nullptr, false);
+  const auto produced = production_texture_upload_checked(fresh, w, h, frame.av, right_split, right_split, true, holder.ctx, nullptr, false);
   check(fresh.capacity() == split_tight_elems, "fresh tight right split must allocate only tight staging elements");
-  verify_production_upload_view(view, canvas_ref, w, right_split, right_split, true);
+  verify_production_upload_view(produced, canvas_ref, w, right_split, right_split, true);
 }
 
 void test_production_split_buffer_bytes() {
@@ -240,15 +269,15 @@ void test_buffer_capacity_growth_reuse_and_dimension_clear() {
   hdr_native_fp16_upload::StagingBuffer ref_owner;
   const uint16_t* canvas_ref = build_canvas_reference(w, h, frame, nullptr, holder, ref_owner);
 
-  stage_region_checked(owner, w, h, frame.av, full, full, false, holder.ctx, nullptr, false);
+  production_texture_upload_checked(owner, w, h, frame.av, full, full, false, holder.ctx, nullptr, false);
   const size_t grown_cap = owner.capacity();
-  const auto tight_reuse = stage_region_checked(owner, w, h, frame.av, right_split, right_split, true, holder.ctx, nullptr, false);
+  const auto tight_reuse = production_texture_upload_checked(owner, w, h, frame.av, right_split, right_split, true, holder.ctx, nullptr, false);
   check(owner.capacity() == grown_cap, "previously grown buffer must not shrink for smaller tight ROI");
   verify_production_upload_view(tight_reuse, canvas_ref, w, right_split, right_split, true);
 
-  stage_region_checked(owner, w, h, frame.av, small, small, false, holder.ctx, nullptr, false);
+  production_texture_upload_checked(owner, w, h, frame.av, small, small, false, holder.ctx, nullptr, false);
   check(owner.capacity() == grown_cap, "full canvas capacity must be retained across ROI changes");
-  const auto split_default = stage_region_checked(owner, w, h, frame.av, right_split, right_split, false, holder.ctx, nullptr, false);
+  const auto split_default = production_texture_upload_checked(owner, w, h, frame.av, right_split, right_split, false, holder.ctx, nullptr, false);
   verify_production_upload_view(split_default, canvas_ref, w, right_split, right_split, false);
 
   // Same reset path as Display::set_video_dimensions (hdr_native_fp16_upload::StagingBuffer::reset_dimensions).
@@ -262,11 +291,11 @@ void test_buffer_capacity_growth_reuse_and_dimension_clear() {
   hdr_native_fp16_upload::StagingBuffer ref_owner2;
   const uint16_t* canvas_ref2 = build_canvas_reference(w2, h2, frame2, nullptr, holder, ref_owner2);
   check(owner.capacity() == 0U, "reset must drop grown staging before smaller canvas");
-  const auto after_reset_tight = stage_region_checked(owner, w2, h2, frame2.av, roi2, roi2, true, holder.ctx, nullptr, false);
+  const auto after_reset_tight = production_texture_upload_checked(owner, w2, h2, frame2.av, roi2, roi2, true, holder.ctx, nullptr, false);
   check(owner.capacity() == need2_tight, "first upload after reset must size tight staging without inheriting 4K capacity");
   check(owner.capacity() * sizeof(uint16_t) < grown_cap * sizeof(uint16_t), "dimension change must not inherit oversized capacity");
   verify_production_upload_view(after_reset_tight, canvas_ref2, w2, roi2, roi2, true);
-  const auto after_reset_default = stage_region_checked(owner, w2, h2, frame2.av, roi2, roi2, false, holder.ctx, nullptr, false);
+  const auto after_reset_default = production_texture_upload_checked(owner, w2, h2, frame2.av, roi2, roi2, false, holder.ctx, nullptr, false);
   check(owner.capacity() == need2_full, "full-canvas staging must grow after tight upload on the smaller canvas");
   verify_production_upload_view(after_reset_default, canvas_ref2, w2, roi2, roi2, false);
 }
@@ -290,11 +319,11 @@ void bench_if_requested() {
   std::vector<double> tight_ms;
   for (int run = 0; run < 7; ++run) {
     const auto t0 = std::chrono::steady_clock::now();
-    stage_region_checked(owner, w, h, frame.av, roi, roi, false, holder.ctx, nullptr, false);
+    production_texture_upload_checked(owner, w, h, frame.av, roi, roi, false, holder.ctx, nullptr, false);
     const auto t1 = std::chrono::steady_clock::now();
     full_ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
     const auto t2 = std::chrono::steady_clock::now();
-    stage_region_checked(owner, w, h, frame.av, roi, roi, true, holder.ctx, nullptr, false);
+    production_texture_upload_checked(owner, w, h, frame.av, roi, roi, true, holder.ctx, nullptr, false);
     const auto t3 = std::chrono::steady_clock::now();
     tight_ms.push_back(std::chrono::duration<double, std::milli>(t3 - t2).count());
   }
@@ -311,6 +340,7 @@ int main() {
     hdr_color::ensure_pq_rgb48_lut_initialized();
     hdr_color::ensure_hlg_rgb48_lut_initialized();
     test_fp16_halved_offset_regression_on_fresh_buffer();
+    test_small_canvas_stacked_upload_boundary();
     test_pixel_equivalence();
     test_fresh_tight_right_split_capacity();
     test_production_split_buffer_bytes();

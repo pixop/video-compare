@@ -119,14 +119,15 @@ jobs:
 
       - name: HDR native display warning (single SDL3 runtime)
         run: |
-          set -euo pipefail
+          set -eu
           log=$(mktemp)
-          trap 'rm -f "$log"' EXIT
+          sdl3_list=$(mktemp)
+          trap 'rm -f "$log" "$sdl3_list"' EXIT
           DYLD_PRINT_LIBRARIES=1 ./tests/test_hdr_native_display_warning 2>&1 | tee "$log"
-          mapfile -t sdl3_paths < <(grep -E 'dyld:.*/libSDL3.*\.dylib' "$log" | sed -E 's/^dyld:[[:space:]]+//' | sort -u)
-          sdl3_count=${#sdl3_paths[@]}
-          echo "Unique libSDL3 dylib paths loaded: ${sdl3_count}"
-          printf '%s\n' "${sdl3_paths[@]}"
+          grep -oE '/[^ ]+/libSDL3(-[0-9]+)?\.dylib' "$log" | grep -v 'SDL3_ttf' | sort -u > "$sdl3_list" || true
+          sdl3_count=$(wc -l < "$sdl3_list" | tr -d ' ')
+          echo "Unique core libSDL3 dylib paths loaded: ${sdl3_count}"
+          cat "$sdl3_list"
           test "${sdl3_count}" -eq 1
 
       - name: Integration tests

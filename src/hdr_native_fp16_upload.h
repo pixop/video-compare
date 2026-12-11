@@ -36,15 +36,23 @@ struct UploadView {
   uint16_t* upload_pixels{nullptr};
   int pitch_bytes{0};
   size_t element_offset{0};
-  SDL_Rect texture_destination{};
 };
+
+// Arguments passed to SDL_UpdateTexture in native HDR upload (Display::update_texture boundary).
+struct TextureUpload {
+  SDL_Rect destination{};
+  uint16_t* pixels{nullptr};
+  int pitch_bytes{0};
+};
+
+TextureUpload make_texture_upload(const UploadView& staged, const SDL_Rect& texture_destination);
 
 void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx);
 
 void render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx);
 
 // Production upload staging: grow-only buffer, conversion, SDL upload pointer/pitch.
-UploadView stage_region(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_destination, bool tight_roi,
-                        const UploadContext& ctx, const AVFrame* subtract_from = nullptr);
+UploadView stage_region(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, bool tight_roi, const UploadContext& ctx,
+                        const AVFrame* subtract_from = nullptr);
 
 }  // namespace hdr_native_fp16_upload
