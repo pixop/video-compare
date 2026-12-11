@@ -63,7 +63,7 @@ jobs:
         run: make integration
 
   integration-macos:
-    runs-on: macos-15-intel
+    runs-on: macos-15 # Apple Silicon; Intel Homebrew bottles are no longer maintained
     timeout-minutes: 20
     permissions:
       contents: read
@@ -73,7 +73,11 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install dependencies via Homebrew
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
+          test "$(uname -m)" = arm64
           brew install ffmpeg sdl2 sdl2_ttf pkg-config
 
       - name: Environment
