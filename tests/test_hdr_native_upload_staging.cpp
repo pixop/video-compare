@@ -71,25 +71,21 @@ void prefill_new_staging_growth(hdr_native_fp16_upload::StagingBuffer& staging, 
   }
 }
 
-struct ProductionUpload {
-  hdr_native_fp16_upload::UploadView staged;
-  hdr_native_fp16_upload::TextureUpload sdl;
-};
+using ProductionUpload = hdr_native_fp16_upload::PreparedTextureUpload;
 
 ProductionUpload production_texture_upload_checked(hdr_native_fp16_upload::StagingBuffer& staging, const int canvas_w, const int canvas_h, const AVFrame& frame, const SDL_Rect& roi,
-                                                   const SDL_Rect& texture_destination, const bool tight_roi, hdr_native_fp16_upload::UploadContext& ctx, const AVFrame* subtract_from,
+                                                   const SDL_Rect& texture_rect, const bool tight_roi, hdr_native_fp16_upload::UploadContext& ctx, const AVFrame* subtract_from,
                                                    const bool prefill_sentinel) {
   const size_t staging_elements = hdr_native_upload_staging::fp16_staging_element_count(canvas_w, canvas_h, roi, tight_roi);
   if (prefill_sentinel) {
     prefill_new_staging_growth(staging, staging_elements);
   }
-  ProductionUpload out;
-  out.staged = hdr_native_fp16_upload::stage_region(staging, canvas_w, canvas_h, frame, roi, tight_roi, ctx, subtract_from);
-  out.sdl = hdr_native_fp16_upload::make_texture_upload(out.staged, texture_destination);
-  check(SDL_RectsEqual(&out.sdl.destination, &texture_destination), "update_texture destination must come from make_texture_upload(texture_rect)");
-  check(out.sdl.pixels == out.staged.upload_pixels, "update_texture pixels must match staged upload pointer");
-  check(out.sdl.pitch_bytes == out.staged.pitch_bytes, "update_texture pitch must match staged upload pitch");
-  return out;
+  const auto prepared = hdr_native_fp16_upload::prepare_texture_upload(staging, canvas_w, canvas_h, frame, roi, texture_rect, tight_roi, ctx, subtract_from);
+  check(SDL_RectsEqual(&prepared.sdl.destination, &texture_rect), "prepare_texture_upload must set SDL destination from texture_rect");
+  check(!SDL_RectsEqual(&prepared.sdl.destination, &roi) || SDL_RectsEqual(&texture_rect, &roi), "stacked upload must not substitute source ROI for texture destination");
+  check(prepared.sdl.pixels == prepared.staged.upload_pixels, "update_texture pixels must match staged upload pointer");
+  check(prepared.sdl.pitch_bytes == prepared.staged.pitch_bytes, "update_texture pitch must match staged upload pitch");
+  return prepared;
 }
 
 const uint16_t* build_canvas_reference(const int w, const int h, const Frame& left, const Frame* right, UploadCtxHolder& holder, hdr_native_fp16_upload::StagingBuffer& ref_owner) {

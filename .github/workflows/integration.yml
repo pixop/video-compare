@@ -120,11 +120,12 @@ jobs:
       - name: HDR native display warning (single SDL3 runtime)
         run: |
           set -eu
+          set -o pipefail
           log=$(mktemp)
           sdl3_list=$(mktemp)
           trap 'rm -f "$log" "$sdl3_list"' EXIT
           DYLD_PRINT_LIBRARIES=1 ./tests/test_hdr_native_display_warning 2>&1 | tee "$log"
-          grep -oE '/[^ ]+/libSDL3(-[0-9]+)?\.dylib' "$log" | grep -v 'SDL3_ttf' | sort -u > "$sdl3_list" || true
+          grep -oE '/[^ ]+/libSDL3[^/]*\.dylib' "$log" | grep -v 'SDL3_ttf' | sort -u > "$sdl3_list" || true
           sdl3_count=$(wc -l < "$sdl3_list" | tr -d ' ')
           echo "Unique core libSDL3 dylib paths loaded: ${sdl3_count}"
           cat "$sdl3_list"

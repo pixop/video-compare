@@ -45,7 +45,14 @@ struct TextureUpload {
   int pitch_bytes{0};
 };
 
-TextureUpload make_texture_upload(const UploadView& staged, const SDL_Rect& texture_destination);
+struct PreparedTextureUpload {
+  UploadView staged;
+  TextureUpload sdl;
+};
+
+// Staging conversion plus SDL upload arguments (Display::upload_native_hdr_region uses this).
+PreparedTextureUpload prepare_texture_upload(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect, bool tight_roi,
+                                             const UploadContext& ctx, const AVFrame* subtract_from = nullptr);
 
 void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx);
 

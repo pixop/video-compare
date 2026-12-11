@@ -96,12 +96,14 @@ void render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uin
       suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
 }
 
-TextureUpload make_texture_upload(const UploadView& staged, const SDL_Rect& texture_destination) {
-  TextureUpload upload;
-  upload.destination = texture_destination;
-  upload.pixels = staged.upload_pixels;
-  upload.pitch_bytes = staged.pitch_bytes;
-  return upload;
+PreparedTextureUpload prepare_texture_upload(StagingBuffer& staging, const int canvas_w, const int canvas_h, const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect,
+                                             const bool tight_roi, const UploadContext& ctx, const AVFrame* subtract_from) {
+  PreparedTextureUpload prepared;
+  prepared.staged = stage_region(staging, canvas_w, canvas_h, frame, roi, tight_roi, ctx, subtract_from);
+  prepared.sdl.destination = texture_rect;
+  prepared.sdl.pixels = prepared.staged.upload_pixels;
+  prepared.sdl.pitch_bytes = prepared.staged.pitch_bytes;
+  return prepared;
 }
 
 UploadView stage_region(StagingBuffer& staging, const int canvas_w, const int canvas_h, const AVFrame& frame, const SDL_Rect& roi, const bool tight_roi, const UploadContext& ctx,
