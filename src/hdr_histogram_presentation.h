@@ -1,4 +1,5 @@
 #pragma once
+#include "hdr_luminance_histogram.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -23,6 +24,7 @@ class HdrHistogramPresentation {
   void set_visible(bool visible);
   void request_repaint() { needs_repaint_ = true; }
   bool needs_repaint() const { return needs_repaint_; }
+  bool has_preview() const { return histogram_data_valid_; }
   std::string title() const;
   SDL_Texture* texture_for_present(SDL_Renderer* renderer);
   void draw(SDL_Renderer* renderer, int drawable_w, int drawable_h);
@@ -38,6 +40,10 @@ class HdrHistogramPresentation {
   int pending_width_{0};
   int pending_height_{0};
   float percent_ceiling_{100.0F};
+  hdr_luminance_histogram::HistogramData histogram_data_{};
+  bool histogram_data_valid_{false};
+  AVColorTransferCharacteristic left_trc_{AVCOL_TRC_UNSPECIFIED};
+  AVColorTransferCharacteristic right_trc_{AVCOL_TRC_UNSPECIFIED};
   std::string title_suffix_;
   bool updating_{false};
   bool visible_{false};

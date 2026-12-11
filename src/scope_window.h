@@ -66,6 +66,7 @@ class ScopeWindow {
   void clear_native_hdr_preview();
   void set_native_hdr_preview_updating(bool updating);
   bool native_hdr_should_present() const;
+  bool native_hdr_preview_retained() const;
 
   uint32_t window_id() const { return window_id_; }
 

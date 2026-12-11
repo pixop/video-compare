@@ -2,10 +2,13 @@
 #include "hdr_luminance_histogram.h"
 #include "hdr_luminance_scope_row.h"
 #include "hdr_luminance_waveform.h"
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 extern "C" {
@@ -121,6 +124,38 @@ int test_bin_boundaries() {
   if (hdr_luminance_histogram::bin_index_for_display_nits(boundary) != 1) {
     return fail("upper-bin tie at interior boundary");
   }
+  for (int edge = 1; edge < hdr_luminance_histogram::kBinCount; ++edge) {
+    const long double pq_edge = static_cast<long double>(edge) / static_cast<long double>(hdr_luminance_histogram::kBinCount);
+    const float at_edge = static_cast<float>(oracle_pq_to_nits(pq_edge));
+    const float below = std::nextafter(at_edge, 0.0F);
+    const float above = std::nextafter(at_edge, std::numeric_limits<float>::infinity());
+    if (hdr_luminance_histogram::bin_index_for_display_nits(below) != edge - 1) {
+      return fail("float below interior PQ edge must stay in lower bin at edge " + std::to_string(edge));
+    }
+    if (hdr_luminance_histogram::bin_index_for_display_nits(at_edge) != edge) {
+      return fail("float at interior PQ edge must use upper bin at edge " + std::to_string(edge));
+    }
+    if (hdr_luminance_histogram::bin_index_for_display_nits(above) != edge) {
+      return fail("float above interior PQ edge must stay in upper bin at edge " + std::to_string(edge));
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_shared_percent_ceiling() {
+  hdr_luminance_histogram::HistogramData data;
+  data.left.valid_total = 100;
+  data.left.bins[10] = 5;
+  data.right.valid_total = 100;
+  data.right.bins[20] = 2;
+  if (hdr_luminance_histogram::shared_percent_axis_ceiling(data) != 5.0F) {
+    return fail("shared percent ceiling must cover the larger pane peak");
+  }
+  data.left.valid_total = 0;
+  data.right.valid_total = 0;
+  if (hdr_luminance_histogram::shared_percent_axis_ceiling(data) != 100.0F) {
+    return fail("both-empty ceiling must be 100%");
+  }
   return EXIT_SUCCESS;
 }
 
@@ -199,7 +234,7 @@ int test_roi_independent_of_size() {
   return EXIT_SUCCESS;
 }
 
-int test_optimized_matches_scalar() {
+int test_scalar_baseline_matches_optimized() {
   FrameHolder frame(17, 13, AVCOL_TRC_SMPTE2084);
   for (int y = 0; y < frame.frame->height; ++y) {
     uint16_t* row = reinterpret_cast<uint16_t*>(frame.frame->data[0] + y * frame.frame->linesize[0]);
@@ -214,10 +249,79 @@ int test_optimized_matches_scalar() {
   const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(17, 13, 0, 0, 17, 13);
   hdr_luminance_histogram::PaneHistogram scalar;
   hdr_luminance_histogram::PaneHistogram optimized;
-  hdr_luminance_histogram::accumulate_pane_histogram(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, AVCOL_TRC_SMPTE2084, scalar);
+  hdr_luminance_histogram::accumulate_pane_histogram_scalar_baseline(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, AVCOL_TRC_SMPTE2084, scalar);
   hdr_luminance_histogram::accumulate_pane_histogram_optimized(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, AVCOL_TRC_SMPTE2084, optimized);
   if (scalar.bins != optimized.bins || scalar.valid_total != optimized.valid_total) {
     return fail("optimized path must match scalar bins");
+  }
+  return EXIT_SUCCESS;
+}
+
+void fill_pattern(FrameHolder& frame, const int seed) {
+  for (int y = 0; y < frame.frame->height; ++y) {
+    uint16_t* row = reinterpret_cast<uint16_t*>(frame.frame->data[0] + y * frame.frame->linesize[0]);
+    for (int x = 0; x < frame.frame->width; ++x) {
+      const float nits = 5.0F + static_cast<float>((x * 7 + y * 11 + seed) % 950);
+      const uint16_t s = pq_sample(nits);
+      row[x * 3 + 0] = s;
+      row[x * 3 + 1] = s;
+      row[x * 3 + 2] = s;
+    }
+  }
+}
+
+int64_t median_us(std::vector<int64_t>& samples) {
+  if (samples.empty()) {
+    return 0;
+  }
+  std::sort(samples.begin(), samples.end());
+  return samples[samples.size() / 2];
+}
+
+int run_benchmark() {
+  hdr_color::ensure_pq_rgb48_lut_initialized();
+  hdr_color::ensure_hlg_rgb48_lut_initialized();
+  struct Case {
+    const char* label;
+    AVColorTransferCharacteristic trc;
+  };
+  const Case cases[]{{"PQ", AVCOL_TRC_SMPTE2084}, {"HLG", AVCOL_TRC_ARIB_STD_B67}, {"SDR", AVCOL_TRC_BT709}};
+  const int sizes[][2]{{1920, 1080}, {3840, 2160}};
+  constexpr int kWarmup = 2;
+  constexpr int kTimed = 5;
+  std::cout << "HDR histogram CPU benchmark (compute_histogram_data, full-frame ROI, both panes)\n";
+  for (const auto& size : sizes) {
+    for (const auto& c : cases) {
+      FrameHolder left(size[0], size[1], c.trc);
+      FrameHolder right(size[0], size[1], c.trc);
+      fill_pattern(left, 1);
+      fill_pattern(right, 2);
+      const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(size[0], size[1], 0, 0, size[0], size[1]);
+      hdr_luminance_histogram::PaneHistogram scalar_left;
+      hdr_luminance_histogram::PaneHistogram scalar_right;
+      hdr_luminance_histogram::PaneHistogram opt_left;
+      hdr_luminance_histogram::PaneHistogram opt_right;
+      for (int i = 0; i < kWarmup; ++i) {
+        hdr_luminance_histogram::accumulate_pane_histogram_scalar_baseline(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, scalar_left);
+        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, opt_right);
+      }
+      std::vector<int64_t> scalar_us;
+      std::vector<int64_t> opt_us;
+      for (int i = 0; i < kTimed; ++i) {
+        const auto t0 = std::chrono::steady_clock::now();
+        hdr_luminance_histogram::accumulate_pane_histogram_scalar_baseline(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, scalar_left);
+        hdr_luminance_histogram::accumulate_pane_histogram_scalar_baseline(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, scalar_right);
+        scalar_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+        const auto u0 = std::chrono::steady_clock::now();
+        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, opt_left);
+        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], c.trc, opt_right);
+        opt_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - u0).count());
+      }
+      if (scalar_left.bins != opt_left.bins || scalar_right.bins != opt_right.bins) {
+        return fail("benchmark paths disagree on bins");
+      }
+      std::cout << size[0] << "x" << size[1] << " " << c.label << " scalar_median_us=" << median_us(scalar_us) << " optimized_median_us=" << median_us(opt_us) << "\n";
+    }
   }
   return EXIT_SUCCESS;
 }
@@ -226,8 +330,7 @@ int test_optimized_matches_scalar() {
 
 int main(const int argc, char** argv) {
   if (argc > 1 && std::string(argv[1]) == "--benchmark") {
-    std::cerr << "Benchmark requires full build with linked binary; run docs/benchmark_hdr_histogram.md recipe on CI hardware.\n";
-    return EXIT_SUCCESS;
+    return run_benchmark();
   }
   if (test_bin_boundaries() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
@@ -241,7 +344,10 @@ int main(const int argc, char** argv) {
   if (test_roi_independent_of_size() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
-  if (test_optimized_matches_scalar() != EXIT_SUCCESS) {
+  if (test_shared_percent_ceiling() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_scalar_baseline_matches_optimized() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   std::cout << "test_hdr_luminance_histogram: OK\n";

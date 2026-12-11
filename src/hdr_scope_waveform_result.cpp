@@ -59,17 +59,14 @@ bool rasterize_native_hdr_histogram(const NativeHdrWaveformJob& job, NativeHdrHi
   hdr_luminance_histogram::HistogramData data;
   hdr_luminance_histogram::compute_histogram_data(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, job.roi_x, job.roi_y, job.roi_w,
                                                   job.roi_h, data, job.sdr_white_nits);
+  out.histogram_data = data;
+  out.histogram_data_valid = true;
   out.percent_axis_ceiling = hdr_luminance_histogram::shared_percent_axis_ceiling(data);
-  hdr_luminance_waveform::HstackLayout layout;
-  const AVColorTransferCharacteristic left_trc =
-      hdr_metadata::is_native_comparison_transfer(job.left.frame->color_trc) ? job.left.frame->color_trc : AVCOL_TRC_UNSPECIFIED;
-  const AVColorTransferCharacteristic right_trc =
-      hdr_metadata::is_native_comparison_transfer(job.right.frame->color_trc) ? job.right.frame->color_trc : AVCOL_TRC_UNSPECIFIED;
-  if (!hdr_luminance_histogram::build_hstack_histogram_bitmap(data, job.pane_width, job.pane_height, out.rgb, layout, out.title_suffix, left_trc, right_trc)) {
-    return false;
-  }
-  out.width = layout.out_width;
-  out.height = layout.out_height;
+  out.left_trc = hdr_metadata::is_native_comparison_transfer(job.left.frame->color_trc) ? job.left.frame->color_trc : AVCOL_TRC_UNSPECIFIED;
+  out.right_trc = hdr_metadata::is_native_comparison_transfer(job.right.frame->color_trc) ? job.right.frame->color_trc : AVCOL_TRC_UNSPECIFIED;
+  out.title_suffix = hdr_luminance_histogram::build_window_title_suffix(out.left_trc, out.right_trc, data);
+  out.width = job.pane_width * 2;
+  out.height = job.pane_height;
   out.ok = true;
   return true;
 }

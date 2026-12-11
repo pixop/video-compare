@@ -9,7 +9,7 @@ SHA=$(git rev-parse HEAD)
 ./tests/test_hdr_luminance_histogram --benchmark
 ```
 
-Extend `tests/test_hdr_luminance_histogram.cpp --benchmark` to time `compute_histogram_data` on synthetic 1920×1080 and 3840×2160 PQ, HLG, and SDR frames (both sides identical), with warmup and median of repeated runs, comparing scalar `accumulate_pane_histogram` vs `accumulate_pane_histogram_optimized`.
+`tests/test_hdr_luminance_histogram --benchmark` times both panes at 1920×1080 and 3840×2160 for PQ, HLG, and BT.709 SDR on a deterministic RGB48 pattern, with warmup and median of five runs, comparing `accumulate_pane_histogram_scalar_baseline` (per-pixel primaries-aware conversion) vs `accumulate_pane_histogram_optimized` (row visitor with batched HLG gathers). Bin equality is checked before printing timings.
 
 ## Report fields
 

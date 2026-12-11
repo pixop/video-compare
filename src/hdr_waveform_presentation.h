@@ -24,6 +24,7 @@ class HdrWaveformPresentation {
   void set_visible(bool visible);
   void request_repaint() { needs_repaint_ = true; }
   bool needs_repaint() const { return needs_repaint_; }
+  bool has_preview() const { return valid_texture_ || !pending_rgb_.empty(); }
   std::string title() const;
   SDL_Texture* texture_for_present(SDL_Renderer* renderer);
   void draw(SDL_Renderer* renderer, int drawable_w, int drawable_h);

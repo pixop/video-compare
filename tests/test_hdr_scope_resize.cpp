@@ -97,6 +97,45 @@ void test_resize() {
   scope.render();
   check_trace_and_labels(renderer);
 }
+void test_histogram_resize_keeps_counts() {
+  ScopeWindow scope{ScopeWindow::Type::Histogram, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
+  scope.set_roi({0, 0, 320, 240});
+  auto* window = SDL_GetWindowFromID(scope.window_id());
+  auto* renderer = SDL_GetRenderer(window);
+  check(renderer != nullptr, "get histogram renderer");
+  hdr_scope_job::NativeHdrHistogramResult result;
+  result.ok = true;
+  result.histogram_data_valid = true;
+  result.left_trc = AVCOL_TRC_SMPTE2084;
+  result.right_trc = AVCOL_TRC_SMPTE2084;
+  result.percent_axis_ceiling = 25.0F;
+  result.histogram_data.left.valid_total = 100;
+  result.histogram_data.left.bins[32] = 25;
+  result.histogram_data.right.valid_total = 100;
+  result.histogram_data.right.bins[48] = 10;
+  scope.apply_native_hdr_histogram_result(std::move(result));
+  scope.render();
+  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> before{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(before != nullptr, "read histogram renderer");
+  Uint8 bar_r = 0, bar_g = 0, bar_b = 0;
+  check(SDL_ReadSurfacePixel(before.get(), before->w / 4, before->h * 3 / 4, &bar_r, &bar_g, &bar_b, nullptr), "read histogram bar");
+  check(bar_b > 120, "histogram bars must be visible");
+
+  SDL_Event event{};
+  event.type = SDL_EVENT_WINDOW_RESIZED;
+  event.window.windowID = scope.window_id();
+  event.window.data1 = 480;
+  event.window.data2 = 240;
+  check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize histogram window");
+  check(scope.handle_event(event), "histogram resize consumed");
+  scope.render();
+  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> after{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(after != nullptr, "read resized histogram");
+  Uint8 bar2_r = 0, bar2_g = 0, bar2_b = 0;
+  check(SDL_ReadSurfacePixel(after.get(), after->w / 4, after->h * 3 / 4, &bar2_r, &bar2_g, &bar2_b, nullptr), "read resized bar");
+  check(bar2_b > 120, "resize must redraw histogram bars without rescanning");
+}
+
 }  // namespace
 
 int main() {
@@ -114,6 +153,7 @@ int main() {
   int result = EXIT_SUCCESS;
   try {
     test_resize();
+    test_histogram_resize_keeps_counts();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());

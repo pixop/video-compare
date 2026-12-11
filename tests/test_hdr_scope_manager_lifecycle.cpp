@@ -4,9 +4,11 @@
 #include "video_frame_buffer_pool.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 void check(const bool ok, const char* message) {
@@ -24,6 +26,17 @@ AVFrame* make_rgb48(VideoFrameBufferPool& pool, const int w, const int h, const 
   FrameMetadata::set_filter_generation(frame, 0);
   FrameMetadata::set_key(frame, FrameMetadata::make_frame_key(frame));
   return frame;
+}
+
+void poll_until_applied(ScopeManager& manager, const std::string& left_key, const std::string& right_key) {
+  for (int attempt = 0; attempt < 200; ++attempt) {
+    const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (manager.poll_native_hdr_waveform_ready(left_key, right_key, false, now_us)) {
+      return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  throw std::runtime_error("timed out waiting for native HDR scope result");
 }
 
 void test_no_worker_until_valid_submit() {
@@ -53,6 +66,32 @@ void test_native_hdr_without_waveform_scope() {
   ScopeManager manager(config, false, 0, true);
   check(!manager.native_hdr_waveform_worker_running(), "no scopes open must not start waveform worker");
 }
+
+void test_close_one_scope_while_paused_keeps_survivor_preview() {
+  ScopesConfig config{};
+  config.histogram = true;
+  config.waveform = true;
+  ScopeManager manager(config, true, 0, true);
+  VideoFrameBufferPool pool;
+  AVFrame* left = make_rgb48(pool, 64, 64, 10);
+  AVFrame* right = make_rgb48(pool, 64, 64, 10);
+  const std::string left_key = FrameMetadata::require_key(left);
+  const std::string right_key = FrameMetadata::require_key(right);
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 64, 64, 64, 64, {0, 0, 64, 64}, config.width / 2, config.height, left_key, right_key, 100.0F),
+        "initial dual-scope submit");
+  poll_until_applied(manager, left_key, right_key);
+  manager.render_native_hdr_waveform_if_needed();
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform), "waveform preview must be retained after apply");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram), "histogram preview must be retained after apply");
+
+  check(!manager.request_toggle(ScopeWindow::Type::Histogram), "toggle should close histogram");
+  check(manager.native_hdr_scope_resubmit_due_pending(), "closing one scope must mark resubmit for survivor");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform), "waveform preview must survive histogram close while paused");
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram), "closed histogram must not retain preview");
+
+  av_frame_free(&left);
+  av_frame_free(&right);
+}
 }  // namespace
 
 int main() {
@@ -70,6 +109,7 @@ int main() {
   try {
     test_native_hdr_without_waveform_scope();
     test_no_worker_until_valid_submit();
+    test_close_one_scope_while_paused_keeps_survivor_preview();
     std::cout << "OK test_hdr_scope_manager_lifecycle\n";
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

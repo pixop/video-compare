@@ -46,7 +46,11 @@ bool build_hstack_histogram_bitmap(const HistogramData& data, int pane_width, in
 
 std::string build_window_title_suffix(AVColorTransferCharacteristic left_trc, AVColorTransferCharacteristic right_trc, const HistogramData& data);
 
-// Test/benchmark hook: same counts, optional batched HLG gather path (bin updates stay scalar).
+// Test/benchmark: per-pixel primaries-aware conversion without row batching.
+void accumulate_pane_histogram_scalar_baseline(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
+                                               PaneHistogram& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+
+// Production scan: row visitor with batched HLG LUT gathers (bin updates stay scalar).
 void accumulate_pane_histogram_optimized(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
                                          PaneHistogram& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 

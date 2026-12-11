@@ -56,7 +56,7 @@ void ScopeManager::clear_native_hdr_waveform_preview() {
   }
 }
 
-void ScopeManager::bump_native_hdr_waveform_epoch() {
+void ScopeManager::invalidate_native_hdr_work_without_clearing_previews() {
   if (!native_hdr_) {
     return;
   }
@@ -68,8 +68,27 @@ void ScopeManager::bump_native_hdr_waveform_epoch() {
     native_hdr_slot_->completed_ = hdr_scope_job::NativeHdrScopeCompleted{};
     native_hdr_slot_->completed_ready_ = false;
   }
-  clear_native_hdr_waveform_preview();
   update_native_hdr_updating_flag();
+}
+
+void ScopeManager::bump_native_hdr_waveform_epoch() {
+  if (!native_hdr_) {
+    return;
+  }
+  invalidate_native_hdr_work_without_clearing_previews();
+  clear_native_hdr_waveform_preview();
+}
+
+bool ScopeManager::native_hdr_scope_resubmit_due_pending() const { return native_hdr_scope_resubmit_due_; }
+
+void ScopeManager::clear_native_hdr_scope_resubmit_due() { native_hdr_scope_resubmit_due_ = false; }
+
+bool ScopeManager::native_hdr_scope_preview_retained(const ScopeWindow::Type type) const {
+  const size_t idx = ScopeWindow::index(type);
+  if (!windows_[idx]) {
+    return false;
+  }
+  return windows_[idx]->native_hdr_preview_retained();
 }
 
 void ScopeManager::ensure_native_hdr_waveform_worker() {
@@ -83,11 +102,17 @@ void ScopeManager::ensure_native_hdr_waveform_worker() {
   native_hdr_slot_->thread_ = std::thread([this]() { native_hdr_waveform_worker_main(); });
 }
 
-void ScopeManager::invalidate_native_hdr_waveform_for_close() {
+void ScopeManager::invalidate_native_hdr_waveform_for_close(const size_t closed_idx) {
   if (!native_hdr_) {
     return;
   }
-  bump_native_hdr_waveform_epoch();
+  invalidate_native_hdr_work_without_clearing_previews();
+  if (windows_[closed_idx]) {
+    windows_[closed_idx]->clear_native_hdr_preview();
+  }
+  if (native_hdr_scope_window_open()) {
+    native_hdr_scope_resubmit_due_ = true;
+  }
 }
 
 void ScopeManager::shutdown_native_hdr_waveform_worker() {

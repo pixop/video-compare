@@ -1,6 +1,7 @@
 #include "hdr_histogram_presentation.h"
 #include "hdr_scope_waveform_result.h"
 #include "hdr_color.h"
+#include "hdr_luminance_histogram.h"
 #include "hdr_luminance_waveform.h"
 #include "font_selection.h"
 #include <SDL3/SDL.h>
@@ -42,6 +43,7 @@ struct HdrHistogramPresentation::LabelTextures {
   std::array<LabelTexture, kAxisTicks.size()> nits_ticks;
   std::array<LabelTexture, 4> percent_ticks;
   std::array<LabelTexture, 2> sides;
+  LabelTexture no_samples;
 };
 
 HdrHistogramPresentation::HdrHistogramPresentation() = default;
@@ -53,18 +55,24 @@ HdrHistogramPresentation::~HdrHistogramPresentation() {
 }
 
 void HdrHistogramPresentation::apply(hdr_scope_job::NativeHdrHistogramResult&& result) {
-  if (!result.ok) {
+  if (!result.ok || !result.histogram_data_valid) {
     return;
   }
-  pending_rgb_ = std::move(result.rgb);
-  pending_width_ = result.width;
-  pending_height_ = result.height;
+  histogram_data_ = result.histogram_data;
+  histogram_data_valid_ = true;
+  left_trc_ = result.left_trc;
+  right_trc_ = result.right_trc;
   percent_ceiling_ = result.percent_axis_ceiling;
   title_suffix_ = std::move(result.title_suffix);
+  pending_rgb_.clear();
+  pending_width_ = 0;
+  pending_height_ = 0;
   request_repaint();
 }
 
 void HdrHistogramPresentation::clear_preview() {
+  histogram_data_ = {};
+  histogram_data_valid_ = false;
   pending_rgb_.clear();
   pending_width_ = 0;
   pending_height_ = 0;
@@ -106,6 +114,23 @@ SDL_Texture* HdrHistogramPresentation::texture_for_present(SDL_Renderer* rendere
   if (!visible_) {
     valid_texture_ = false;
     return nullptr;
+  }
+  if (histogram_data_valid_) {
+    int out_w = 0;
+    int out_h = 0;
+    if (!SDL_GetRenderOutputSize(renderer, &out_w, &out_h) || out_w <= 0 || out_h <= 0) {
+      out_w = texture_width_ > 0 ? texture_width_ : 640;
+      out_h = texture_height_ > 0 ? texture_height_ : 240;
+    }
+    const int pane_w = std::max(1, out_w / 2);
+    hdr_luminance_waveform::HstackLayout layout;
+    std::string ignored_title;
+    if (!hdr_luminance_histogram::build_hstack_histogram_bitmap(histogram_data_, pane_w, out_h, pending_rgb_, layout, ignored_title, left_trc_, right_trc_)) {
+      valid_texture_ = false;
+      return nullptr;
+    }
+    pending_width_ = layout.out_width;
+    pending_height_ = layout.out_height;
   }
   if (!pending_rgb_.empty()) {
     if (!texture_ || texture_width_ != pending_width_ || texture_height_ != pending_height_) {
@@ -157,6 +182,7 @@ void HdrHistogramPresentation::draw(SDL_Renderer* renderer, const int drawable_w
     }
     labels->sides[0] = make_label(renderer, font.get(), "L", {255, 160, 160, 255});
     labels->sides[1] = make_label(renderer, font.get(), "R", {160, 160, 255, 255});
+    labels->no_samples = make_label(renderer, font.get(), "no samples", {180, 180, 180, 255});
     labels->font_size = font_size;
     labels->ceiling = percent_ceiling_;
     labels->plot_height = texture_height_;
@@ -179,6 +205,16 @@ void HdrHistogramPresentation::draw(SDL_Renderer* renderer, const int drawable_w
     if (!SDL_RenderTexture(renderer, texture_, &src, &dst)) {
       throw std::runtime_error(std::string("Render HDR histogram: ") + SDL_GetError());
     }
+
+    const hdr_luminance_histogram::PaneHistogram& pane = (side == 0) ? histogram_data_.left : histogram_data_.right;
+    if (pane.valid_total == 0 && labels_->no_samples) {
+      const SDL_FRect rect{pane_x + gutter + (pane_w - gutter - labels_->no_samples->w) / 2.0F, h / 2.0F - labels_->no_samples->h / 2.0F, static_cast<float>(labels_->no_samples->w),
+                         static_cast<float>(labels_->no_samples->h)};
+      if (!SDL_RenderTexture(renderer, labels_->no_samples.get(), nullptr, &rect)) {
+        throw std::runtime_error(std::string("Render HDR histogram empty label: ") + SDL_GetError());
+      }
+    }
+
     if (!show_axis) {
       continue;
     }
@@ -198,17 +234,31 @@ void HdrHistogramPresentation::draw(SDL_Renderer* renderer, const int drawable_w
       draw_label(labels_->percent_ticks[i], pane_x + pad, top);
     }
 
-    float previous_left = pane_x + gutter;
-    for (size_t i = 0; i < kAxisTicks.size(); ++i) {
+    const float plot_left = pane_x + gutter;
+    const float plot_right = pane_x + pane_w - pad;
+    const float scale_x = (pane_w - gutter) / (source_pane_w - source_gutter);
+    const auto tick_x = [&](const size_t tick_index) {
+      const float x_source = static_cast<float>(kDefaultAxisLabelMargin + nits_tick_plot_x(kAxisTicks[tick_index].nits, 0, plot_w));
+      return plot_left + (x_source - source_gutter) * scale_x;
+    };
+
+    draw_label(labels_->nits_ticks[0], plot_left, h - labels_->nits_ticks[0]->h - pad);
+    const float right_x = tick_x(kAxisTicks.size() - 1);
+    draw_label(labels_->nits_ticks[kAxisTicks.size() - 1], right_x - labels_->nits_ticks[kAxisTicks.size() - 1]->w, h - labels_->nits_ticks[kAxisTicks.size() - 1]->h - pad);
+
+    float previous_right = plot_left + labels_->nits_ticks[0]->w + 2.0F;
+    const float last_left = right_x - labels_->nits_ticks[kAxisTicks.size() - 1]->w - 2.0F;
+    for (size_t i = 1; i + 1 < kAxisTicks.size(); ++i) {
       const auto& tick = labels_->nits_ticks[i];
-      const float x_source = static_cast<float>(kDefaultAxisLabelMargin + nits_tick_plot_x(kAxisTicks[i].nits, 0, plot_w));
-      const float x = pane_x + gutter + (x_source - source_gutter) * (pane_w - gutter) / (source_pane_w - source_gutter);
-      if (x < previous_left + tick->w + 2.0F) {
+      const float x = tick_x(i);
+      if (x < previous_right + tick->w / 2.0F) {
         continue;
       }
-      const float top = h - tick->h - pad;
-      draw_label(tick, x - tick->w / 2.0F, top);
-      previous_left = x + tick->w / 2.0F;
+      if (x + tick->w / 2.0F > last_left) {
+        continue;
+      }
+      draw_label(tick, x - tick->w / 2.0F, h - tick->h - pad);
+      previous_right = x + tick->w / 2.0F;
     }
 
     if (h >= labels_->sides[side]->h + 2 * pad) {

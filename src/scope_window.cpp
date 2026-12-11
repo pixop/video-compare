@@ -468,6 +468,16 @@ void ScopeWindow::set_native_hdr_preview_updating(const bool updating) {
   }
 }
 
+bool ScopeWindow::native_hdr_preview_retained() const {
+  if (hdr_waveform_) {
+    return hdr_waveform_->has_preview();
+  }
+  if (hdr_histogram_) {
+    return hdr_histogram_->has_preview();
+  }
+  return false;
+}
+
 bool ScopeWindow::native_hdr_should_present() const {
   if (hdr_waveform_ && hdr_waveform_->needs_repaint()) {
     return true;

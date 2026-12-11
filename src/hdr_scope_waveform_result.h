@@ -1,5 +1,6 @@
 #pragma once
 
+#include "hdr_luminance_histogram.h"
 #include "hdr_scope_job.h"
 #include <cstdint>
 #include <string>
@@ -31,6 +32,10 @@ struct NativeHdrHistogramResult {
   int width{0};
   int height{0};
   float percent_axis_ceiling{100.0F};
+  hdr_luminance_histogram::HistogramData histogram_data{};
+  bool histogram_data_valid{false};
+  AVColorTransferCharacteristic left_trc{AVCOL_TRC_UNSPECIFIED};
+  AVColorTransferCharacteristic right_trc{AVCOL_TRC_UNSPECIFIED};
   std::string title_suffix;
 };
 
