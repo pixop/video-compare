@@ -8,6 +8,7 @@ Record measurements on the **exact candidate git SHA** after a full build. Link 
 SHA=$(git rev-parse HEAD)
 make tests/test_hdr_luminance_histogram SDL3_PREFIX=/tmp/video-compare-sdl3-prefix
 ./tests/test_hdr_luminance_histogram --benchmark
+./tests/test_hdr_luminance_histogram --contention
 ```
 
 `--benchmark` times **both panes** at 1920×1080 and 3840×2160 for PQ, HLG, and BT.709 SDR on a deterministic RGB48 pattern, with warmup (2) and median of five runs. It compares:
@@ -43,3 +44,19 @@ Bin equality is checked before printing timings. Frame fill and LUT warmup are o
 | 3840×2160 | SDR | 209971 | 5337 | 54077 | 5517 | 3.88× |
 
 Linux CI agents may lack SDL3 dev packages for a full app build; hosted `build-linux` / `integration-linux` jobs are the authoritative compile gate for merge.
+
+## CPU contention (same host, uncommitted atop `0319def`)
+
+`--contention` times two full-frame 3840×2160 PQ panes with the shipping policy (`accumulate_pane_histogram_optimized`) against the serial row scan. Bins are compared before timing. Background threads stream a second 4K-sized `uint16` buffer for the whole sample. Warmup 2, timed 5. `hc=24`.
+
+| Load | Parallel median µs | Parallel spread µs | Serial median µs | Serial spread µs |
+|------|--------------------|--------------------|------------------|------------------|
+| Idle | 37172 | 2410 | 145297 | 1913 |
+| 12 background threads | 73754 | 5248 | 146660 | 1573 |
+| 24 background threads | 191132 | 48279 | 402393 | 233499 |
+
+Half the machine busy still leaves the 4-worker scan about 2.0× faster than serial (73.8 ms vs 146.7 ms). Pinning all 24 threads makes both paths slow and noisy; parallel stays faster (191 ms vs 402 ms) but the spread is tens of milliseconds. The worker cap was left at 4. This is CPU contention, not frame pacing.
+
+## Playback comparison
+
+Not measured. This Linux host cannot present HDR (`src/hdr_output.cpp` requires Metal or D3D11). No F1 or F1+F3 dropped-frame or present-interval numbers are claimed. `integration-windows` was already reported failed and was not re-run from this host.

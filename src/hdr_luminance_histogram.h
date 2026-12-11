@@ -58,8 +58,11 @@ void accumulate_pane_histogram_serial_row_scan(const AVFrame& frame, const hdr_l
 void accumulate_pane_histogram_optimized(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
                                          PaneHistogram& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
-// force_row_workers: 0 = default policy, 1 = serial, >=2 = use up to that many slices (tests/benchmarks only).
+// force_row_workers: 0 = default policy, 1 = serial, >=2 = that pool size, ignoring the production size cutoff (tests only; capped at 4).
 void accumulate_pane_histogram_with_row_workers(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
                                                   PaneHistogram& out, int force_row_workers, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+
+// Slots set by the latest scan on this thread. One mark per dispatched slice. All zeros means the scan did not enter RowWorkers.
+const std::array<uint8_t, 4>& last_histogram_dispatch_slots();
 
 }  // namespace hdr_luminance_histogram

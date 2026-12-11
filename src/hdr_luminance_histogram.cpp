@@ -14,6 +14,8 @@
 
 namespace hdr_luminance_histogram {
 
+std::array<uint8_t, 4>& histogram_dispatch_slots();
+
 namespace {
 
 using namespace hdr_luminance_waveform;
@@ -251,21 +253,20 @@ void merge_pane_histogram(PaneHistogram& into, const PaneHistogram& part) {
 }
 
 int effective_histogram_row_workers(const int sample_rows, const int sample_width, const int force_row_workers) {
-  if (force_row_workers == 1) {
+  if (force_row_workers == 1 || sample_rows <= 0 || sample_width <= 0) {
     return 1;
   }
-  int budget = 0;
+  // Tests name a pool of 2–4 (values above the cap clamp). RowWorkers then limits active slices to the row count.
   if (force_row_workers >= 2) {
-    budget = std::min(force_row_workers, kMaxHistogramRowWorkers);
-  } else {
-    const unsigned int hc = std::thread::hardware_concurrency();
-    if (hc == 0U) {
-      return 1;
-    }
-    budget = std::min(kMaxHistogramRowWorkers, static_cast<int>(hc / 2));
-    if (budget < 2) {
-      return 1;
-    }
+    return std::min(force_row_workers, kMaxHistogramRowWorkers);
+  }
+  const unsigned int hc = std::thread::hardware_concurrency();
+  if (hc == 0U) {
+    return 1;
+  }
+  int budget = std::min(kMaxHistogramRowWorkers, static_cast<int>(hc / 2));
+  if (budget < 2) {
+    return 1;
   }
   if (sample_rows < kMinHistogramRowsForParallel) {
     return 1;
@@ -307,6 +308,7 @@ bool prepare_row_accumulation_context(const AVFrame& frame, const ConversionFit 
 
 void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, const float sdr_white_nits,
                                 const hdr_luminance_scope_row::SampleBounds& bounds, PaneHistogram& out, const int force_row_workers) {
+  histogram_dispatch_slots().fill(0);
   hdr_luminance_scope_row::RowScanContext ctx;
   if (!prepare_row_accumulation_context(frame, fit, content_w, content_h, trc, sdr_white_nits, bounds, ctx)) {
     return;
@@ -327,6 +329,7 @@ void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, c
     if (worker_idx < 0 || worker_idx >= worker_count) {
       return;
     }
+    histogram_dispatch_slots()[static_cast<size_t>(worker_idx)] = 1;
     PaneHistogram& local = partials[static_cast<size_t>(worker_idx)];
     const int sy0 = bounds.y0 + start_row;
     const int sy1 = bounds.y0 + end_row;
@@ -400,6 +403,16 @@ void accumulate_pane_histogram_with_row_workers(const AVFrame& frame, const Wave
   out = {};
   const hdr_luminance_scope_row::SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
   accumulate_bounds_row_scan(frame, fit, content_w, content_h, trc, sdr_white_nits, bounds, out, force_row_workers);
+}
+
+std::array<uint8_t, 4>& histogram_dispatch_slots() {
+  // Shared with the worker threads. One submitter; each slot is written by a single worker, and RowWorkers joins before the caller reads.
+  static std::array<uint8_t, 4> slots{};
+  return slots;
+}
+
+const std::array<uint8_t, 4>& last_histogram_dispatch_slots() {
+  return histogram_dispatch_slots();
 }
 
 void accumulate_pane_histogram_optimized(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
