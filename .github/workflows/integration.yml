@@ -163,6 +163,7 @@ jobs:
             sdl3:p
             sdl3-ttf:p
             pkgconf:p
+            ntldd:p
 
       - name: Environment
         shell: msys2 {0}
