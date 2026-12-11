@@ -1,4 +1,4 @@
-CXXFLAGS = -g3 -Ofast -std=c++14 -D__STDC_CONSTANT_MACROS \
+CXXFLAGS = -g3 $(OPTFLAGS) -std=c++14 -D__STDC_CONSTANT_MACROS \
 		   -Wall -Wextra -Wno-deprecated -Wno-deprecated-declarations \
 		   -Wdisabled-optimization -Wctor-dtor-privacy \
 		   -Woverloaded-virtual -Wno-unused -Wno-missing-field-initializers
@@ -32,6 +32,14 @@ ifneq ($(filter MINGW%,$(shell uname)),)
 else
   CXX = g++
   LDLIBS = -pthread
+endif
+
+# Apple Clang 17 exhibited an optimization-dependent SDR difference failure
+# with -Ofast; upstream LLVM Clang passed the same exhaustive test.
+# Detect the selected compiler (including make CXX=...), not the host platform.
+OPTFLAGS = -Ofast
+ifneq ($(findstring Apple clang,$(shell $(CXX) --version 2>/dev/null)),)
+  OPTFLAGS = -O3
 endif
 
 ifneq "$(wildcard /opt/homebrew)" ""
