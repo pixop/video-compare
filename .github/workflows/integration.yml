@@ -122,6 +122,7 @@ jobs:
             SDL2:p
             SDL2_ttf:p
             pkgconf:p
+            ntldd:p
 
       - name: Environment
         shell: msys2 {0}
@@ -130,7 +131,16 @@ jobs:
           uname -s -m
           echo "MSYSTEM=${MSYSTEM}"
           g++ --version | head -1
-          ffmpeg -version | head -1
+          echo "PATH=${PATH}"
+          type -a ffmpeg
+          ffmpeg_path="$(command -v ffmpeg)"
+          pacman -Qo "${ffmpeg_path}"
+          echo "Installed package versions:"
+          pacman -Q
+          echo "FFmpeg recursive DLL dependencies:"
+          ntldd -R "${ffmpeg_path}" || echo "ntldd exited with status $?"
+          echo "FFmpeg startup check:"
+          ffmpeg -version
           pkg-config --modversion sdl2
           pkg-config --modversion SDL2_ttf
           command -v timeout
