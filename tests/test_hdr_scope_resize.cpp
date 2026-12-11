@@ -1,5 +1,6 @@
 #define SDL_MAIN_HANDLED
 #include "scope_window.h"
+#include "hdr_histogram_presentation.h"
 #include "hdr_scope_waveform_result.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
@@ -118,6 +119,29 @@ int max_histogram_bar_blue(SDL_Surface* surface) {
   return max_blue;
 }
 
+void test_histogram_percent_tick_labels() {
+  struct Case {
+    float ceiling;
+    std::array<const char*, 4> labels;
+  };
+  const Case cases[] = {
+      {1.0F, {"1%", "0.5%", "0.25%", "0%"}},
+      {2.0F, {"2%", "1%", "0.5%", "0%"}},
+      {5.0F, {"5%", "2.5%", "1.25%", "0%"}},
+      {10.0F, {"10%", "5%", "2.5%", "0%"}},
+      {20.0F, {"20%", "10%", "5%", "0%"}},
+      {25.0F, {"25%", "12.5%", "6.25%", "0%"}},
+      {50.0F, {"50%", "25%", "12.5%", "0%"}},
+      {100.0F, {"100%", "50%", "25%", "0%"}},
+  };
+  for (const auto& c : cases) {
+    const std::array<float, 4> ticks{{c.ceiling, c.ceiling / 2.0F, c.ceiling / 4.0F, 0.0F}};
+    for (size_t i = 0; i < ticks.size(); ++i) {
+      check(format_hdr_histogram_percent_tick(ticks[i]) == c.labels[i], "percentage tick labels must represent actual graticule values");
+    }
+  }
+}
+
 void test_histogram_resize_keeps_counts() {
   ScopeWindow scope{ScopeWindow::Type::Histogram, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
   scope.set_roi({0, 0, 320, 240});
@@ -170,6 +194,7 @@ int main() {
   int result = EXIT_SUCCESS;
   try {
     test_resize();
+    test_histogram_percent_tick_labels();
     test_histogram_resize_keeps_counts();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {

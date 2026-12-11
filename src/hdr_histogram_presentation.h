@@ -11,6 +11,9 @@ namespace hdr_scope_job {
 struct NativeHdrHistogramResult;
 }
 
+// Format percentage-axis ticks without rounding away fractional values.
+std::string format_hdr_histogram_percent_tick(float percent);
+
 class HdrHistogramPresentation {
  public:
   HdrHistogramPresentation();

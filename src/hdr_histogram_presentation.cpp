@@ -35,6 +35,14 @@ int nits_tick_plot_x(const float nits, const int plot_x, const int plot_w) {
 }
 }  // namespace
 
+std::string format_hdr_histogram_percent_tick(const float percent) {
+  // All supported ceiling/quarter ticks are exactly representable and have at
+  // most two fractional digits. General format retains them without trailing zeros.
+  char text[16];
+  std::snprintf(text, sizeof(text), "%g%%", static_cast<double>(percent));
+  return text;
+}
+
 struct HdrHistogramPresentation::LabelTextures {
   int font_size{0};
   int max_tick_width{0};
@@ -173,11 +181,10 @@ void HdrHistogramPresentation::draw(SDL_Renderer* renderer, const int drawable_w
     for (size_t i = 0; i < kAxisTicks.size(); ++i) {
       labels->nits_ticks[i] = make_label(renderer, font.get(), kAxisTicks[i].label, {240, 240, 240, 255});
     }
-    char pct_buf[16];
     std::array<float, 4> pct_values{{percent_ceiling_, percent_ceiling_ / 2.0F, percent_ceiling_ / 4.0F, 0.0F}};
     for (size_t i = 0; i < labels->percent_ticks.size(); ++i) {
-      std::snprintf(pct_buf, sizeof(pct_buf), "%.0f%%", pct_values[i]);
-      labels->percent_ticks[i] = make_label(renderer, font.get(), pct_buf, {240, 240, 240, 255});
+      const auto label = format_hdr_histogram_percent_tick(pct_values[i]);
+      labels->percent_ticks[i] = make_label(renderer, font.get(), label.c_str(), {240, 240, 240, 255});
       labels->max_tick_width = std::max(labels->max_tick_width, labels->percent_ticks[i]->w);
     }
     labels->sides[0] = make_label(renderer, font.get(), "L", {255, 160, 160, 255});
