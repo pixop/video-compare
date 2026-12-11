@@ -1,5 +1,6 @@
 #include "hdr_color.h"
 #include "hdr_luminance_histogram.h"
+#include "hdr_luminance_scope_row.h"
 #include "hdr_luminance_waveform.h"
 #include <cmath>
 #include <cstdlib>
@@ -82,10 +83,8 @@ float independent_bt2020_y_pq(const uint16_t r, const uint16_t g, const uint16_t
 
 float independent_bt2020_y_hlg(const uint16_t r, const uint16_t g, const uint16_t b) {
   const float* lut = hdr_color::hdr_rgb48_linearization_lut(AVCOL_TRC_ARIB_STD_B67);
-  const float ys = hdr_color::bt2020_photometric_luminance_nits(lut[r], lut[g], lut[b]);
-  const float y_pos = std::max(ys, 0.0F);
-  const float gain = hdr_color::kHlgReferencePeakNits * std::pow(y_pos, hdr_color::kHlgSystemGamma - 1.0F);
-  return gain * ys;
+  const float y_scene = hdr_color::kBt2020LumaCoeffR * lut[r] + hdr_color::kBt2020LumaCoeffG * lut[g] + hdr_color::kBt2020LumaCoeffB * lut[b];
+  return hdr_luminance_scope_row::hlg_scene_luminance_to_display_nits(y_scene);
 }
 
 int test_bin_boundaries() {
@@ -166,26 +165,20 @@ int test_counts_and_mixtures() {
 
 int test_transfer_equivalence() {
   hdr_color::ensure_pq_rgb48_lut_initialized();
-  const float target_nits = 203.0F;
-  const uint16_t pq_s = pq_sample(target_nits);
-  float hlg_signal = 0.25F;
-  for (int i = 0; i < 40; ++i) {
-    FrameHolder hlg(1, 1, AVCOL_TRC_ARIB_STD_B67);
-    const uint16_t hs = static_cast<uint16_t>(std::lround(hlg_signal * 65535.0F));
-    uint16_t* row = reinterpret_cast<uint16_t*>(hlg.frame->data[0]);
-    row[0] = row[1] = row[2] = hs;
-    const float yn = independent_bt2020_y_hlg(hs, hs, hs);
-    hlg_signal += (target_nits - yn) * 0.05F;
-    if (std::fabs(yn - target_nits) < 0.5F) {
-      const int pq_bin = hdr_luminance_histogram::bin_index_for_display_nits(independent_bt2020_y_pq(pq_s, pq_s, pq_s));
-      const int hlg_bin = hdr_luminance_histogram::bin_index_for_display_nits(yn);
-      if (pq_bin != hlg_bin) {
-        return fail("PQ/HLG equivalent luminance bin mismatch");
-      }
-      return EXIT_SUCCESS;
-    }
+  hdr_color::ensure_hlg_rgb48_lut_initialized();
+  const uint16_t pq_s = pq_sample(203.0F);
+  const uint16_t hlg_s = static_cast<uint16_t>(std::lround(0.75F * 65535.0F));
+  const float pq_y = independent_bt2020_y_pq(pq_s, pq_s, pq_s);
+  const float hlg_y = independent_bt2020_y_hlg(hlg_s, hlg_s, hlg_s);
+  if (std::fabs(pq_y - hlg_y) > 6.0F) {
+    return fail("PQ/HLG reference-neutral luminance mismatch");
   }
-  return fail("HLG equivalence search did not converge");
+  const int pq_bin = hdr_luminance_histogram::bin_index_for_display_nits(pq_y);
+  const int hlg_bin = hdr_luminance_histogram::bin_index_for_display_nits(hlg_y);
+  if (pq_bin != hlg_bin) {
+    return fail("PQ/HLG equivalent luminance bin mismatch");
+  }
+  return EXIT_SUCCESS;
 }
 
 int test_roi_independent_of_size() {

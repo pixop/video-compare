@@ -16,12 +16,27 @@ using namespace hdr_luminance_waveform;
 
 using SampleBounds = hdr_luminance_scope_row::SampleBounds;
 
+// ST 2084 inverse at exact rational PQ code i/256; float pq_signal_to_linear_nits is not accurate enough for bin edges.
+long double pq_bin_code_to_nits(const int bin_index) {
+  constexpr long double kPqM1 = 2610.0L / 16384.0L;
+  constexpr long double kPqM2 = 2523.0L / 32.0L;
+  constexpr long double kPqC1 = 3424.0L / 4096.0L;
+  constexpr long double kPqC2 = 2413.0L / 128.0L;
+  constexpr long double kPqC3 = 2392.0L / 128.0L;
+  constexpr long double kPqMaxNits = 10000.0L;
+  const long double pq = std::max(0.0L, static_cast<long double>(bin_index) / static_cast<long double>(kBinCount));
+  const long double pm = std::pow(pq, 1.0L / kPqM2);
+  const long double num = std::max(pm - kPqC1, 0.0L);
+  const long double den = kPqC2 - kPqC3 * pm;
+  return (den > 0.0L) ? (kPqMaxNits * std::pow(num / den, 1.0L / kPqM1)) : 0.0L;
+}
+
 std::array<float, kBinCount>& bin_min_nits_mutable() {
   static std::array<float, kBinCount> table{};
   static bool init = false;
   if (!init) {
     for (int i = 0; i < kBinCount; ++i) {
-      table[static_cast<size_t>(i)] = hdr_color::pq_signal_to_linear_nits(static_cast<float>(i) / static_cast<float>(kBinCount));
+      table[static_cast<size_t>(i)] = static_cast<float>(pq_bin_code_to_nits(i));
     }
     init = true;
   }
