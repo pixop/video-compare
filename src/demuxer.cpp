@@ -173,12 +173,14 @@ bool Demuxer::seek(const float position, const bool backward) {
   }
 
   const int64_t earliest = std::min(video_start_time(), container_start_time()) - AV_TIME_BASE;
-  const int64_t tolerance = std::max<int64_t>(1000, static_cast<int64_t>((std::nextafter(position, INFINITY) - position) * AV_TIME_BASE));
+  const int64_t tolerance = std::max<int64_t>(1000, static_cast<int64_t>((std::nextafter(position, std::numeric_limits<float>::max()) - position) * AV_TIME_BASE));
+
   // Keep normal keyframe seeks on the fast path. Some demuxers can land
   // on dependent packets despite not being asked to seek with AVSEEK_FLAG_ANY.
   int64_t step = AV_TIME_BASE / 8;
   int64_t candidate = seek_target;
   bool retry = false;
+
   for (;;) {
     int result = av_seek_frame(format_context_, -1, candidate, flags);
     if (result < 0 && candidate == earliest) {
@@ -207,6 +209,7 @@ bool Demuxer::seek(const float position, const bool backward) {
     if (candidate == earliest || (!backward && retry)) {
       return false;
     }
+
     // Search earlier only when needed. A keyframe's DTS may precede its PTS,
     // so a forward seek that misses the target may also need a small backoff.
     retry = true;
