@@ -522,9 +522,7 @@ inline UnionKeyframeSelection select_union_keyframe_candidate(const int directio
 
   bool rejected_at_end = false;
 
-  const auto at_or_past_end = [](const playback_seek::SeekSideInput& side, const float position) {
-    return side.duration_seconds > 0.0F && position >= side.start_time + side.duration_seconds;
-  };
+  const auto at_or_past_end = [](const playback_seek::SeekSideInput& side, const float position) { return side.duration_seconds > 0.0F && position >= side.start_time + side.duration_seconds; };
 
   auto try_add_candidate = [&](const SideType owner, const AdjacentKeyframe& adjacent) {
     if (adjacent.status != AdjacentKeyframeStatus::Ok) {

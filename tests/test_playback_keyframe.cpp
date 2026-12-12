@@ -496,8 +496,7 @@ static void test_union_keyframe_near_tie_at_end_keeps_playable_candidate() {
   request.rights = {{0.0F, 0, 1000, false, 2.0F}};
 
   // The left key is at the right clip's end. The right key 1 ms earlier is playable.
-  const playback_keyframe::UnionKeyframeSelection selection =
-      playback_keyframe::select_union_keyframe_candidate(+1, 1.990F, synthetic_adjacent_ok(2.000F), synthetic_adjacent_ok(1.999F), true, true, request, 0, request.shortest_duration);
+  const playback_keyframe::UnionKeyframeSelection selection = playback_keyframe::select_union_keyframe_candidate(+1, 1.990F, synthetic_adjacent_ok(2.000F), synthetic_adjacent_ok(1.999F), true, true, request, 0, request.shortest_duration);
   expect_bool("union end near-tie finds playable key", selection.found, true);
   expect_bool("union end near-tie stays within range", selection.at_boundary, false);
   if (selection.found) {
