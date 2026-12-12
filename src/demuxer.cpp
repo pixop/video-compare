@@ -1,7 +1,7 @@
 #include "demuxer.h"
-#include <iostream>
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 #include "ffmpeg.h"
 #include "keyframe_index_probe.h"
 #include "playback_keyframe.h"
@@ -191,8 +191,7 @@ bool Demuxer::seek(const float position, const bool backward) {
           if (keyframe) {
             const int64_t pts = seek_packet_.pts != AV_NOPTS_VALUE ? seek_packet_.pts : seek_packet_.dts;
             const int64_t pts_us = pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(pts, time_base(), AV_R_MICROSECONDS);
-            if (pts_us == AV_NOPTS_VALUE || (backward ? (candidate == earliest || pts_us <= seek_target + tolerance)
-                                                     : pts_us >= seek_target - tolerance)) {
+            if (pts_us == AV_NOPTS_VALUE || (backward ? (candidate == earliest || pts_us <= seek_target + tolerance) : pts_us >= seek_target - tolerance)) {
               return true;
             }
           }
