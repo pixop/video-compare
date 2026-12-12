@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include "ffmpeg.h"
 #include "keyframe_index_probe.h"
 #include "playback_keyframe.h"
@@ -165,6 +166,7 @@ bool Demuxer::seek(const float position, const bool backward) {
   ScopedLogSide scoped_log_side(get_side());
 
   av_packet_unref(&seek_packet_);
+
   const int64_t seek_target = static_cast<int64_t>(static_cast<double>(position) * AV_TIME_BASE);
   const int flags = backward ? AVSEEK_FLAG_BACKWARD : 0;
 
@@ -178,6 +180,16 @@ bool Demuxer::seek(const float position, const bool backward) {
   // Keep normal keyframe seeks on the fast path. Some demuxers can land
   // on dependent packets despite not being asked to seek with AVSEEK_FLAG_ANY.
   int64_t step = AV_TIME_BASE / 8;
+
+  if (!backward) {
+    const AVRational fps = guess_frame_rate();
+
+    if (fps.num > 0 && fps.den > 0) {
+      const int64_t delay = std::max(0, video_codec_parameters()->video_delay);
+      step = std::max(step, av_rescale_q(delay + 1, av_inv_q(fps), AV_R_MICROSECONDS));
+    }
+  }
+
   int64_t candidate = seek_target;
   bool retry = false;
 
