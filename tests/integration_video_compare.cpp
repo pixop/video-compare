@@ -1013,7 +1013,9 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
       } else {
         push_keydown(action.direction > 0 ? SDLK_RIGHT : SDLK_LEFT, action.direction > 0 ? SDL_SCANCODE_RIGHT : SDL_SCANCODE_LEFT, 0);
       }
-      sleep_ms(850);
+      // Allow the paused comparison to finish draining and resynchronizing
+      // independently encoded GOPs on slower CI runners before sampling.
+      sleep_ms(2000);
       push_keydown(SDLK_f, SDL_SCANCODE_F, 0);
 
       // Export first: F forces a refresh, while Ctrl/Cmd+C reads the
