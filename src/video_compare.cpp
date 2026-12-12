@@ -34,7 +34,7 @@ static constexpr size_t QUEUE_SIZE = 5;
 static constexpr uint32_t SLEEP_PERIOD_MS = 10;
 
 static constexpr uint32_t ONE_SECOND_US = 1000 * 1000;
-static constexpr uint32_t RESYNC_UPDATE_RATE_US = ONE_SECOND_US / 10;
+static constexpr int64_t RESYNC_UPDATE_RATE_US = ONE_SECOND_US / 10;
 static constexpr uint32_t NOMINAL_FPS_UPDATE_RATE_US = 1 * ONE_SECOND_US;
 
 static bool env_flag_enabled(const char* name) {

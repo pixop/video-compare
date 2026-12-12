@@ -98,6 +98,16 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	tests/generate_integration_media.sh "$$media"; \
 	echo "Running seek decoder regressions (MPEG-TS, MP4, Matroska)"; \
 	$$wrap ./tests/test_seek_decoder$(EXE) "$$media/seek_marked.ts" "$$media/seek_marked.mp4" "$$media/seek_marked.mkv"; \
+	for container in ts mp4 mkv; do \
+		echo "Running independently encoded seek synchronization ($$container)"; \
+		$$wrap ./$(integration_bin) seek-sync "$$media/seek_marked.$$container" "$$media/seek_marked_alt.$$container"; \
+	done; \
+	if [ -f "$$media/seek_hevc_marked.mkv" ] && [ -f "$$media/seek_hevc_marked_alt.mkv" ]; then \
+		echo "Running independently encoded seek synchronization (10-bit HEVC Matroska)"; \
+		$$wrap ./$(integration_bin) seek-sync "$$media/seek_hevc_marked.mkv" "$$media/seek_hevc_marked_alt.mkv"; \
+	else \
+		echo "SKIP 10-bit HEVC seek synchronization (libx265 10-bit encoder unavailable)"; \
+	fi; \
 	echo "Running tests/test_playback_keyframe with indexed GOP fixture"; \
 	./tests/test_playback_keyframe "$$media/seek_right_gop25.mp4"; \
 	echo "Running tests/test_demuxer_keyframe_seekable (pipe nonseekable gate)"; \

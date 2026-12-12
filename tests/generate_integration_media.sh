@@ -99,21 +99,43 @@ if ffmpeg -hide_banner -loglevel error -y \
 fi
 # Long-GOP, B-frame video with a delayed video origin. Each picture carries
 # its frame number in eight binary stripes, independently of its timestamp.
-# Remux the same encoding into all three containers.
+# Remux each encoding into all three containers.
 if ffmpeg -hide_banner -encoders 2>/dev/null | grep -q 'libx264 '; then
-  set -- -c:v libx264 -preset ultrafast -g 50 -bf 2 -sc_threshold 0
+  set -- -c:v libx264 -preset ultrafast -bf 2 -sc_threshold 0
 else
-  set -- -c:v mpeg2video -q:v 3 -g 50 -bf 2 -sc_threshold 1000000000 -flags +cgop
+  set -- -c:v mpeg2video -q:v 3 -bf 2 -sc_threshold 1000000000 -flags +cgop
 fi
-ffmpeg -hide_banner -loglevel error -y \
-  -f lavfi -i "nullsrc=s=128x96:r=25:d=10,geq=lum='if(bitand(N,pow(2,floor(X/16))),235,16)':cb=128:cr=128" \
-  -f lavfi -i sine=frequency=880:sample_rate=48000:duration=10 \
-  -map 0:v -map 1:a -vf "setpts=PTS+0.32/TB" "$@" -c:a aac \
-  -output_ts_offset 43200 -f mpegts "$out_dir/seek_marked.ts"
-for container in mp4 mkv; do
-  ffmpeg -hide_banner -loglevel error -y -i "$out_dir/seek_marked.ts" \
-    -map 0 -c copy "$out_dir/seek_marked.$container"
+# Independently encode the same marked pictures with different GOP lengths.
+for variant in seek_marked seek_marked_alt; do
+  gop=50
+  if [ "$variant" = seek_marked_alt ]; then
+    gop=75
+  fi
+  ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "nullsrc=s=128x96:r=25:d=10,geq=lum='if(bitand(N,pow(2,floor(X/16))),235,16)':cb=128:cr=128" \
+    -f lavfi -i sine=frequency=880:sample_rate=48000:duration=10 \
+    -map 0:v -map 1:a -vf "setpts=PTS+0.32/TB" "$@" -g "$gop" -c:a aac \
+    -output_ts_offset 43200 -f mpegts "$out_dir/$variant.ts"
+  for container in mp4 mkv; do
+    ffmpeg -hide_banner -loglevel error -y -i "$out_dir/$variant.ts" \
+      -map 0 -c copy "$out_dir/$variant.$container"
+  done
 done
+
+# Also exercise independently encoded 10-bit HEVC/Matroska in software
+# when the FFmpeg CLI provides a 10-bit x265 encoder.
+if ffmpeg -hide_banner -h encoder=libx265 2>&1 | grep -q 'yuv420p10le'; then
+  for variant in seek_hevc_marked seek_hevc_marked_alt; do
+    gop=50
+    if [ "$variant" = seek_hevc_marked_alt ]; then
+      gop=75
+    fi
+    ffmpeg -hide_banner -loglevel error -y \
+      -f lavfi -i "nullsrc=s=128x96:r=25:d=10,geq=lum='if(bitand(N,pow(2,floor(X/16))),235,16)':cb=128:cr=128" \
+      -vf format=yuv420p10le -c:v libx265 -preset ultrafast -g "$gop" -bf 2 \
+      -x265-params "log-level=error:pools=1:frame-threads=1:scenecut=0:open-gop=0" "$out_dir/$variant.mkv"
+  done
+fi
 
 generate_clip "$out_dir/sync_left_25.mp4" 2 25
 generate_clip "$out_dir/sync_right_30.mp4" 2 30
