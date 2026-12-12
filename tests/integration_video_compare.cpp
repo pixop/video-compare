@@ -1013,12 +1013,12 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
       } else {
         push_keydown(action.direction > 0 ? SDLK_RIGHT : SDLK_LEFT, action.direction > 0 ? SDL_SCANCODE_RIGHT : SDL_SCANCODE_LEFT, 0);
       }
-      sleep_ms(700);
-      push_copy_timestamp();
-      sleep_ms(150);
+      sleep_ms(850);
       push_keydown(SDLK_f, SDL_SCANCODE_F, 0);
 
-      // Wait for all three PNG writes to complete before the next seek.
+      // Export first: F forces a refresh, while Ctrl/Cmd+C reads the
+      // timestamp of the most recently rendered frame. Copying before F
+      // can sample a different frame during post-seek synchronization.
       const std::string saved = "Saved " + seek_sync_files[3 * i] + ", " + seek_sync_files[3 * i + 1] + " and " + seek_sync_files[3 * i + 2];
       bool observed = false;
       for (int tries = 0; tries < 60 && !finished.load(); ++tries) {
@@ -1030,6 +1030,22 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
       }
       if (!observed) {
         std::fprintf(stderr, "FAIL seek-sync checkpoint %zu did not export frames\n", i + 1);
+        break;
+      }
+
+      // Wait for the export's refresh, then request and observe the copied
+      // timestamp before issuing the next seek or overwriting the clipboard.
+      push_copy_timestamp();
+      observed = false;
+      for (int tries = 0; tries < 60 && !finished.load(); ++tries) {
+        if (copied_positions(capture.snapshot()).size() > i) {
+          observed = true;
+          break;
+        }
+        sleep_ms(50);
+      }
+      if (!observed) {
+        std::fprintf(stderr, "FAIL seek-sync checkpoint %zu did not copy timestamp\n", i + 1);
         break;
       }
     }
