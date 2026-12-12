@@ -1205,6 +1205,7 @@ void VideoCompare::compare() {
         request.left.start_time = left.start_time_;
         request.left.first_pts = left.first_pts_;
         request.left.delta_pts = left.delta_pts_;
+        request.left.duration_seconds = demuxers_.at(LEFT)->duration() * AV_TIME_TO_SEC;
         request.left.single_frame = media_frame_detection_states_.at(LEFT).cardinality.load(std::memory_order_relaxed) == MediaFrameCardinality::SingleFrame;
 
         for (const auto& pair : side_states) {
@@ -1216,6 +1217,7 @@ void VideoCompare::compare() {
           right_input.start_time = pair.second.start_time_;
           right_input.first_pts = pair.second.first_pts_;
           right_input.delta_pts = pair.second.delta_pts_;
+          right_input.duration_seconds = demuxers_.at(pair.first)->duration() * AV_TIME_TO_SEC;
           right_input.single_frame = media_frame_detection_states_.at(pair.first).cardinality.load(std::memory_order_relaxed) == MediaFrameCardinality::SingleFrame;
           request.rights.push_back(right_input);
         }
@@ -1236,7 +1238,10 @@ void VideoCompare::compare() {
       int keyframe_step_direction = 0;
       if (keyframe_only_input && (keyframe_navigation_delta != 0 || keyframe_navigation_.has_pending_steps())) {
         const bool keyframe_gate_in_sync = playback_timing::is_in_sync(left.pts_, right_ptr->pts_, left.delta_pts_, right_ptr->delta_pts_);
-        const playback_keyframe::KeyframeNavigationBegin nav_begin = keyframe_navigation_.begin_frame(keyframe_navigation_delta, keyframe_gate_in_sync);
+        const Side& lagging_side = left.pts_ < right_ptr->pts_ ? LEFT : active_right;
+        // A drained input cannot catch up, even if its reported duration extends farther.
+        const bool keyframe_gate_ready = keyframe_gate_in_sync || converted_frame_queues_.at(lagging_side)->is_drained();
+        const playback_keyframe::KeyframeNavigationBegin nav_begin = keyframe_navigation_.begin_frame(keyframe_navigation_delta, keyframe_gate_ready);
         keyframe_step_direction = nav_begin.direction;
         if (nav_begin.queue_overflow > 0) {
           display_->set_pending_message("Keyframe navigation queue full (32 pending steps)");

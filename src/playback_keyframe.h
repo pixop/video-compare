@@ -520,6 +520,12 @@ inline UnionKeyframeSelection select_union_keyframe_candidate(const int directio
   bool right_before_reachable_timeline_start = false;
   bool left_before_right_reachable_start = false;
 
+  bool rejected_at_end = false;
+
+  const auto at_or_past_end = [](const playback_seek::SeekSideInput& side, const float position) {
+    return side.duration_seconds > 0.0F && position >= side.start_time + side.duration_seconds;
+  };
+
   auto try_add_candidate = [&](const SideType owner, const AdjacentKeyframe& adjacent) {
     if (adjacent.status != AdjacentKeyframeStatus::Ok) {
       return;
@@ -561,6 +567,25 @@ inline UnionKeyframeSelection select_union_keyframe_candidate(const int directio
       }
       candidate.comparison_timeline_position = mapped.seconds;
     }
+
+    // Filter by the other input's end before merging nearby keyframes.
+    if (direction > 0) {
+      bool past_end = false;
+      if (owner == SideType::Right) {
+        past_end = at_or_past_end(request.left, candidate.comparison_timeline_position);
+      } else if (active_right_index < request.rights.size()) {
+        const auto& right = request.rights[active_right_index];
+        if (right.duration_seconds > 0.0F) {
+          const MappedPosition mapped = right_demuxer_for_comparison_timeline(request, active_right_index, candidate.comparison_timeline_position, search_span_seconds);
+          past_end = mapped.ok && at_or_past_end(right, mapped.seconds);
+        }
+      }
+      if (past_end) {
+        rejected_at_end = true;
+        return;
+      }
+    }
+
     for (UnionKeyframeCandidate& existing : candidates) {
       if (union_candidates_share_timeline(existing, candidate)) {
         if (candidate.owner == SideType::Left) {
@@ -580,6 +605,11 @@ inline UnionKeyframeSelection select_union_keyframe_candidate(const int directio
   }
 
   if (candidates.empty()) {
+    if (rejected_at_end) {
+      result.at_boundary = true;
+      return result;
+    }
+
     if (right_mapping_failed) {
       return result;
     }

@@ -13,6 +13,7 @@ struct SeekSideInput {
   int64_t first_pts;  // INT64_MIN when unknown
   int64_t delta_pts;
   bool single_frame;
+  float duration_seconds{0.0F};  // Zero when unknown
 };
 
 struct SeekRequest {

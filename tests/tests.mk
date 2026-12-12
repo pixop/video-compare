@@ -134,6 +134,11 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	else \
 		echo "SKIP keyframe-navigation (libx264 GOP fixtures unavailable)"; \
 	fi; \
+	echo "Running $(integration_bin) keyframe-navigation-eof (longer input on each side)"; \
+	$$wrap ./$(integration_bin) keyframe-navigation-eof "$$media/seek_left_gop25.mp4" "$$media/kf_short_gop25.mp4"; \
+	$$wrap ./$(integration_bin) keyframe-navigation-eof "$$media/kf_short_gop25.mp4" "$$media/seek_left_gop25.mp4"; \
+	echo "Running $(integration_bin) keyframe-navigation-eof-recovery"; \
+	$$wrap ./$(integration_bin) keyframe-navigation-eof-recovery "$$media/seek_left_gop25.mp4" "$$media/kf_short_with_audio.mkv"; \
 	echo "Running $(integration_bin) keyframe-navigation-gop25"; \
 	$$wrap ./$(integration_bin) keyframe-navigation-gop25 "$$media/seek_left_gop25.mp4" "$$media/seek_right_gop25.mp4"; \
 	echo "Running $(integration_bin) keyframe-navigation-gop25 (nonzero video start)"; \

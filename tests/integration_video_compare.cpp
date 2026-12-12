@@ -45,6 +45,8 @@ enum class Scenario {
   MultiRightSync,
   FrameNavigation,
   KeyframeNavigation,
+  KeyframeNavigationEof,
+  KeyframeNavigationEofRecovery,
   KeyframeNavigationGop25,
   KeyframeNavigationAsymmetric,
   KeyframeNavigationUnionTimeShift,
@@ -148,6 +150,10 @@ const char* scenario_name(const Scenario scenario) {
       return "frame-navigation";
     case Scenario::KeyframeNavigation:
       return "keyframe-navigation";
+    case Scenario::KeyframeNavigationEof:
+      return "keyframe-navigation-eof";
+    case Scenario::KeyframeNavigationEofRecovery:
+      return "keyframe-navigation-eof-recovery";
     case Scenario::KeyframeNavigationGop25:
       return "keyframe-navigation-gop25";
     case Scenario::KeyframeNavigationAsymmetric:
@@ -1146,6 +1152,21 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
     sleep_ms(900);
     push_copy_timestamp();
     sleep_ms(200);
+  } else if (scenario == Scenario::KeyframeNavigationEof || scenario == Scenario::KeyframeNavigationEofRecovery) {
+    // Let playback reach the shorter clip's last frame before pausing.
+    sleep_ms(3800);
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    sleep_ms(300);
+    push_copy_timestamp();
+    sleep_ms(200);
+    push_keydown(SDLK_d, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(KMOD_CTRL | KMOD_SHIFT));
+    sleep_ms(700);
+    push_copy_timestamp();
+    sleep_ms(200);
+    push_keydown(SDLK_a, SDL_SCANCODE_A, 0, static_cast<SDL_Keymod>(KMOD_CTRL | KMOD_SHIFT));
+    sleep_ms(700);
+    push_copy_timestamp();
+    sleep_ms(200);
   } else if (scenario == Scenario::KeyframeNavigationGop25) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(300);
@@ -1531,7 +1552,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   int exit_code = EXIT_SUCCESS;
   std::vector<playback_keyframe::KeyframeNavigationLandingObservation> keyframe_landing_observations;
   playback_keyframe::KeyframeNavigationLandingObserver keyframe_landing_observer;
-  if (scenario == Scenario::KeyframeNavigationUnionTimeShift) {
+  if (scenario == Scenario::KeyframeNavigationUnionTimeShift || scenario == Scenario::KeyframeNavigationEof || scenario == Scenario::KeyframeNavigationEofRecovery) {
     keyframe_landing_observer = [&keyframe_landing_observations](const playback_keyframe::KeyframeNavigationLandingObservation& observation) { keyframe_landing_observations.push_back(observation); };
   }
 
@@ -1801,6 +1822,22 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       } else {
         std::printf("PASS Ctrl+Shift+D/A seeked coherent keyframes on left or active right input\n");
       }
+    }
+  } else if (scenario == Scenario::KeyframeNavigationEof || scenario == Scenario::KeyframeNavigationEofRecovery) {
+    const std::vector<double> times = copied_positions(output);
+    const bool expect_forward_landing = scenario == Scenario::KeyframeNavigationEofRecovery;
+    print_pts_stdout("keyframe-navigation-eof timestamps: ", times);
+    if (times.size() != 3 || times[0] < 2.40 || times[0] > 2.50) {
+      std::fprintf(stderr, "FAIL keyframe-navigation-eof did not start at the shorter clip's tail\n");
+      exit_code = EXIT_FAILURE;
+    } else if (!expect_forward_landing && std::fabs(times[1] - times[0]) > 0.001) {
+      std::fprintf(stderr, "FAIL next keyframe moved the paused playhead past the shared range\n");
+      exit_code = EXIT_FAILURE;
+    } else if (keyframe_landing_observations.size() != (expect_forward_landing ? 2 : 1) || std::fabs(times[2] - 2.0) > 0.1) {
+      std::fprintf(stderr, "FAIL previous keyframe did not return to the shared range (%zu landings)\n", keyframe_landing_observations.size());
+      exit_code = EXIT_FAILURE;
+    } else {
+      std::printf("PASS paused keyframe navigation at the shorter clip's end\n");
     }
   } else if (scenario == Scenario::KeyframeNavigationGop25) {
     const std::vector<double> times = copied_positions(output);
@@ -2579,6 +2616,8 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s multi-right-sync LEFT RIGHT0 RIGHT1\n", argv0);
   std::fprintf(stderr, "  %s frame-navigation LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s keyframe-navigation LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s keyframe-navigation-eof LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s keyframe-navigation-eof-recovery LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s keyframe-navigation-gop25 LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s keyframe-navigation-asymmetric LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s buffer-forward-only LEFT RIGHT\n", argv0);
@@ -2681,6 +2720,13 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
       }
       return run_scenario(Scenario::KeyframeNavigation, files);
+    }
+    if (name == "keyframe-navigation-eof" || name == "keyframe-navigation-eof-recovery") {
+      if (files.size() != 2) {
+        print_usage(argv[0]);
+        return EXIT_FAILURE;
+      }
+      return run_scenario(name == "keyframe-navigation-eof" ? Scenario::KeyframeNavigationEof : Scenario::KeyframeNavigationEofRecovery, files);
     }
     if (name == "keyframe-navigation-gop25") {
       if (files.size() != 2) {

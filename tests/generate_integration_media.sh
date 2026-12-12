@@ -58,6 +58,12 @@ generate_gop25_clip() {
 }
 generate_gop25_clip "$out_dir/seek_left_gop25.mp4" 4
 generate_gop25_clip "$out_dir/seek_right_gop25.mp4" 4
+generate_gop25_clip "$out_dir/kf_short_gop25.mp4" 2.5
+# Matroska omits video stream duration here. The longer audio track makes
+# the container duration extend past the last video frame.
+ffmpeg -hide_banner -loglevel error -y -i "$out_dir/kf_short_gop25.mp4" \
+  -f lavfi -i "anullsrc=r=48000:cl=mono:d=4" -map 0:v -map 1:a -c:v copy -c:a pcm_s16le \
+  "$out_dir/kf_short_with_audio.mkv"
 
 generate_gop_clip() {
   dest=$1

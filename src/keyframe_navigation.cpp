@@ -51,7 +51,7 @@ void KeyframeNavigation::enqueue_steps(const int delta) {
   }
 }
 
-KeyframeNavigationBegin KeyframeNavigation::begin_frame(const int keyframe_navigation_delta, const bool in_sync_when_pending) {
+KeyframeNavigationBegin KeyframeNavigation::begin_frame(const int keyframe_navigation_delta, const bool ready_when_pending) {
   KeyframeNavigationBegin result;
 
   if (keyframe_navigation_delta != 0) {
@@ -64,11 +64,11 @@ KeyframeNavigationBegin KeyframeNavigation::begin_frame(const int keyframe_navig
     }
   }
 
-  if (sync_pending_ && !in_sync_when_pending) {
+  if (sync_pending_ && !ready_when_pending) {
     return result;
   }
 
-  if (sync_pending_ && in_sync_when_pending) {
+  if (sync_pending_ && ready_when_pending) {
     sync_pending_ = false;
   }
 

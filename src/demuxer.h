@@ -55,6 +55,7 @@ class Demuxer : public SideAware {
   AVFormatContext* probe_format_context_{};
   AVDictionary* demuxer_options_copy_{nullptr};
   int video_stream_index_{};
+  int64_t duration_{};
   int probe_video_stream_index_{-1};
   bool probe_context_open_{false};
   bool keyframe_navigation_seekable_{false};
