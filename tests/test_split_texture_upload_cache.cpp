@@ -341,5 +341,6 @@ int main(int argc, char** argv) {
   SDL_Quit();
   std::printf("PASS %d split texture %s cases (%s, %s), cache uploads %d/%d; stationary %d/%d\n", comparisons, trust_render_pixels ? "pixel-equivalence" : "upload-only", renderer_name.c_str(), ten_bpc ? "10 bpc" : "8 bpc", cache_updates, reference_updates, stationary_cache_updates,
               stationary_reference_updates);
+
   return EXIT_SUCCESS;
 }
