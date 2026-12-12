@@ -79,17 +79,15 @@ void test_file(const std::string& path) {
   const int landed = decode_first_frame(demuxer, decoder, true);
   require(landed / 25.0 >= 3.3 - 0.005 && landed / 25.0 <= 5.31, "forward seek missed following GOP");
 
-  if (demuxer.format_name() == "mpegts") {
-    // A keyframe's DTS precedes its PTS. An exact forward seek must not
-    // skip that keyframe merely because the timestamp search uses DTS.
-    require(demuxer.seek(static_cast<float>(origin + landed / 25.0), false), "forward seek to an exact keyframe");
-    decoder.flush();
-    require(decode_first_frame(demuxer, decoder, true) == landed, "forward seek skipped the target keyframe");
-    require(!demuxer.seek(static_cast<float>(origin + 9.95), false), "forward seek after final random-access point must fail");
-    require(demuxer.seek(static_cast<float>(origin + 9.95), true), "recover from failed forward seek");
-    decoder.flush();
-    require(decode_first_frame(demuxer, decoder, true) == last_gop_picture, "last GOP remains accessible after failed seek");
-  }
+  // A keyframe's DTS precedes its PTS. An exact forward seek must not
+  // skip that keyframe merely because the timestamp search uses DTS.
+  require(demuxer.seek(static_cast<float>(origin + landed / 25.0), false), "forward seek to an exact keyframe");
+  decoder.flush();
+  require(decode_first_frame(demuxer, decoder, true) == landed, "forward seek skipped the target keyframe");
+  require(!demuxer.seek(static_cast<float>(origin + 9.95), false), "forward seek after final random-access point must fail");
+  require(demuxer.seek(static_cast<float>(origin + 9.95), true), "recover from failed forward seek");
+  decoder.flush();
+  require(decode_first_frame(demuxer, decoder, true) == last_gop_picture, "last GOP remains accessible after failed seek");
 }
 
 }  // namespace
