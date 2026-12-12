@@ -51,6 +51,7 @@ class Demuxer : public SideAware {
   std::string file_name_;
 
   AVFormatContext* format_context_{};
+  AVPacket seek_packet_{};
   AVFormatContext* probe_format_context_{};
   AVDictionary* demuxer_options_copy_{nullptr};
   int video_stream_index_{};
