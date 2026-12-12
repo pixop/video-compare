@@ -17,6 +17,7 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -37,6 +38,7 @@ enum class Scenario {
   EventInjection,
   HighDpiInput,
   Seek,
+  SeekSync,
   ClipboardSeek,
   StillSeek,
   SyncMismatch,
@@ -132,6 +134,8 @@ const char* scenario_name(const Scenario scenario) {
       return "high-dpi-input";
     case Scenario::Seek:
       return "seek";
+    case Scenario::SeekSync:
+      return "seek-sync";
     case Scenario::ClipboardSeek:
       return "clipboard-seek";
     case Scenario::StillSeek:
@@ -179,7 +183,7 @@ int watchdog_ticks_for(const Scenario scenario) {
   if (scenario == Scenario::CropCopy) {
     return 400;
   }
-  if (scenario == Scenario::InteractiveCrop) {
+  if (scenario == Scenario::InteractiveCrop || scenario == Scenario::SeekSync) {
     return 250;
   }
   if (scenario == Scenario::KeyframeNavigationUnionTimeShift) {
@@ -685,6 +689,7 @@ std::string resolve_path(const std::string& path) {
 struct DumpDirectory {
   std::string previous;
   std::string path;
+  std::vector<std::string> filenames{"screenshot_1_0001.png", "screenshot_2_0001.png", "screenshot_1_screenshot_2_osd_0001.png"};
 
   explicit DumpDirectory(const char* prefix) {
     char cwd[PATH_MAX];
@@ -714,8 +719,7 @@ struct DumpDirectory {
   }
 
   ~DumpDirectory() {
-    const char* names[] = {"screenshot_1_0001.png", "screenshot_2_0001.png", "screenshot_1_screenshot_2_osd_0001.png"};
-    for (const char* name : names) {
+    for (const std::string& name : filenames) {
       unlink((path + "/" + name).c_str());
     }
     if (::chdir(previous.c_str()) != 0) {
@@ -724,6 +728,62 @@ struct DumpDirectory {
     rmdir(path.c_str());
   }
 };
+
+// The two encodes carry the same source frame numbers but have different GOPs.
+struct SeekSyncAction {
+  const char* timestamp;  // nullptr means a relative arrow-key seek
+  double target_seconds;
+  int direction;
+};
+
+const SeekSyncAction seek_sync_actions[] = {
+    {"00:00:06.680", 6.68, 1}, {"00:00:02.440", 2.44, -1},
+    {"00:00:07.520", 7.52, 1}, {"00:00:01.120", 1.12, -1},
+    {nullptr, 0, 1}, {nullptr, 0, 1}, {nullptr, 0, -1}};
+constexpr size_t seek_sync_count = sizeof(seek_sync_actions) / sizeof(seek_sync_actions[0]);
+
+std::string fixture_stem(const std::string& path) {
+  const std::string name = path.substr(path.find_last_of("/\\") + 1);
+  return name.substr(0, name.find_last_of('.'));
+}
+
+std::vector<std::string> seek_sync_dump_files(const std::vector<std::string>& files) {
+  const std::string left = fixture_stem(files.at(0));
+  const std::string right = fixture_stem(files.at(1));
+  if (left == right) {
+    throw std::runtime_error("seek-sync requires distinct fixture basenames");
+  }
+  std::vector<std::string> names;
+  for (size_t i = 1; i <= seek_sync_count; ++i) {
+    const std::string suffix = string_sprintf("_%04d.png", static_cast<int>(i));
+    names.push_back(left + suffix);
+    names.push_back(right + suffix);
+    names.push_back(left + "_" + right + "_osd" + suffix);
+  }
+  return names;
+}
+
+// Decode the full-frame PNG exported by the application's F command, not
+// the source media or a frame queued upstream of the synchronization logic.
+int read_seek_sync_marker(const std::string& filename) {
+  Demuxer demuxer(Side::Left(), "", filename, nullptr, nullptr);
+  VideoDecoder decoder(Side::Left(), "", "", demuxer.video_codec_parameters(), UNSET_PEAK_LUMINANCE, nullptr, nullptr);
+  AVPacketUniquePtr packet(av_packet_alloc(), [](AVPacket* p) { av_packet_free(&p); });
+  AVFrameUniquePtr frame(av_frame_alloc(), [](AVFrame* f) { av_frame_free(&f); });
+  if (!packet || !frame || !demuxer(*packet) || !decoder.send(packet.get()) || !decoder.receive(frame.get(), &demuxer)) {
+    throw std::runtime_error("cannot decode seek-sync snapshot " + filename);
+  }
+  if (frame->format != AV_PIX_FMT_RGB24 || frame->width != 128 || frame->height != 96) {
+    throw std::runtime_error("unexpected seek-sync snapshot format " + filename);
+  }
+  int number = 0;
+  for (int bit = 0; bit < 8; ++bit) {
+    if (frame->data[0][frame->height / 2 * frame->linesize[0] + 3 * (bit * 16 + 8)] > 128) {
+      number |= 1 << bit;
+    }
+  }
+  return number;
+}
 
 void print_pts_sequence(const char* label, const std::vector<double>& times) {
   std::fprintf(stderr, "%s", label);
@@ -875,7 +935,7 @@ void print_stress_failure(const Scenario scenario, const char* message, const st
   std::fprintf(stderr, " %s\n", message);
 }
 
-void run_event_script(const Scenario scenario, std::atomic<bool>& finished) {
+void run_event_script(const Scenario scenario, std::atomic<bool>& finished, const IntegrationStdoutCapture& capture, const std::vector<std::string>& seek_sync_files) {
   const int watchdog_ticks = watchdog_ticks_for(scenario);
   std::thread watchdog([scenario, watchdog_ticks, &finished]() {
     for (int i = 0; i < watchdog_ticks && !finished.load(); ++i) {
@@ -939,6 +999,40 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished) {
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(300);
+  } else if (scenario == Scenario::SeekSync) {
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    sleep_ms(300);
+    for (size_t i = 0; i < seek_sync_count && !finished.load(); ++i) {
+      const auto& action = seek_sync_actions[i];
+      if (action.timestamp != nullptr) {
+        if (SDL_SetClipboardText(action.timestamp) < 0) {
+          std::fprintf(stderr, "FAIL could not prepare seek-sync clipboard: %s\n", SDL_GetError());
+          break;
+        }
+        push_keydown(SDLK_v, SDL_SCANCODE_V, 0, clipboard_mod());
+      } else {
+        push_keydown(action.direction > 0 ? SDLK_RIGHT : SDLK_LEFT, action.direction > 0 ? SDL_SCANCODE_RIGHT : SDL_SCANCODE_LEFT, 0);
+      }
+      sleep_ms(700);
+      push_copy_timestamp();
+      sleep_ms(150);
+      push_keydown(SDLK_f, SDL_SCANCODE_F, 0);
+
+      // Wait for all three PNG writes to complete before the next seek.
+      const std::string saved = "Saved " + seek_sync_files[3 * i] + ", " + seek_sync_files[3 * i + 1] + " and " + seek_sync_files[3 * i + 2];
+      bool observed = false;
+      for (int tries = 0; tries < 60 && !finished.load(); ++tries) {
+        if (capture.snapshot().find(saved) != std::string::npos) {
+          observed = true;
+          break;
+        }
+        sleep_ms(50);
+      }
+      if (!observed) {
+        std::fprintf(stderr, "FAIL seek-sync checkpoint %zu did not export frames\n", i + 1);
+        break;
+      }
+    }
   } else if (scenario == Scenario::ClipboardSeek) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(300);
@@ -1350,11 +1444,18 @@ VideoCompareConfig make_config(const std::vector<std::string>& files) {
 int run_scenario(const Scenario scenario, const std::vector<std::string>& files) {
   std::vector<std::string> resolved = files;
   std::unique_ptr<DumpDirectory> dump_directory;
-  if (scenario == Scenario::StillSeek) {
+  std::vector<std::string> seek_sync_files;
+  if (scenario == Scenario::StillSeek || scenario == Scenario::SeekSync) {
     for (std::string& file : resolved) {
       file = resolve_path(file);
     }
-    dump_directory.reset(new DumpDirectory("vc-still-seek-"));
+    if (scenario == Scenario::SeekSync) {
+      seek_sync_files = seek_sync_dump_files(resolved);
+      dump_directory.reset(new DumpDirectory("vc-seek-sync-"));
+      dump_directory->filenames = seek_sync_files;
+    } else {
+      dump_directory.reset(new DumpDirectory("vc-still-seek-"));
+    }
   }
 
   for (const std::string& file : resolved) {
@@ -1439,7 +1540,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         throw std::runtime_error("Renderer logical sizing would scale mouse events twice on high-DPI displays");
       }
     }
-    helper = std::thread(run_event_script, scenario, std::ref(finished));
+    helper = std::thread(run_event_script, scenario, std::ref(finished), std::cref(integration_stdout), std::cref(seek_sync_files));
     video_compare();
   } catch (const std::exception& exception) {
     finished.store(true);
@@ -1506,6 +1607,33 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       } else {
         std::printf("PASS keyboard seek moved presented PTS forward then backward\n");
         std::printf("PASS ordinary forward seek past EOF kept displayed PTS stable (drift=%.3f)\n", eof_drift);
+      }
+    }
+  } else if (scenario == Scenario::SeekSync) {
+    const std::vector<double> times = copied_positions(output);
+    if (watchdog_fired.load() || times.size() != seek_sync_count) {
+      std::fprintf(stderr, "FAIL seek-sync expected %zu checkpoints, got %zu\n", seek_sync_count, times.size());
+      exit_code = EXIT_FAILURE;
+    } else {
+      int previous = -1;
+      for (size_t i = 0; i < seek_sync_count; ++i) {
+        const auto& action = seek_sync_actions[i];
+        const int left = read_seek_sync_marker(seek_sync_files[3 * i]);
+        const int right = read_seek_sync_marker(seek_sync_files[3 * i + 1]);
+        std::printf("seek-sync checkpoint %zu: PTS=%.3f left=%d right=%d\n", i + 1, times[i], left, right);
+        // Ordinary seeks can snap to GOP boundaries; do not require an
+        // exact target frame, but require a real seek in the right direction.
+        const bool moved = previous < 0 || (left - previous) * action.direction > 0;
+        const bool within_target = action.timestamp == nullptr ||
+            (times[i] >= action.target_seconds - 3.1 && times[i] <= action.target_seconds + 0.08);
+        if (left != right || std::fabs(left / 25.0 - times[i]) > 0.005 || !moved || !within_target) {
+          std::fprintf(stderr, "FAIL seek-sync checkpoint %zu: picture, timestamp or seek movement mismatch\n", i + 1);
+          exit_code = EXIT_FAILURE;
+        }
+        previous = left;
+      }
+      if (exit_code == EXIT_SUCCESS) {
+        std::printf("PASS seek-sync independently encoded inputs remained picture-aligned after all seeks\n");
       }
     }
   } else if (scenario == Scenario::StillSeek) {
@@ -2427,6 +2555,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s high-dpi-input LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s still-seek LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s seek-sync LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s clipboard-seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s sync-mismatch LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s multi-right-sync LEFT RIGHT0 RIGHT1\n", argv0);
@@ -2485,6 +2614,13 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
       }
       return run_scenario(Scenario::Seek, files);
+    }
+    if (name == "seek-sync") {
+      if (files.size() != 2) {
+        print_usage(argv[0]);
+        return EXIT_FAILURE;
+      }
+      return run_scenario(Scenario::SeekSync, files);
     }
     if (name == "clipboard-seek") {
       if (files.size() != 2) {
