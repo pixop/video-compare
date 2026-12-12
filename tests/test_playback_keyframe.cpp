@@ -486,6 +486,26 @@ static void test_union_keyframe_coincident_dedupes() {
   }
 }
 
+static void test_union_keyframe_near_tie_at_end_keeps_playable_candidate() {
+  playback_seek::SeekRequest request = sample_seek_request();
+  request.left_pts = 1990000;
+  request.unadjusted_static_right_time_shift = 0;
+  request.time_shift_multiplier = AVRational{1, 1};
+  request.shortest_duration = 2.0;
+  request.left = {0.0F, 0, 1000, false, 3.0F};
+  request.rights = {{0.0F, 0, 1000, false, 2.0F}};
+
+  // The left key is at the right clip's end. The right key 1 ms earlier is playable.
+  const playback_keyframe::UnionKeyframeSelection selection =
+      playback_keyframe::select_union_keyframe_candidate(+1, 1.990F, synthetic_adjacent_ok(2.000F), synthetic_adjacent_ok(1.999F), true, true, request, 0, request.shortest_duration);
+  expect_bool("union end near-tie finds playable key", selection.found, true);
+  expect_bool("union end near-tie stays within range", selection.at_boundary, false);
+  if (selection.found) {
+    expect_bool("union end near-tie selects the right owner", selection.candidate.owner == SideType::Right, true);
+    expect_near("union end near-tie lands on the right key", selection.candidate.comparison_timeline_position, 1.999F);
+  }
+}
+
 static void test_union_keyframe_respects_left_start_offset() {
   playback_seek::SeekRequest request = sample_seek_request();
   request.left_pts = 0;
@@ -1095,6 +1115,7 @@ int main(int argc, char** argv) {
   test_time_shift_nonunity_inverse_via_bisection();
   test_union_keyframe_prefers_nearest_forward();
   test_union_keyframe_coincident_dedupes();
+  test_union_keyframe_near_tie_at_end_keeps_playable_candidate();
   test_union_keyframe_respects_left_start_offset();
   test_union_keyframe_no_next_at_boundary();
   test_union_right_adjacent_reference_skips_current_key();

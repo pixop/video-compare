@@ -37,6 +37,9 @@ class Queue {
   bool is_stopped();
   bool is_quit();
 
+  // No queued items remain and no more can be pushed until restart.
+  bool is_drained();
+
   bool is_empty();
   void empty();
   int size();
@@ -120,6 +123,12 @@ void Queue<T>::stop() {
 template <class T>
 bool Queue<T>::is_stopped() {
   return stopped_;
+}
+
+template <class T>
+bool Queue<T>::is_drained() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  return stopped_ && queue_.empty();
 }
 
 template <class T>
