@@ -1006,14 +1006,14 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
           std::fprintf(stderr, "FAIL could not prepare seek-sync clipboard: %s\n", SDL_GetError());
           break;
         }
-        push_keydown(SDLK_v, SDL_SCANCODE_V, 0, clipboard_mod());
+        push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
       } else {
         push_keydown(action.direction > 0 ? SDLK_RIGHT : SDLK_LEFT, action.direction > 0 ? SDL_SCANCODE_RIGHT : SDL_SCANCODE_LEFT, 0);
       }
       // Allow the paused comparison to finish draining and resynchronizing
       // independently encoded GOPs on slower CI runners before sampling.
       sleep_ms(2000);
-      push_keydown(SDLK_f, SDL_SCANCODE_F, 0);
+      push_keydown(SDLK_F, SDL_SCANCODE_F, 0);
 
       // Export first: F forces a refresh, while Ctrl/Cmd+C reads the
       // timestamp of the most recently rendered frame. Copying before F
@@ -1150,11 +1150,11 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
     sleep_ms(300);
     push_copy_timestamp();
     sleep_ms(200);
-    push_keydown(SDLK_d, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(KMOD_CTRL | KMOD_SHIFT));
+    push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
-    push_keydown(SDLK_a, SDL_SCANCODE_A, 0, static_cast<SDL_Keymod>(KMOD_CTRL | KMOD_SHIFT));
+    push_keydown(SDLK_A, SDL_SCANCODE_A, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
