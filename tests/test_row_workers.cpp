@@ -58,15 +58,18 @@ void test_back_to_back_jobs() {
       std::atomic_init(&count, 0);
     }
     std::atomic<int> invalid_blocks{0};
-    workers.run_dynamic_indexed(row_count, [&](int start, int end, int index) {
-      if (index < 0 || index >= worker_count || start < 0 || start >= end || end > row_count) {
-        ++invalid_blocks;
-        return;
-      }
-      for (int row = start; row < end; ++row) {
-        ++indexed_rows[row];
-      }
-    }, 3);
+    workers.run_dynamic_indexed(
+        row_count,
+        [&](int start, int end, int index) {
+          if (index < 0 || index >= worker_count || start < 0 || start >= end || end > row_count) {
+            ++invalid_blocks;
+            return;
+          }
+          for (int row = start; row < end; ++row) {
+            ++indexed_rows[row];
+          }
+        },
+        3);
     expect(invalid_blocks == 0, "dynamic blocks must stay in range");
     for (const auto& visits : indexed_rows) {
       expect(visits == 1, "indexed dynamic jobs must visit each row once");
@@ -76,15 +79,18 @@ void test_back_to_back_jobs() {
     for (auto& count : rows) {
       std::atomic_init(&count, 0);
     }
-    workers.run_dynamic(row_count, [&](int start, int end) {
-      if (start < 0 || start >= end || end > row_count) {
-        ++invalid_blocks;
-        return;
-      }
-      for (int row = start; row < end; ++row) {
-        ++rows[row];
-      }
-    }, 0);
+    workers.run_dynamic(
+        row_count,
+        [&](int start, int end) {
+          if (start < 0 || start >= end || end > row_count) {
+            ++invalid_blocks;
+            return;
+          }
+          for (int row = start; row < end; ++row) {
+            ++rows[row];
+          }
+        },
+        0);
     expect(invalid_blocks == 0, "default dynamic blocks must stay in range");
     for (const auto& visits : rows) {
       expect(visits == 1, "dynamic jobs must visit each row once with the default block size");
