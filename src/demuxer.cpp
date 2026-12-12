@@ -69,6 +69,10 @@ Demuxer::Demuxer(const Side& side, const std::string& demuxer_name, const std::s
 
   av_freep(&opts_for_streams);
 
+  // Snapshot duration before the demux thread starts reading packets.
+  const int64_t stream_duration = format_context_->streams[video_stream_index_]->duration;
+  duration_ = stream_duration != AV_NOPTS_VALUE ? av_rescale_q(stream_duration, time_base(), AV_R_MICROSECONDS) : (format_context_->duration != AV_NOPTS_VALUE ? format_context_->duration : 0);
+
   keyframe_navigation_seekable_ = format_context_ != nullptr && format_context_->pb != nullptr && (format_context_->pb->seekable & AVIO_SEEKABLE_NORMAL) != 0;
 }
 
@@ -96,10 +100,7 @@ AVRational Demuxer::time_base() const {
 }
 
 int64_t Demuxer::duration() const {
-  // use stream duration if available, otherwise use container duration if available, else 0
-  const int64_t stream_duration = format_context_->streams[video_stream_index_]->duration;
-
-  return stream_duration != AV_NOPTS_VALUE ? av_rescale_q(stream_duration, time_base(), AV_R_MICROSECONDS) : (format_context_->duration != AV_NOPTS_VALUE ? format_context_->duration : 0);
+  return duration_;
 }
 
 int64_t Demuxer::container_start_time() const {

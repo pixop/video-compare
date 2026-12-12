@@ -81,7 +81,7 @@ class KeyframeNavigation {
  public:
   void reset_session();
 
-  KeyframeNavigationBegin begin_frame(const int keyframe_navigation_delta, const bool in_sync_when_pending);
+  KeyframeNavigationBegin begin_frame(const int keyframe_navigation_delta, const bool ready_when_pending);
 
   KeyframeNavigationResolve resolve_step(const int step_direction,
                                          Demuxer& left_demuxer,
