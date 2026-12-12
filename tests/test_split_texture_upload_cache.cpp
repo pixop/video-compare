@@ -117,6 +117,8 @@ int main(int argc, char** argv) {
   }
   SDL_RendererInfo info{};
   SDL_GetRendererInfo(renderer, &info);
+  const std::string renderer_name = info.name ? info.name : "unknown";
+
   if (accelerated && !(info.flags & SDL_RENDERER_ACCELERATED)) {
     std::fprintf(stderr, "Requested accelerated renderer but got %s\n", info.name);
     return EXIT_FAILURE;
@@ -293,7 +295,9 @@ int main(int argc, char** argv) {
   SDL_DestroyWindow(window);
   SDL_FreeSurface(surface);
   SDL_Quit();
-  std::printf("PASS %d split texture pixel-equivalence cases (%s, %s), cache uploads %d/%d; stationary %d/%d\n", comparisons, info.name, ten_bpc ? "10 bpc" : "8 bpc", cache_updates, reference_updates, stationary_cache_updates,
+
+  std::printf("PASS %d split texture pixel-equivalence cases (%s, %s), cache uploads %d/%d; stationary %d/%d\n", comparisons, renderer_name.c_str(), ten_bpc ? "10 bpc" : "8 bpc", cache_updates, reference_updates, stationary_cache_updates,
               stationary_reference_updates);
+
   return EXIT_SUCCESS;
 }
