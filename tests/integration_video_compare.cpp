@@ -742,10 +742,7 @@ struct SeekSyncAction {
   int direction;
 };
 
-const SeekSyncAction seek_sync_actions[] = {
-    {"00:00:06.680", 6.68, 1}, {"00:00:02.440", 2.44, -1},
-    {"00:00:07.520", 7.52, 1}, {"00:00:01.120", 1.12, -1},
-    {nullptr, 0, 1}, {nullptr, 0, 1}, {nullptr, 0, -1}};
+const SeekSyncAction seek_sync_actions[] = {{"00:00:06.680", 6.68, 1}, {"00:00:02.440", 2.44, -1}, {"00:00:07.520", 7.52, 1}, {"00:00:01.120", 1.12, -1}, {nullptr, 0, 1}, {nullptr, 0, 1}, {nullptr, 0, -1}};
 constexpr size_t seek_sync_count = sizeof(seek_sync_actions) / sizeof(seek_sync_actions[0]);
 
 std::string fixture_stem(const std::string& path) {
@@ -1663,8 +1660,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         // Ordinary seeks can snap to GOP boundaries; do not require an
         // exact target frame, but require a real seek in the right direction.
         const bool moved = previous < 0 || (left - previous) * action.direction > 0;
-        const bool within_target = action.timestamp == nullptr ||
-            (times[i] >= action.target_seconds - 3.1 && times[i] <= action.target_seconds + 0.08);
+        const bool within_target = action.timestamp == nullptr || (times[i] >= action.target_seconds - 3.1 && times[i] <= action.target_seconds + 0.08);
         if (left != right || std::fabs(left / 25.0 - times[i]) > 0.005 || !moved || !within_target) {
           std::fprintf(stderr, "FAIL seek-sync checkpoint %zu: picture, timestamp or seek movement mismatch\n", i + 1);
           exit_code = EXIT_FAILURE;
