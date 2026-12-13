@@ -3,6 +3,7 @@
 #include "hdr_histogram_presentation.h"
 #include "hdr_scope_waveform_result.h"
 #include "hdr_vectorscope.h"
+#include "hdr_luminance_waveform.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <algorithm>
@@ -147,6 +148,43 @@ struct VectorscopePixelCounts {
   int density_trace{0};
   int green_marker{0};
 };
+
+void marker_drawable_coords(const int drawable_w, const int drawable_h, const int texture_w, const int texture_h, const int pane_index, const int cb, const int cr, int& out_x, int& out_y) {
+  const float pane_w = static_cast<float>(drawable_w) / 2.0F;
+  const float pane_x = static_cast<float>(pane_index) * pane_w;
+  const float source_pane_w = static_cast<float>(texture_w) / 2.0F;
+  const float source_gutter = std::min(static_cast<float>(hdr_luminance_waveform::kDefaultAxisLabelMargin - hdr_luminance_waveform::kAxisTickWidth), source_pane_w - 1.0F);
+  const float plot_source_w = std::max(1.0F, source_pane_w - source_gutter);
+  const float gutter = std::min(static_cast<float>(hdr_luminance_waveform::kDefaultAxisLabelMargin), pane_w / 4.0F);
+  const float plot_dst_w = std::max(1.0F, pane_w - gutter);
+  const float plot_uniform_scale = std::min(plot_dst_w / plot_source_w, static_cast<float>(drawable_h) / static_cast<float>(texture_h));
+  const hdr_vectorscope::PanePlotGeometry plot_geom = hdr_vectorscope::pane_plot_geometry(texture_w / 2, texture_h);
+  const int px = (cb * std::max(0, plot_geom.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
+  const int py = (cr * std::max(0, plot_geom.plot_h - 1)) / (hdr_vectorscope::kAxisBins - 1);
+  const float bitmap_x = static_cast<float>(plot_geom.plot_x + px);
+  const float bitmap_y = static_cast<float>(plot_geom.plot_y + py);
+  const float dst_w = plot_source_w * plot_uniform_scale;
+  const float dst_h = static_cast<float>(texture_h) * plot_uniform_scale;
+  const float dst_x = pane_x + gutter + (plot_dst_w - dst_w) / 2.0F;
+  const float dst_y = (static_cast<float>(drawable_h) - dst_h) / 2.0F;
+  out_x = static_cast<int>(std::lround(dst_x + (bitmap_x - source_gutter) * plot_uniform_scale));
+  out_y = static_cast<int>(std::lround(dst_y + bitmap_y * plot_uniform_scale));
+}
+
+int max_luma_window(SDL_Surface* surface, const int cx, const int cy, const int radius) {
+  int peak = 0;
+  for (int y = std::max(0, cy - radius); y <= std::min(surface->h - 1, cy + radius); ++y) {
+    for (int x = std::max(0, cx - radius); x <= std::min(surface->w - 1, cx + radius); ++x) {
+      Uint8 r = 0;
+      Uint8 g = 0;
+      Uint8 b = 0;
+      if (SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+        peak = std::max(peak, std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)}));
+      }
+    }
+  }
+  return peak;
+}
 
 bool is_reference_marker_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
   const int ri = r;
@@ -331,6 +369,100 @@ void test_vectorscope_resize_keeps_counts() {
   check(after_hlg.green_marker > 0, "HLG pane markers must remain visible after resize");
 }
 
+void test_vectorscope_sdl_reference_center_stays_clear() {
+  ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
+  scope.set_roi({0, 0, 320, 240});
+  auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
+  check(renderer != nullptr, "get renderer for SDL marker overlay test");
+  constexpr int kCb = 107;
+  constexpr int kCr = 54;
+  auto make_result = [](const bool hit_target) {
+    hdr_scope_job::NativeHdrVectorscopeResult result;
+    result.ok = true;
+    result.vectorscope_data_valid = true;
+    result.left_trc = AVCOL_TRC_SMPTE2084;
+    result.right_trc = AVCOL_TRC_ARIB_STD_B67;
+    result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+    result.vectorscope_data.left.ensure_bins();
+    if (hit_target) {
+      const size_t idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(kCb, kCr));
+      result.vectorscope_data.left.bins[idx] = 80000;
+      result.vectorscope_data.left.valid_total = 80000;
+    } else {
+      result.vectorscope_data.left.bins[0] = 80000;
+      result.vectorscope_data.left.valid_total = 80000;
+    }
+    result.vectorscope_data.right.availability = hdr_vectorscope::PaneAvailability::Supported;
+    result.vectorscope_data.right.ensure_bins();
+    result.vectorscope_data.right.bins[0] = 1;
+    result.vectorscope_data.right.valid_total = 1;
+    return result;
+  };
+  scope.apply_native_hdr_vectorscope_result(make_result(true));
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> hit_surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(hit_surface != nullptr, "read hit surface");
+  int mx = 0;
+  int my = 0;
+  marker_drawable_coords(hit_surface->w, hit_surface->h, 320, 240, 0, kCb, kCr, mx, my);
+  const int hit_center = max_luma_window(hit_surface.get(), mx, my, 0);
+  scope.apply_native_hdr_vectorscope_result(make_result(false));
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> miss_surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(miss_surface != nullptr, "read miss surface");
+  const int miss_center = max_luma_window(miss_surface.get(), mx, my, 0);
+  check(hit_center > 180, "SDL overlay must not hide a reference-target hit at marker center");
+  check(miss_center < 60, "SDL labels must not tint reference-target centers on miss");
+  check(hit_center > miss_center + 100, "marker center must stay brighter on target hit than on miss after SDL draw");
+}
+
+bool is_ui_text_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
+  if (r > 195 && g > 195 && b > 195 && r == g && g == b) {
+    return true;
+  }
+  if (g > 170 && g > r + 20 && g > b + 20) {
+    return true;
+  }
+  if (r > 200 && g > 190 && b > 160 && g >= b) {
+    return true;
+  }
+  return false;
+}
+
+void test_vectorscope_compact_marker_centers_avoid_text() {
+  ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
+  scope.set_roi({0, 0, 320, 240});
+  auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
+  hdr_scope_job::NativeHdrVectorscopeResult result;
+  result.ok = true;
+  result.vectorscope_data_valid = true;
+  result.left_trc = AVCOL_TRC_SMPTE2084;
+  result.right_trc = AVCOL_TRC_ARIB_STD_B67;
+  result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+  result.vectorscope_data.left.ensure_bins();
+  result.vectorscope_data.left.bins[0] = 1;
+  result.vectorscope_data.left.valid_total = 1;
+  result.vectorscope_data.right = result.vectorscope_data.left;
+  scope.apply_native_hdr_vectorscope_result(std::move(result));
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(surface != nullptr, "read compact vectorscope surface");
+  for (const int pane_index : {0, 1}) {
+    const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
+    const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
+    for (const auto& marker : markers) {
+      int mx = 0;
+      int my = 0;
+      marker_drawable_coords(surface->w, surface->h, 320, 240, pane_index, marker.cb, marker.cr, mx, my);
+      Uint8 r = 0;
+      Uint8 g = 0;
+      Uint8 b = 0;
+      check(SDL_ReadSurfacePixel(surface.get(), mx, my, &r, &g, &b, nullptr), "read marker center");
+      check(!is_ui_text_pixel(r, g, b), "compact layout must not paint UI text on BT.2111 marker centers");
+    }
+  }
+}
+
 void test_histogram_resize_keeps_counts() {
   ScopeWindow scope{ScopeWindow::Type::Histogram, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
   scope.set_roi({0, 0, 320, 240});
@@ -387,6 +519,8 @@ int main() {
     test_histogram_resize_keeps_counts();
     test_vectorscope_unavailable_text_stays_in_pane();
     test_vectorscope_resize_keeps_counts();
+    test_vectorscope_sdl_reference_center_stays_clear();
+    test_vectorscope_compact_marker_centers_avoid_text();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());

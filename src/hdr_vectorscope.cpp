@@ -554,9 +554,9 @@ std::array<ReferenceMarker, 6> reference_markers_for_transfer(const AVColorTrans
         {101, 32, "R"},
         {59, 216, "G"},
         {224, 136, "B"},
-        {155, 224, "Cy"},
-        {197, 40, "Mg"},
-        {32, 120, "Yl"},
+        {155, 224, "C"},
+        {197, 40, "M"},
+        {32, 120, "Y"},
     }};
   }
   // BT.2111-3 PQ ~58% narrow (573/64) main bars.
@@ -564,9 +564,9 @@ std::array<ReferenceMarker, 6> reference_markers_for_transfer(const AVColorTrans
       {107, 54, "R"},
       {74, 196, "G"},
       {202, 134, "B"},
-      {149, 202, "Cy"},
-      {182, 60, "Mg"},
-      {54, 122, "Yl"},
+      {149, 202, "C"},
+      {182, 60, "M"},
+      {54, 122, "Y"},
   }};
 }
 
