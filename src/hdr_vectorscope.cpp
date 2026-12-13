@@ -213,9 +213,12 @@ inline void round_batch_cb_cr_to_indices(const float* cb_in, const float* cr_in,
 }
 
 inline void project_batch_cb_cr_indices(const uint16_t* pixels, int count, int* cb_indices, int* cr_indices) {
-  for (int i = 0; i < count; ++i, pixels += 3) {
-    const Bt2020CbCr xy = project_rgb48_signal(pixels[0], pixels[1], pixels[2]);
-    signal_to_bin_indices(xy.cb, xy.cr, cb_indices[i], cr_indices[i]);
+  alignas(32) float cb[kProjectionBatchSize];
+  alignas(32) float cr[kProjectionBatchSize];
+  project_batch_cb_cr_floats(pixels, count, cb, cr);
+  for (int i = 0; i < count; ++i) {
+    const uint16_t* p = pixels + i * 3;
+    project_rgb48_to_bin_indices(p[0], p[1], p[2], cb_indices[i], cr_indices[i]);
   }
 }
 
@@ -224,8 +227,7 @@ inline void project_batch_sdr_to_pq_cb_cr(const uint16_t* pixels, int count, AVC
   for (int i = 0; i < count; ++i, pixels += 3) {
     const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(pixels[0], pixels[1], pixels[2], trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, primaries);
     const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
-    const Bt2020CbCr xy = project_rgb48_signal(pq[0], pq[1], pq[2]);
-    signal_to_bin_indices(xy.cb, xy.cr, cb_indices[i], cr_indices[i]);
+    project_rgb48_to_bin_indices(pq[0], pq[1], pq[2], cb_indices[i], cr_indices[i]);
   }
 }
 
@@ -250,11 +252,9 @@ void accumulate_row_range_native(const ScanContext& ctx, int sy0, int sy1, PaneV
           if (ctx.mode == PaneMode::SdrToPq) {
             const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(pixel[0], pixel[1], pixel[2], ctx.trc, hdr_color::kHlgReferencePeakNits, ctx.sdr_white_nits, ctx.primaries);
             const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
-            const Bt2020CbCr xy = project_rgb48_signal(pq[0], pq[1], pq[2]);
-            signal_to_bin_indices(xy.cb, xy.cr, cb_idx[batch_count], cr_idx[batch_count]);
+            project_rgb48_to_bin_indices(pq[0], pq[1], pq[2], cb_idx[batch_count], cr_idx[batch_count]);
           } else {
-            const Bt2020CbCr xy = project_rgb48_signal(pixel[0], pixel[1], pixel[2]);
-            signal_to_bin_indices(xy.cb, xy.cr, cb_idx[batch_count], cr_idx[batch_count]);
+            project_rgb48_to_bin_indices(pixel[0], pixel[1], pixel[2], cb_idx[batch_count], cr_idx[batch_count]);
           }
           ++batch_count;
         }
@@ -434,19 +434,20 @@ std::string primaries_label(AVColorPrimaries primaries) {
 }
 
 std::string transfer_label(AVColorTransferCharacteristic trc) {
-  if (trc == AVCOL_TRC_SMPTE2084) {
-    return "PQ";
+  const char* label = hdr_color::native_hdr_transfer_label(trc);
+  if (label == nullptr || label[0] == '\0' || label[0] == '?') {
+    return "BT.709";
   }
-  if (trc == AVCOL_TRC_ARIB_STD_B67) {
-    return "HLG";
+  if (trc == AVCOL_TRC_BT709) {
+    return "BT.709";
+  }
+  if (trc == AVCOL_TRC_SMPTE170M || trc == AVCOL_TRC_GAMMA28) {
+    return std::string(label).substr(4);  // drop "SDR " prefix for pane label
   }
   if (trc == AVCOL_TRC_IEC61966_2_1) {
     return "sRGB";
   }
-  if (trc == AVCOL_TRC_SMPTE170M) {
-    return "BT.601";
-  }
-  return "BT.709";
+  return label;
 }
 
 }  // namespace

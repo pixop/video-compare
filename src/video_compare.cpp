@@ -1168,7 +1168,8 @@ void VideoCompare::compare() {
             display_->focus_main_window();
             scope_update_state_.reset();
             if (config_.native_hdr) {
-              invalidate_native_hdr_scope();
+              // request_toggle already retained survivor previews and marked resubmit; only force cadence.
+              last_native_hdr_scope_submit_us_ = 0;
             }
           }
         }

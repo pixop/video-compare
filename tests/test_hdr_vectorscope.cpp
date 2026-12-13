@@ -2,6 +2,7 @@
 #include "frame_metadata.h"
 #include "hdr_color.h"
 #include "hdr_luminance_histogram.h"
+#include "hdr_luminance_scope_row.h"
 #include "hdr_luminance_waveform.h"
 #include "hdr_metadata.h"
 #include "hdr_native_fp16_upload.h"
@@ -18,6 +19,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <string>
@@ -59,8 +61,17 @@ constexpr long double kLdCbDivisor = 18814.0L / 10000.0L;
 constexpr long double kLdCrDivisor = 14746.0L / 10000.0L;
 constexpr long double kLdRgb48Scale = 1.0L / 65535.0L;
 
-uint16_t oracle_scale_10_to_rgb48(const int code_10) {
-  return static_cast<uint16_t>(std::lround(static_cast<long double>(code_10) * 65535.0L / 1023.0L));
+uint16_t oracle_nr_code_to_rgb48(const int code_10) {
+  if (code_10 <= kBt2111NrZeroCode) {
+    return 0;
+  }
+  const long double rp = (static_cast<long double>(code_10) - 64.0L) / 876.0L;
+  return static_cast<uint16_t>(std::lround(std::min(1.0L, std::max(0.0L, rp)) * 65535.0L));
+}
+
+uint16_t oracle_fr_code_to_rgb48(const int code_10) {
+  const long double rp = static_cast<long double>(code_10) / 1023.0L;
+  return static_cast<uint16_t>(std::lround(std::min(1.0L, std::max(0.0L, rp)) * 65535.0L));
 }
 
 struct OracleCbCr {
@@ -99,8 +110,21 @@ OracleBar oracle_make_bar(const char* name, const uint16_t r, const uint16_t g, 
   return {name, r, g, b, xy.cb, xy.cr, oracle_bin_index_ld(xy.cb), oracle_bin_index_ld(xy.cr)};
 }
 
-std::array<OracleBar, 7> oracle_bt2111_bars(const int gray_code_10) {
-  const uint16_t peak = oracle_scale_10_to_rgb48(gray_code_10);
+std::array<OracleBar, 7> oracle_bt2111_pq_bars() {
+  const uint16_t peak = oracle_fr_code_to_rgb48(kBt2111PqFrPeakCode);
+  return {{
+      oracle_make_bar("gray", peak, peak, peak),
+      oracle_make_bar("yellow", peak, peak, 0),
+      oracle_make_bar("cyan", 0, peak, peak),
+      oracle_make_bar("green", 0, peak, 0),
+      oracle_make_bar("magenta", peak, 0, peak),
+      oracle_make_bar("red", peak, 0, 0),
+      oracle_make_bar("blue", 0, 0, peak),
+  }};
+}
+
+std::array<OracleBar, 7> oracle_bt2111_hlg_bars() {
+  const uint16_t peak = oracle_nr_code_to_rgb48(kBt2111HlgNrPeakCode);
   return {{
       oracle_make_bar("gray", peak, peak, peak),
       oracle_make_bar("yellow", peak, peak, 0),
@@ -251,6 +275,45 @@ bool bins_sum_to_valid(const hdr_vectorscope::PaneVectorscope& pane) {
   return sum == pane.valid_total;
 }
 
+int oracle_bin_for_pixel(const AVFrame& frame, const uint16_t r, const uint16_t g, const uint16_t b, const float sdr_white_nits, const hdr_vectorscope::PaneMode mode) {
+  if (mode == hdr_vectorscope::PaneMode::SdrToPq) {
+    const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(r, g, b, frame.color_trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, frame.color_primaries);
+    const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
+    const OracleCbCr xy = oracle_project_rgb48_ld(pq[0], pq[1], pq[2]);
+    return flat_bin_index(oracle_bin_index_ld(xy.cb), oracle_bin_index_ld(xy.cr));
+  }
+  const OracleCbCr xy = oracle_project_rgb48_ld(r, g, b);
+  return flat_bin_index(oracle_bin_index_ld(xy.cb), oracle_bin_index_ld(xy.cr));
+}
+
+void oracle_accumulate_pane(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, hdr_vectorscope::PaneVectorscope& out,
+                            const float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits) {
+  out.clear_bins();
+  std::string unavailable;
+  std::string label;
+  out.mode = hdr_vectorscope::classify_pane_mode(frame, unavailable, label);
+  out.unavailable_reason = unavailable;
+  out.pane_label = label;
+  if (out.mode == hdr_vectorscope::PaneMode::Unavailable) {
+    return;
+  }
+  const hdr_luminance_scope_row::SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
+  const uint8_t* base = frame.data[0];
+  const int linesize = frame.linesize[0];
+  for (int sy = bounds.y0; sy < bounds.y1; ++sy) {
+    const uint16_t* row = reinterpret_cast<const uint16_t*>(base + static_cast<ptrdiff_t>(sy) * linesize);
+    for (int x = bounds.x0; x < bounds.x1; ++x) {
+      if (!hdr_luminance_waveform::is_sampleable_canvas_pixel(fit, frame.width, frame.height, content_w, content_h, x, sy)) {
+        continue;
+      }
+      const uint16_t* pixel = row + x * 3;
+      const int flat = oracle_bin_for_pixel(frame, pixel[0], pixel[1], pixel[2], sdr_white_nits, out.mode);
+      ++out.bins[static_cast<size_t>(flat)];
+      ++out.valid_total;
+    }
+  }
+}
+
 bool dispatch_slots_are(const int active) {
   const auto& slots = hdr_vectorscope::last_vectorscope_dispatch_slots();
   for (int i = 0; i < 4; ++i) {
@@ -328,14 +391,14 @@ void rgb_pixel_at(const std::vector<uint8_t>& rgb, const int width, const int x,
 }
 
 ReferenceBar wrong_bar_rgb48(const char* name, const uint16_t r, const uint16_t g, const uint16_t b) {
-  const uint16_t zero = scale_10_to_rgb48(64);
+  const uint16_t zero = static_cast<uint16_t>(std::lround(64.0 * 65535.0 / 1023.0));
   const uint16_t rr = (r == 0) ? zero : r;
   const uint16_t gg = (g == 0) ? zero : g;
   const uint16_t bb = (b == 0) ? zero : b;
   const Bt2020CbCr xy = project_rgb48_signal(rr, gg, bb);
   int cb_idx = 0;
   int cr_idx = 0;
-  signal_to_bin_indices(xy.cb, xy.cr, cb_idx, cr_idx);
+  project_rgb48_to_bin_indices(rr, gg, bb, cb_idx, cr_idx);
   return {name, rr, gg, bb, xy.cb, xy.cr, cb_idx, cr_idx};
 }
 
@@ -353,41 +416,98 @@ std::array<ReferenceBar, 7> wrong_reference_bars(const ReferenceTransfer transfe
 }
 
 int test_bt2111_oracle_bars() {
-  const struct TransferCase {
-    ReferenceTransfer transfer;
-    int gray_code;
-  } cases[] = {{ReferenceTransfer::Pq58, 602}, {ReferenceTransfer::Hlg75, 768}};
   constexpr int kPaneW = 512;
   constexpr int kPaneH = 512;
   const int plot_size = pane_plot_size(kPaneW, kPaneH);
   const int plot_x = pane_plot_x(kPaneW, plot_size);
   const int plot_y = pane_plot_y(kPaneH, plot_size);
 
+  const struct TransferCase {
+    ReferenceTransfer transfer;
+    std::array<OracleBar, 7> oracle;
+  } cases[] = {{ReferenceTransfer::Pq58, oracle_bt2111_pq_bars()}, {ReferenceTransfer::Hlg75, oracle_bt2111_hlg_bars()}};
+
   for (const auto& c : cases) {
-    const auto oracle = oracle_bt2111_bars(c.gray_code);
+    const auto& oracle = c.oracle;
     const auto& prod = reference_bars(c.transfer);
+    hdr_vectorscope::VectorscopeData mark_data;
+    mark_data.left.mode = c.transfer == ReferenceTransfer::Pq58 ? hdr_vectorscope::PaneMode::NativePq : hdr_vectorscope::PaneMode::NativeHlg;
+    mark_data.left.bins.assign(hdr_vectorscope::kDensityBinCount, 0);
+    mark_data.shared_peak_count = 1;
+    std::vector<uint8_t> rgb;
+    hdr_luminance_waveform::HstackLayout layout;
+    std::string title;
+    if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(mark_data, kPaneW, kPaneH, rgb, layout, title)) {
+      return fail("bitmap build for bar marks");
+    }
     for (size_t i = 0; i < oracle.size(); ++i) {
       const OracleBar& ob = oracle[i];
       const ReferenceBar& bar = prod[i];
       if (bar.r != ob.r || bar.g != ob.g || bar.b != ob.b) {
         return fail(std::string("production RGB48 mismatch for ") + ob.name);
       }
-      if (std::fabs(static_cast<long double>(bar.cb) - ob.cb) > 1e-4L || std::fabs(static_cast<long double>(bar.cr) - ob.cr) > 1e-4L) {
-        return fail(std::string("oracle cb/cr mismatch for ") + ob.name);
+      int prod_cb = 0;
+      int prod_cr = 0;
+      project_rgb48_to_bin_indices(bar.r, bar.g, bar.b, prod_cb, prod_cr);
+      if (prod_cb != ob.cb_idx || prod_cr != ob.cr_idx) {
+        return fail(std::string("production bin mismatch for ") + ob.name);
       }
       if (bar.cb_idx != ob.cb_idx || bar.cr_idx != ob.cr_idx) {
-        return fail(std::string("oracle bin mismatch for ") + ob.name);
+        return fail(std::string("reference table bin mismatch for ") + ob.name);
       }
       const int px = plot_x_for_cb_index(ob.cb_idx, plot_x, plot_size);
       const int py = plot_y_for_cr_index(ob.cr_idx, plot_y, plot_size);
-      const int expect_px = plot_x_for_cb_index(bar.cb_idx, plot_x, plot_size);
-      const int expect_py = plot_y_for_cr_index(bar.cr_idx, plot_y, plot_size);
-      if (px != expect_px || py != expect_py) {
-        return fail(std::string("plot position mismatch for ") + ob.name);
-      }
       if (px < plot_x || py < plot_y || px >= plot_x + plot_size || py >= plot_y + plot_size) {
         return fail(std::string("plot position out of bounds for ") + ob.name);
       }
+      if (std::strcmp(ob.name, "gray") != 0) {
+        uint8_t pr = 0;
+        uint8_t pg = 0;
+        uint8_t pb = 0;
+        rgb_pixel_at(rgb, layout.out_width, px, py, pr, pg, pb);
+        if (pg < 100 || pr < 100) {
+          return fail(std::string("rendered bar mark missing at oracle position for ") + ob.name);
+        }
+      }
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_half_bin_oracle_pixels() {
+  const struct PixelCase {
+    uint16_t r;
+    uint16_t g;
+    uint16_t b;
+    int expect_cb;
+    int expect_cr;
+  } cases[] = {{61313, 11030, 27376, 132, 0}, {27599, 13696, 11498, 0, 155}};
+  for (const auto& c : cases) {
+    const OracleCbCr xy = oracle_project_rgb48_ld(c.r, c.g, c.b);
+    const int cb_idx = oracle_bin_index_ld(xy.cb);
+    const int cr_idx = oracle_bin_index_ld(xy.cr);
+    if (c.expect_cb != 0 && cb_idx != c.expect_cb) {
+      return fail("half-bin Cb oracle mismatch");
+    }
+    if (c.expect_cr != 0 && cr_idx != c.expect_cr) {
+      return fail("half-bin Cr oracle mismatch");
+    }
+    int prod_cb = 0;
+    int prod_cr = 0;
+    project_rgb48_to_bin_indices(c.r, c.g, c.b, prod_cb, prod_cr);
+    if (prod_cb != cb_idx || prod_cr != cr_idx) {
+      return fail("production must match long-double oracle at half-bin boundary");
+    }
+    FrameHolder frame(4, 4, AVCOL_TRC_SMPTE2084);
+    frame.fill_rgb(c.r, c.g, c.b);
+    const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(4, 4, 0, 0, 4, 4);
+    hdr_vectorscope::PaneVectorscope serial;
+    hdr_vectorscope::PaneVectorscope parallel;
+    hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*frame.frame, horizon, ConversionFit::Stretch, 4, 4, serial);
+    hdr_vectorscope::accumulate_pane_vectorscope_with_row_workers(*frame.frame, horizon, ConversionFit::Stretch, 4, 4, parallel, 4);
+    const int flat = flat_bin_index(cb_idx, cr_idx);
+    if (serial.bins[static_cast<size_t>(flat)] != serial.valid_total || !pane_bins_equal(serial, parallel)) {
+      return fail("half-bin pixel must accumulate in oracle bin");
     }
   }
   return EXIT_SUCCESS;
@@ -598,6 +718,220 @@ int test_unavailable_labels() {
   }
   if (sdr_data.left.pane_label == sdr_data.right.pane_label) {
     return fail("identical RGB48 must still show distinct transfer labels");
+  }
+
+  FrameHolder gamma28(4, 4, AVCOL_TRC_GAMMA28, AVCOL_PRI_BT470BG);
+  FrameHolder pq(4, 4, AVCOL_TRC_SMPTE2084);
+  gamma28.fill_rgb(20000, 8000, 12000);
+  pq.fill_rgb(20000, 8000, 12000);
+  hdr_vectorscope::VectorscopeData g28_data;
+  hdr_vectorscope::compute_vectorscope_data(*gamma28.frame, *pq.frame, ConversionFit::Stretch, 4, 4, 4, 4, 0, 0, 4, 4, g28_data);
+  if (g28_data.left.pane_label.find("gamma 2.8") == std::string::npos) {
+    return fail("gamma 2.8 SDR pane must label the actual transfer");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_complete_grid_oracle() {
+  FrameHolder varied(31, 37, AVCOL_TRC_SMPTE2084);
+  fill_encoded_scene(varied, 7, true);
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(31, 37, 1, 2, 29, 33);
+  hdr_vectorscope::PaneVectorscope oracle;
+  oracle_accumulate_pane(*varied.frame, horizon, ConversionFit::Stretch, 31, 37, oracle);
+  if (oracle.valid_total == 0 || !bins_sum_to_valid(oracle)) {
+    return fail("oracle grid must have nonzero valid_total");
+  }
+  for (const int workers : {1, 2, 3, 4}) {
+    hdr_vectorscope::PaneVectorscope parallel;
+    hdr_vectorscope::accumulate_pane_vectorscope_with_row_workers(*varied.frame, horizon, ConversionFit::Stretch, 31, 37, parallel, workers);
+    if (!pane_bins_equal(oracle, parallel) || !bins_sum_to_valid(parallel)) {
+      return fail("complete grid must match independent oracle for workers=" + std::to_string(workers));
+    }
+  }
+  FrameHolder collision(16, 16, AVCOL_TRC_SMPTE2084);
+  fill_neutral_collision_scene(collision, 4);
+  const auto collision_horizon = hdr_luminance_waveform::shared_waveform_horizon(16, 16, 0, 0, 16, 16);
+  hdr_vectorscope::PaneVectorscope collision_oracle;
+  oracle_accumulate_pane(*collision.frame, collision_horizon, ConversionFit::Stretch, 16, 16, collision_oracle);
+  hdr_vectorscope::PaneVectorscope collision_parallel;
+  hdr_vectorscope::accumulate_pane_vectorscope_optimized(*collision.frame, collision_horizon, ConversionFit::Stretch, 16, 16, collision_parallel);
+  if (!pane_bins_equal(collision_oracle, collision_parallel)) {
+    return fail("neutral-collision grid must match oracle");
+  }
+  return EXIT_SUCCESS;
+}
+
+AVFrame* convert_yuv_strip(const int w, const int h, AVPixelFormat yuv_fmt, AVColorRange yuv_range, AVColorPrimaries primaries, AVColorTransferCharacteristic trc, AVColorSpace colorspace,
+                           const std::function<void(AVFrame&)>& fill_yuv) {
+  AVFrame* yuv = av_frame_alloc();
+  AVFrame* rgb48 = av_frame_alloc();
+  if (yuv == nullptr || rgb48 == nullptr) {
+    return nullptr;
+  }
+  yuv->width = rgb48->width = w;
+  yuv->height = rgb48->height = h;
+  yuv->format = yuv_fmt;
+  rgb48->format = AV_PIX_FMT_RGB48LE;
+  yuv->color_primaries = primaries;
+  yuv->color_trc = trc;
+  yuv->colorspace = colorspace;
+  yuv->color_range = yuv_range;
+  if (av_frame_get_buffer(yuv, 32) < 0 || av_frame_get_buffer(rgb48, 32) < 0) {
+    av_frame_free(&yuv);
+    av_frame_free(&rgb48);
+    return nullptr;
+  }
+  fill_yuv(*yuv);
+  hdr_metadata::validate_hdr_filtered_frame("vectorscope converter", *yuv);
+  FormatConverter converter(w, h, w, h, yuv_fmt, AV_PIX_FMT_RGB48LE, colorspace, yuv_range, ConversionFit::Stretch, NONE, SWS_BILINEAR, true);
+  converter(yuv, rgb48);
+  rgb48->color_trc = trc;
+  rgb48->color_primaries = primaries;
+  rgb48->color_range = AVCOL_RANGE_JPEG;
+  hdr_metadata::validate_hdr_converted_frame("vectorscope converter", *rgb48);
+  av_frame_free(&yuv);
+  return rgb48;
+}
+
+int test_converter_hdr_native_bins() {
+  hdr_color::ensure_pq_rgb48_lut_initialized();
+  constexpr int kW = 16;
+  constexpr int kH = 8;
+  const auto fill_pq_y = [](AVFrame& yuv, const uint16_t y_luma, const uint16_t cb, const uint16_t cr) {
+    for (int y = 0; y < yuv.height; ++y) {
+      auto* row = reinterpret_cast<uint16_t*>(yuv.data[0] + y * yuv.linesize[0]);
+      for (int x = 0; x < yuv.width; ++x) {
+        row[x] = y_luma;
+      }
+    }
+    for (int plane = 1; plane <= 2; ++plane) {
+      const uint16_t chroma = plane == 1 ? cb : cr;
+      for (int py = 0; py < yuv.height / 2; ++py) {
+        uint16_t* row = reinterpret_cast<uint16_t*>(yuv.data[plane] + py * yuv.linesize[plane]);
+        for (int px = 0; px < yuv.width / 2; ++px) {
+          row[px] = chroma;
+        }
+      }
+    }
+  };
+
+  struct StripCase {
+    const char* label;
+    AVColorRange range;
+    uint16_t y_code;
+    uint16_t cb;
+    uint16_t cr;
+    int patch_x;
+  };
+  const StripCase strips[] = {
+      {"nr_black", AVCOL_RANGE_MPEG, 64, 512, 512, 2},
+      {"nr_peak", AVCOL_RANGE_MPEG, 940, 512, 512, 10},
+      {"nr_clip", AVCOL_RANGE_MPEG, 1023, 64, 960, 14},
+      {"fr_black", AVCOL_RANGE_JPEG, 0, 512, 512, 2},
+      {"fr_peak", AVCOL_RANGE_JPEG, 940, 512, 512, 10},
+  };
+
+  for (const auto& strip : strips) {
+    AVFrame* rgb48 = convert_yuv_strip(kW, kH, AV_PIX_FMT_YUV420P10LE, strip.range, AVCOL_PRI_BT2020, AVCOL_TRC_SMPTE2084, AVCOL_SPC_BT2020_NCL,
+                                       [&](AVFrame& yuv) { fill_pq_y(yuv, strip.y_code, strip.cb, strip.cr); });
+    if (rgb48 == nullptr) {
+      return fail(std::string("HDR converter allocation for ") + strip.label);
+    }
+    const uint16_t* row = reinterpret_cast<const uint16_t*>(rgb48->data[0] + rgb48->linesize[0]);
+    const uint16_t* px = row + strip.patch_x * 3;
+    const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kW, kH, strip.patch_x, 0, 1, kH);
+    hdr_vectorscope::PaneVectorscope prod;
+    hdr_vectorscope::accumulate_pane_vectorscope_optimized(*rgb48, horizon, ConversionFit::Stretch, kW, kH, prod);
+    hdr_vectorscope::PaneVectorscope oracle_pane;
+    oracle_accumulate_pane(*rgb48, horizon, ConversionFit::Stretch, kW, kH, oracle_pane);
+    if (!pane_bins_equal(prod, oracle_pane) || prod.valid_total != static_cast<uint64_t>(kH)) {
+      av_frame_free(&rgb48);
+      return fail(std::string("converter HDR bins must match oracle for ") + strip.label);
+    }
+    int expect_cb = 0;
+    int expect_cr = 0;
+    project_rgb48_to_bin_indices(px[0], px[1], px[2], expect_cb, expect_cr);
+    if (prod.bins[static_cast<size_t>(flat_bin_index(expect_cb, expect_cr))] != static_cast<uint64_t>(kH)) {
+      av_frame_free(&rgb48);
+      return fail(std::string("converter center column bin mismatch for ") + strip.label);
+    }
+    av_frame_free(&rgb48);
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_sdr_primaries_expected_bins() {
+  hdr_color::ensure_pq_rgb48_lut_initialized();
+  constexpr int kW = 8;
+  constexpr int kH = 4;
+  struct SdrCase {
+    const char* label;
+    AVColorTransferCharacteristic trc;
+    AVColorPrimaries primaries;
+    AVColorSpace colorspace;
+    uint16_t y_code;
+    uint16_t cb;
+    uint16_t cr;
+  };
+  const SdrCase cases[] = {
+      {"bt709", AVCOL_TRC_BT709, AVCOL_PRI_BT709, AVCOL_SPC_BT709, 502, 384, 640},
+      {"smpte170m", AVCOL_TRC_SMPTE170M, AVCOL_PRI_SMPTE170M, AVCOL_SPC_SMPTE170M, 470, 400, 620},
+      {"bt601_pal", AVCOL_TRC_GAMMA28, AVCOL_PRI_BT470BG, AVCOL_SPC_BT470BG, 450, 420, 600},
+      {"srgb", AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_BT709, AVCOL_SPC_BT709, 520, 360, 650},
+  };
+  FrameHolder pq_ref(kW, kH, AVCOL_TRC_SMPTE2084);
+  pq_ref.fill_rgb(reference_bars(ReferenceTransfer::Pq58)[0].r, reference_bars(ReferenceTransfer::Pq58)[0].g, reference_bars(ReferenceTransfer::Pq58)[0].b);
+
+  for (const auto& c : cases) {
+    AVFrame* rgb48 = convert_yuv_strip(kW, kH, AV_PIX_FMT_YUV420P10LE, AVCOL_RANGE_MPEG, c.primaries, c.trc, c.colorspace,
+                                       [&](AVFrame& yuv) {
+                                         for (int y = 0; y < yuv.height; ++y) {
+                                           auto* row = reinterpret_cast<uint16_t*>(yuv.data[0] + y * yuv.linesize[0]);
+                                           for (int x = 0; x < yuv.width; ++x) {
+                                             row[x] = c.y_code;
+                                           }
+                                         }
+                                         for (int plane = 1; plane <= 2; ++plane) {
+                                           const uint16_t chroma = plane == 1 ? c.cb : c.cr;
+                                           for (int py = 0; py < yuv.height / 2; ++py) {
+                                             uint16_t* row = reinterpret_cast<uint16_t*>(yuv.data[plane] + py * yuv.linesize[plane]);
+                                             for (int px = 0; px < yuv.width / 2; ++px) {
+                                               row[px] = chroma;
+                                             }
+                                           }
+                                         }
+                                       });
+    if (rgb48 == nullptr) {
+      return fail(std::string("SDR converter allocation for ") + c.label);
+    }
+    const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kW, kH, 0, 0, kW, kH);
+    hdr_vectorscope::PaneVectorscope sdr_prod;
+    hdr_vectorscope::accumulate_pane_vectorscope_optimized(*rgb48, horizon, ConversionFit::Stretch, kW, kH, sdr_prod);
+    hdr_vectorscope::PaneVectorscope sdr_oracle;
+    oracle_accumulate_pane(*rgb48, horizon, ConversionFit::Stretch, kW, kH, sdr_oracle);
+    if (sdr_prod.mode != hdr_vectorscope::PaneMode::SdrToPq || !pane_bins_equal(sdr_prod, sdr_oracle)) {
+      av_frame_free(&rgb48);
+      return fail(std::string("SDR expected bins mismatch for ") + c.label);
+    }
+    hdr_vectorscope::PaneVectorscope naive;
+    rgb48->color_trc = AVCOL_TRC_SMPTE2084;
+    hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*rgb48, horizon, ConversionFit::Stretch, kW, kH, naive);
+    rgb48->color_trc = c.trc;
+    if (pane_bins_equal(sdr_prod, naive)) {
+      av_frame_free(&rgb48);
+      return fail(std::string("SDR converted bins must differ from naïve BT.2020 projection for ") + c.label);
+    }
+    hdr_vectorscope::VectorscopeData mixed;
+    hdr_vectorscope::compute_vectorscope_data(*pq_ref.frame, *rgb48, ConversionFit::Stretch, kW, kH, kW, kH, 0, 0, kW, kH, mixed);
+    if (mixed.left.mode != hdr_vectorscope::PaneMode::NativePq || mixed.right.mode != hdr_vectorscope::PaneMode::SdrToPq) {
+      av_frame_free(&rgb48);
+      return fail(std::string("mixed PQ/SDR classification failed for ") + c.label);
+    }
+    if (mixed.left.pane_label.find("PQ signal") == std::string::npos) {
+      av_frame_free(&rgb48);
+      return fail("mixed layout must keep PQ pane label");
+    }
+    av_frame_free(&rgb48);
   }
   return EXIT_SUCCESS;
 }
@@ -1001,7 +1335,9 @@ struct ContentionWindow {
   int64_t vectorscope_spread_us{0};
 };
 
-ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right, const bool serial, const bool with_waveform_and_histogram, RowWorkers& upload_pool,
+enum class ContentionScopeLoad { None, F1F3, F2, All };
+
+ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right, const bool serial, const ContentionScopeLoad scope_load, RowWorkers& upload_pool,
                                            hdr_native_fp16_upload::StagingBuffer& staging, hdr_color::SdrUploadLut& sdr_lut) {
   constexpr int kWidth = 3840;
   constexpr int kHeight = 2160;
@@ -1037,11 +1373,12 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
     sample.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(sample.end - sample.begin).count();
     return sample;
   };
-  const auto scope_job = [&](int64_t& vectorscope_us) {
+  const auto scope_job = [&](int64_t& scope_us) {
     std::vector<uint8_t> rgb;
     hdr_luminance_waveform::HstackLayout layout;
     std::string title;
-    if (with_waveform_and_histogram) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (scope_load == ContentionScopeLoad::F1F3 || scope_load == ContentionScopeLoad::All) {
       hdr_luminance_waveform::build_hstack_waveform_bitmap(*left.frame, *right.frame, ConversionFit::Stretch, kWidth, kHeight, kWidth, kHeight, 0, 0, kWidth, kHeight, kPaneW, kPaneH, rgb, layout, title);
       hdr_luminance_histogram::PaneHistogram hleft;
       hdr_luminance_histogram::PaneHistogram hright;
@@ -1052,22 +1389,25 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
         sink.fetch_add(rgb.back(), std::memory_order_relaxed);
       }
     }
-    hdr_vectorscope::PaneVectorscope a;
-    hdr_vectorscope::PaneVectorscope b;
-    const auto t0 = std::chrono::steady_clock::now();
-    if (serial) {
-      hdr_vectorscope::accumulate_pane_vectorscope_serial_row_scan(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, a);
-      hdr_vectorscope::accumulate_pane_vectorscope_serial_row_scan(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, b);
-    } else {
-      hdr_vectorscope::accumulate_pane_vectorscope_optimized(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, a);
-      hdr_vectorscope::accumulate_pane_vectorscope_optimized(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, b);
+    if (scope_load == ContentionScopeLoad::F2 || scope_load == ContentionScopeLoad::All) {
+      hdr_vectorscope::PaneVectorscope a;
+      hdr_vectorscope::PaneVectorscope b;
+      if (serial) {
+        hdr_vectorscope::accumulate_pane_vectorscope_serial_row_scan(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, a);
+        hdr_vectorscope::accumulate_pane_vectorscope_serial_row_scan(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, b);
+      } else {
+        hdr_vectorscope::accumulate_pane_vectorscope_optimized(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, a);
+        hdr_vectorscope::accumulate_pane_vectorscope_optimized(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, b);
+      }
+      sink.fetch_add(a.valid_total + b.valid_total, std::memory_order_relaxed);
     }
-    vectorscope_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
-    sink.fetch_add(a.valid_total + b.valid_total, std::memory_order_relaxed);
+    scope_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
   };
   stage_pair();
-  int64_t warmup_vectorscope_us = 0;
-  scope_job(warmup_vectorscope_us);
+  int64_t warmup_scope_us = 0;
+  if (scope_load != ContentionScopeLoad::None) {
+    scope_job(warmup_scope_us);
+  }
   std::atomic<bool> run{true};
   std::vector<int64_t> pair_us;
   std::vector<int64_t> vectorscope_us;
@@ -1133,48 +1473,55 @@ int run_contention() {
     AVColorTransferCharacteristic trc;
     AVColorPrimaries primaries;
   };
-  const Case cases[] = {{"PQ", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020}, {"HLG", AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020}, {"chroma", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020}, {"neutral_collision", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020}};
+  const Case cases[] = {{"PQ", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020}, {"HLG", AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020}, {"mixed_sdr_hdr", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020},
+                        {"chroma", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020}, {"neutral_collision", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020}};
   const struct Mode {
     const char* label;
-    bool all_scopes;
-  } modes[] = {{"F2", false}, {"F1+F2+F3", true}};
+    ContentionScopeLoad load;
+  } modes[] = {{"no_scopes", ContentionScopeLoad::None}, {"F1+F3", ContentionScopeLoad::F1F3}, {"F2", ContentionScopeLoad::F2}, {"F1+F2+F3", ContentionScopeLoad::All}};
   RowWorkers upload_pool;
   hdr_color::SdrUploadLut sdr_lut;
   std::cout << "HDR vectorscope playback contention (two 3840x2160 panes)\n";
   std::cout << "upload=stage_region full-frame scRGB, one warmed buffer, display-equivalent RowWorkers size=" << upload_pool.size() << "\n";
-  std::cout << "scope=512x256 panes, F1+F3 rasterize before vectorscope when F1+F2+F3, submit interval 250 ms, window 3000 ms, repeats=2 alternating serial then parallel\n";
+  std::cout << "scope=512x256 panes, modes=no_scopes/F1+F3/F2/F1+F2+F3, submit interval 250 ms, window 3000 ms, repeats=2 alternating serial then parallel\n";
   std::cout << "compiler=" << __VERSION__ << " hc=" << std::thread::hardware_concurrency() << "\n";
   for (const auto& c : cases) {
     FrameHolder left(kWidth, kHeight, c.trc, c.primaries);
-    FrameHolder right(kWidth, kHeight, c.trc, c.primaries);
+    FrameHolder right(kWidth, kHeight, std::strcmp(c.label, "mixed_sdr_hdr") == 0 ? AVCOL_TRC_BT709 : c.trc,
+                     std::strcmp(c.label, "mixed_sdr_hdr") == 0 ? AVCOL_PRI_BT709 : c.primaries);
     if (std::strcmp(c.label, "chroma") == 0) {
       fill_encoded_scene(left, 1, true);
       fill_encoded_scene(right, 2, true);
     } else if (std::strcmp(c.label, "neutral_collision") == 0) {
       fill_neutral_collision_scene(left, 1);
       fill_neutral_collision_scene(right, 2);
+    } else if (std::strcmp(c.label, "mixed_sdr_hdr") == 0) {
+      fill_encoded_scene(left, 1, false);
+      fill_encoded_scene(right, 2, false);
     } else {
       fill_encoded_scene(left, 1, false);
       fill_encoded_scene(right, 2, false);
     }
-    sdr_lut.select(c.trc, c.primaries, hdr_color::platform_scrgb_content_white_nits(), hdr_color::kDefaultSdrWhiteNits);
-    const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kWidth, kHeight, 0, 0, kWidth, kHeight);
-    hdr_vectorscope::PaneVectorscope serial_left;
-    hdr_vectorscope::PaneVectorscope serial_right;
-    hdr_vectorscope::PaneVectorscope parallel_left;
-    hdr_vectorscope::PaneVectorscope parallel_right;
-    hdr_vectorscope::accumulate_pane_vectorscope_serial_row_scan(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, serial_left);
-    hdr_vectorscope::accumulate_pane_vectorscope_serial_row_scan(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, serial_right);
-    hdr_vectorscope::accumulate_pane_vectorscope_optimized(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, parallel_left);
-    hdr_vectorscope::accumulate_pane_vectorscope_optimized(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, parallel_right);
-    if (!pane_bins_equal(serial_left, parallel_left) || !pane_bins_equal(serial_right, parallel_right)) {
-      return fail(std::string("contention paths disagree before timing for ") + c.label);
+    sdr_lut.select(right.frame->color_trc, right.frame->color_primaries, hdr_color::platform_scrgb_content_white_nits(), hdr_color::kDefaultSdrWhiteNits);
+    if (std::strcmp(c.label, "mixed_sdr_hdr") != 0) {
+      const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kWidth, kHeight, 0, 0, kWidth, kHeight);
+      hdr_vectorscope::PaneVectorscope serial_left;
+      hdr_vectorscope::PaneVectorscope serial_right;
+      hdr_vectorscope::PaneVectorscope parallel_left;
+      hdr_vectorscope::PaneVectorscope parallel_right;
+      hdr_vectorscope::accumulate_pane_vectorscope_serial_row_scan(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, serial_left);
+      hdr_vectorscope::accumulate_pane_vectorscope_serial_row_scan(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, serial_right);
+      hdr_vectorscope::accumulate_pane_vectorscope_optimized(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, parallel_left);
+      hdr_vectorscope::accumulate_pane_vectorscope_optimized(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, parallel_right);
+      if (!pane_bins_equal(serial_left, parallel_left) || !pane_bins_equal(serial_right, parallel_right)) {
+        return fail(std::string("contention paths disagree before timing for ") + c.label);
+      }
     }
     hdr_native_fp16_upload::StagingBuffer staging;
     for (const auto& mode : modes) {
       for (int repeat = 0; repeat < 2; ++repeat) {
         for (const bool serial : {true, false}) {
-          const ContentionWindow window = measure_contention_window(left, right, serial, mode.all_scopes, upload_pool, staging, sdr_lut);
+          const ContentionWindow window = measure_contention_window(left, right, serial, mode.load, upload_pool, staging, sdr_lut);
           const double seconds = static_cast<double>(window.elapsed_us) / 1000000.0;
           const double pairs_per_s = seconds > 0.0 ? static_cast<double>(window.staging_pairs) / seconds : 0.0;
           std::cout << c.label << " " << mode.label << " repeat=" << repeat << " vectorscope=" << (serial ? "serial" : "parallel") << " elapsed_us=" << window.elapsed_us
@@ -1207,9 +1554,13 @@ int main(const int argc, char** argv) {
       test_bt2111_oracle_bars(),
       test_wrong_reference_bars_differ(),
       test_boundary_counterexample(),
+      test_half_bin_oracle_pixels(),
+      test_complete_grid_oracle(),
       test_worker_identity(),
       test_presentation_density_max(),
       test_unavailable_labels(),
+      test_converter_hdr_native_bins(),
+      test_sdr_primaries_expected_bins(),
       test_sdr_gamut_conversion(),
       test_mixed_pq_hlg_panes(),
       test_f2_mask_job_path(),

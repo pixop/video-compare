@@ -16,12 +16,34 @@ constexpr int kNeutralIndex = 128;
 constexpr int kMaxBinIndex = kGridSize - 1;
 constexpr float kInvAxisSpan = 1.0F / (kAxisMax - kAxisMin);  // 1.0
 
+// BT.2111-2 published 10-bit bar codes (signal levels, not display luminance percent).
+constexpr int kBt2111HlgNrPeakCode = 721;  // Table 2 narrow-range 75%
+constexpr int kBt2111PqFrPeakCode = 593;   // Table 4 full-range ~58%
+constexpr int kBt2111NrZeroCode = 64;      // narrow-range black pedestal → signal zero in RGB48
+
 struct Bt2020CbCr {
   float cb{0.0F};
   float cr{0.0F};
 };
 
-// Normalize RGB48 full-range nonlinear samples and project to signed BT.2020 Cb/Cr.
+inline int signal_to_bin_index_double(double signal) {
+  const double clamped = std::max(static_cast<double>(kAxisMin), std::min(signal, static_cast<double>(kAxisMax)));
+  const int idx = static_cast<int>(std::lround((clamped - static_cast<double>(kAxisMin)) * static_cast<double>(kInvAxisSpan) * static_cast<double>(kMaxBinIndex)));
+  return std::max(0, std::min(kMaxBinIndex, idx));
+}
+
+inline void project_rgb48_to_bin_indices(uint16_t r, uint16_t g, uint16_t b, int& cb_idx, int& cr_idx) {
+  const double rp = static_cast<double>(r) / 65535.0;
+  const double gp = static_cast<double>(g) / 65535.0;
+  const double bp = static_cast<double>(b) / 65535.0;
+  const double y = 0.2627 * rp + 0.6780 * gp + 0.0593 * bp;
+  const double cb = (bp - y) / static_cast<double>(kCbDivisor);
+  const double cr = (rp - y) / static_cast<double>(kCrDivisor);
+  cb_idx = signal_to_bin_index_double(cb);
+  cr_idx = signal_to_bin_index_double(cr);
+}
+
+// Float projection for display/reference coordinates (bins use project_rgb48_to_bin_indices).
 inline Bt2020CbCr project_rgb48_signal(uint16_t r, uint16_t g, uint16_t b) {
   const float rp = static_cast<float>(r) / 65535.0F;
   const float gp = static_cast<float>(g) / 65535.0F;
@@ -56,40 +78,47 @@ struct ReferenceBar {
   int cr_idx;
 };
 
-// BT.2111-2 Table 2 (PQ nominal 58% peak white, 10-bit code 602) and Table 3 (HLG nominal 75%, code 768).
-// Chromatic bars keep the published high 10-bit codes; signal-zero chroma is RGB48 0 (table code 64 is
-// narrow-range black only — not full-range chroma zero). Gray uses all three high codes. Signal levels are
-// nonlinear R′G′B′ fractions after scaling to RGB48, not display luminance percent.
-inline uint16_t scale_10_to_rgb48(const int code_10) {
-  return static_cast<uint16_t>(std::lround(static_cast<double>(code_10) * 65535.0 / 1023.0));
+// Table 2 narrow-range: signal R′=(code−64)/876 for code>64; zero pedestal → RGB48 0.
+inline uint16_t bt2111_nr_code_to_rgb48(const int code_10) {
+  if (code_10 <= kBt2111NrZeroCode) {
+    return 0;
+  }
+  const double rp = (static_cast<double>(code_10) - 64.0) / 876.0;
+  return static_cast<uint16_t>(std::lround(std::min(1.0, std::max(0.0, rp)) * 65535.0));
+}
+
+// Table 4 full-range: signal R′=code/1023.
+inline uint16_t bt2111_fr_code_to_rgb48(const int code_10) {
+  const double rp = static_cast<double>(code_10) / 1023.0;
+  return static_cast<uint16_t>(std::lround(std::min(1.0, std::max(0.0, rp)) * 65535.0));
 }
 
 inline ReferenceBar make_bar_rgb48(const char* name, uint16_t r, uint16_t g, uint16_t b) {
   const Bt2020CbCr xy = project_rgb48_signal(r, g, b);
   int cb_idx = 0;
   int cr_idx = 0;
-  signal_to_bin_indices(xy.cb, xy.cr, cb_idx, cr_idx);
+  project_rgb48_to_bin_indices(r, g, b, cb_idx, cr_idx);
   return {name, r, g, b, xy.cb, xy.cr, cb_idx, cr_idx};
 }
 
 inline const std::array<ReferenceBar, 7>& reference_bars(const ReferenceTransfer transfer) {
   static const std::array<ReferenceBar, 7> pq = {{
-      make_bar_rgb48("gray", scale_10_to_rgb48(602), scale_10_to_rgb48(602), scale_10_to_rgb48(602)),
-      make_bar_rgb48("yellow", scale_10_to_rgb48(602), scale_10_to_rgb48(602), 0),
-      make_bar_rgb48("cyan", 0, scale_10_to_rgb48(602), scale_10_to_rgb48(602)),
-      make_bar_rgb48("green", 0, scale_10_to_rgb48(602), 0),
-      make_bar_rgb48("magenta", scale_10_to_rgb48(602), 0, scale_10_to_rgb48(602)),
-      make_bar_rgb48("red", scale_10_to_rgb48(602), 0, 0),
-      make_bar_rgb48("blue", 0, 0, scale_10_to_rgb48(602)),
+      make_bar_rgb48("gray", bt2111_fr_code_to_rgb48(593), bt2111_fr_code_to_rgb48(593), bt2111_fr_code_to_rgb48(593)),
+      make_bar_rgb48("yellow", bt2111_fr_code_to_rgb48(593), bt2111_fr_code_to_rgb48(593), 0),
+      make_bar_rgb48("cyan", 0, bt2111_fr_code_to_rgb48(593), bt2111_fr_code_to_rgb48(593)),
+      make_bar_rgb48("green", 0, bt2111_fr_code_to_rgb48(593), 0),
+      make_bar_rgb48("magenta", bt2111_fr_code_to_rgb48(593), 0, bt2111_fr_code_to_rgb48(593)),
+      make_bar_rgb48("red", bt2111_fr_code_to_rgb48(593), 0, 0),
+      make_bar_rgb48("blue", 0, 0, bt2111_fr_code_to_rgb48(593)),
   }};
   static const std::array<ReferenceBar, 7> hlg = {{
-      make_bar_rgb48("gray", scale_10_to_rgb48(768), scale_10_to_rgb48(768), scale_10_to_rgb48(768)),
-      make_bar_rgb48("yellow", scale_10_to_rgb48(768), scale_10_to_rgb48(768), 0),
-      make_bar_rgb48("cyan", 0, scale_10_to_rgb48(768), scale_10_to_rgb48(768)),
-      make_bar_rgb48("green", 0, scale_10_to_rgb48(768), 0),
-      make_bar_rgb48("magenta", scale_10_to_rgb48(768), 0, scale_10_to_rgb48(768)),
-      make_bar_rgb48("red", scale_10_to_rgb48(768), 0, 0),
-      make_bar_rgb48("blue", 0, 0, scale_10_to_rgb48(768)),
+      make_bar_rgb48("gray", bt2111_nr_code_to_rgb48(721), bt2111_nr_code_to_rgb48(721), bt2111_nr_code_to_rgb48(721)),
+      make_bar_rgb48("yellow", bt2111_nr_code_to_rgb48(721), bt2111_nr_code_to_rgb48(721), 0),
+      make_bar_rgb48("cyan", 0, bt2111_nr_code_to_rgb48(721), bt2111_nr_code_to_rgb48(721)),
+      make_bar_rgb48("green", 0, bt2111_nr_code_to_rgb48(721), 0),
+      make_bar_rgb48("magenta", bt2111_nr_code_to_rgb48(721), 0, bt2111_nr_code_to_rgb48(721)),
+      make_bar_rgb48("red", bt2111_nr_code_to_rgb48(721), 0, 0),
+      make_bar_rgb48("blue", 0, 0, bt2111_nr_code_to_rgb48(721)),
   }};
   return transfer == ReferenceTransfer::Pq58 ? pq : hlg;
 }

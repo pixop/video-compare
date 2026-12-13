@@ -159,6 +159,27 @@ void test_triple_scope_job_includes_vectorscope() {
   av_frame_free(&right);
 }
 
+void test_open_vectorscope_preserves_f1_f3_preview() {
+  ScopesConfig config{};
+  config.histogram = true;
+  config.waveform = true;
+  ScopeManager manager(config, true, 0, true);
+  VideoFrameBufferPool pool;
+  AVFrame* left = make_rgb48(pool, 64, 64, 30);
+  AVFrame* right = make_rgb48(pool, 64, 64, 30);
+  const std::string left_key = FrameMetadata::require_key(left);
+  const std::string right_key = FrameMetadata::require_key(right);
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 64, 64, 64, 64, {0, 0, 64, 64}, config.width / 2, config.height, left_key, right_key, 100.0F),
+        "initial dual-scope submit");
+  poll_until_applied(manager, left_key, right_key, true, true, false);
+  check(manager.request_toggle(ScopeWindow::Type::Vectorscope), "open vectorscope");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform), "waveform preview must survive vectorscope open");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram), "histogram preview must survive vectorscope open");
+  check(manager.native_hdr_scope_resubmit_due_pending(), "opening vectorscope must request one fresh job");
+  av_frame_free(&left);
+  av_frame_free(&right);
+}
+
 void test_vectorscope_manager_lifecycle() {
   ScopesConfig config{};
   config.histogram = true;
@@ -200,6 +221,7 @@ int main() {
     test_no_worker_until_valid_submit();
     test_close_one_scope_while_paused_keeps_survivor_preview();
     test_triple_scope_job_includes_vectorscope();
+    test_open_vectorscope_preserves_f1_f3_preview();
     test_vectorscope_manager_lifecycle();
     std::cout << "OK test_hdr_scope_manager_lifecycle\n";
   } catch (const std::exception& e) {

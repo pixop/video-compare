@@ -1,4 +1,6 @@
 #define SDL_MAIN_HANDLED
+#include "hdr_vectorscope.h"
+#include "hdr_vectorscope_color.h"
 #include "scope_window.h"
 #include "hdr_histogram_presentation.h"
 #include "hdr_scope_waveform_result.h"
@@ -142,6 +144,84 @@ void test_histogram_percent_tick_labels() {
   }
 }
 
+int max_vectorscope_trace_green(SDL_Surface* surface) {
+  int max_green = 0;
+  const int x0 = surface->w / 8;
+  const int x1 = surface->w / 2 - surface->w / 16;
+  const int y0 = surface->h / 4;
+  const int y1 = surface->h - surface->h / 6;
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      Uint8 r = 0, g = 0, b = 0;
+      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+        continue;
+      }
+      if (g > r && g > b) {
+        max_green = std::max(max_green, static_cast<int>(g));
+      }
+    }
+  }
+  return max_green;
+}
+
+hdr_scope_job::NativeHdrVectorscopeResult make_vectorscope_preview() {
+  const auto& red = hdr_vectorscope_color::reference_bars(hdr_vectorscope_color::ReferenceTransfer::Pq58)[5];
+  const int flat = hdr_vectorscope_color::flat_bin_index(red.cb_idx, red.cr_idx);
+  hdr_scope_job::NativeHdrVectorscopeResult result;
+  result.ok = true;
+  result.vectorscope_data_valid = true;
+  result.vectorscope_data.left.mode = hdr_vectorscope::PaneMode::NativePq;
+  result.vectorscope_data.right.mode = hdr_vectorscope::PaneMode::NativePq;
+  result.vectorscope_data.left.bins.assign(hdr_vectorscope::kDensityBinCount, 0);
+  result.vectorscope_data.right.bins.assign(hdr_vectorscope::kDensityBinCount, 0);
+  result.vectorscope_data.left.bins[static_cast<size_t>(flat)] = 80;
+  result.vectorscope_data.right.bins[static_cast<size_t>(flat)] = 40;
+  result.vectorscope_data.left.valid_total = 80;
+  result.vectorscope_data.right.valid_total = 40;
+  result.vectorscope_data.shared_peak_count = 80;
+  result.vectorscope_data.left.pane_label = "BT.2020 PQ signal";
+  result.vectorscope_data.right.pane_label = "BT.2020 PQ signal";
+  return result;
+}
+
+void test_vectorscope_resize_keeps_trace() {
+  ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
+  scope.set_roi({0, 0, 320, 240});
+  auto* window = SDL_GetWindowFromID(scope.window_id());
+  auto* renderer = SDL_GetRenderer(window);
+  check(renderer != nullptr, "get vectorscope renderer");
+  scope.apply_native_hdr_vectorscope_result(make_vectorscope_preview());
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> before{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(before != nullptr, "read vectorscope renderer");
+  check(max_vectorscope_trace_green(before.get()) > 120, "vectorscope trace must be visible");
+
+  for (const auto type : {SDL_EVENT_WINDOW_RESIZED, SDL_EVENT_WINDOW_EXPOSED, SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED}) {
+    SDL_Event event{};
+    event.type = type;
+    event.window.windowID = scope.window_id();
+    if (type == SDL_EVENT_WINDOW_RESIZED) {
+      event.window.data1 = 480;
+      event.window.data2 = 240;
+      check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize vectorscope window");
+    }
+    check(scope.handle_event(event), "vectorscope resize consumed");
+    check(scope.native_hdr_should_present(), "vectorscope must request repaint after geometry change");
+    check(!scope.consume_refresh_request(), "resize must not invalidate vectorscope density data");
+    scope.render();
+    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> after{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+    check(after != nullptr, "read resized vectorscope");
+    check(max_vectorscope_trace_green(after.get()) > 120, "resize must redraw vectorscope trace without rescanning");
+  }
+
+  scope.clear_native_hdr_preview();
+  check(scope.native_hdr_should_present(), "clearing vectorscope must request repaint");
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> cleared{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(cleared != nullptr, "read cleared vectorscope");
+  check(max_vectorscope_trace_green(cleared.get()) < 40, "clearing the preview must remove the trace");
+}
+
 void test_histogram_resize_keeps_counts() {
   ScopeWindow scope{ScopeWindow::Type::Histogram, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
   scope.set_roi({0, 0, 320, 240});
@@ -196,6 +276,7 @@ int main() {
     test_resize();
     test_histogram_percent_tick_labels();
     test_histogram_resize_keeps_counts();
+    test_vectorscope_resize_keeps_trace();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());

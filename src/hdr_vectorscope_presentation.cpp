@@ -47,14 +47,25 @@ void HdrVectorscopePresentation::apply(hdr_scope_job::NativeHdrVectorscopeResult
   if (!result.ok || !result.vectorscope_data_valid) {
     return;
   }
-  vectorscope_data_ = result.vectorscope_data;
+  const bool data_same = vectorscope_data_valid_ && hdr_vectorscope::vectorscope_data_equal(vectorscope_data_, result.vectorscope_data);
+  const bool labels_same = left_unavailable_reason_ == result.vectorscope_data.left.unavailable_reason && right_unavailable_reason_ == result.vectorscope_data.right.unavailable_reason;
+  const bool title_same = title_suffix_ == result.title_suffix;
+  if (data_same && labels_same && title_same) {
+    request_repaint();
+    return;
+  }
+  vectorscope_data_ = std::move(result.vectorscope_data);
   vectorscope_data_valid_ = true;
   title_suffix_ = std::move(result.title_suffix);
   left_unavailable_reason_ = vectorscope_data_.left.unavailable_reason;
   right_unavailable_reason_ = vectorscope_data_.right.unavailable_reason;
-  raster_cache_valid_ = false;
-  texture_upload_pending_ = true;
-  labels_.reset();
+  if (!data_same) {
+    raster_cache_valid_ = false;
+    texture_upload_pending_ = true;
+  }
+  if (!labels_same) {
+    labels_.reset();
+  }
   request_repaint();
 }
 
