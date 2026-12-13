@@ -54,6 +54,9 @@ int bin_index_from_grid(int cb, int cr);
 // Contiguous span on one RGB48 row; outputs bin indices (projection only, no scatter).
 int project_rgb48_span_to_bin_indices(const uint16_t* row, int x0, int count, uint32_t* out_bins);
 
+// SoA Table 6 projection used by the accumulation hot path (tests may compare to an independent oracle).
+void project_rgb48_batch_table6(const uint16_t* rs, const uint16_t* gs, const uint16_t* bs, int count, uint32_t* out_bins);
+
 bool pane_vectorscope_eligible(const AVFrame& frame);
 std::string unsupported_pane_reason(const AVFrame& frame);
 

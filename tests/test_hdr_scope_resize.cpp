@@ -143,22 +143,50 @@ void test_histogram_percent_tick_labels() {
   }
 }
 
-int max_vectorscope_trace(SDL_Surface* surface) {
-  int max_v = 0;
-  const int x0 = surface->w / 8;
-  const int x1 = surface->w / 2 - surface->w / 16;
-  const int y0 = surface->h / 6;
-  const int y1 = surface->h - surface->h / 6;
+struct VectorscopePixelCounts {
+  int density_trace{0};
+  int green_marker{0};
+};
+
+VectorscopePixelCounts count_vectorscope_pixels(SDL_Surface* surface, const int pane_index) {
+  VectorscopePixelCounts counts;
+  const int pane_x0 = pane_index * surface->w / 2;
+  const int pane_x1 = pane_x0 + surface->w / 2;
+  const int y0 = surface->h / 8;
+  const int y1 = surface->h - surface->h / 8;
   for (int y = y0; y < y1; ++y) {
-    for (int x = x0; x < x1; ++x) {
+    for (int x = pane_x0 + 8; x < pane_x1 - 8; ++x) {
       Uint8 r = 0, g = 0, b = 0;
       if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
         continue;
       }
-      const int v = std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
-      if (v > 40 && v != 153) {
-        max_v = std::max(max_v, v);
+      if (g > 170 && r < 40 && b < 120) {
+        ++counts.green_marker;
       }
+      const bool density_pixel = (r > 140 && g > 140 && b >= r) || (r > 80 && r == g && b > r);
+      const bool graticule_pixel = r == 120 && g == 120 && b == 120;
+      if (density_pixel && !graticule_pixel) {
+        ++counts.density_trace;
+      }
+    }
+  }
+  return counts;
+}
+
+int max_vectorscope_brightness(SDL_Surface* surface, const int pane_index) {
+  int max_v = 0;
+  const int pane_x0 = pane_index * surface->w / 2;
+  const int pane_x1 = pane_x0 + surface->w / 2;
+  for (int y = surface->h / 6; y < surface->h - surface->h / 6; ++y) {
+    for (int x = pane_x0 + 8; x < pane_x1 - 8; ++x) {
+      Uint8 r = 0, g = 0, b = 0;
+      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+        continue;
+      }
+      if (g > 170 && r < 40 && b < 120) {
+        continue;
+      }
+      max_v = std::max(max_v, std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)}));
     }
   }
   return max_v;
@@ -175,16 +203,27 @@ void test_vectorscope_resize_keeps_counts() {
   result.vectorscope_data_valid = true;
   result.left_trc = AVCOL_TRC_SMPTE2084;
   result.right_trc = AVCOL_TRC_SMPTE2084;
-  result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
-  result.vectorscope_data.left.ensure_bins();
-  result.vectorscope_data.left.valid_total = 256;
-  result.vectorscope_data.left.bins[hdr_vectorscope::bin_index_from_grid(128, 128)] = 256;
-  result.vectorscope_data.right = result.vectorscope_data.left;
+  const auto fill_density_grid = [](hdr_vectorscope::PaneVectorscope& pane) {
+    pane.availability = hdr_vectorscope::PaneAvailability::Supported;
+    pane.ensure_bins();
+    pane.valid_total = 0;
+    for (int cr = 0; cr < hdr_vectorscope::kAxisBins; cr += 8) {
+      for (int cb = 0; cb < hdr_vectorscope::kAxisBins; cb += 8) {
+        const size_t idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(cb, cr));
+        pane.bins[idx] = 4000;
+        pane.valid_total += 4000;
+      }
+    }
+  };
+  fill_density_grid(result.vectorscope_data.left);
+  fill_density_grid(result.vectorscope_data.right);
   scope.apply_native_hdr_vectorscope_result(std::move(result));
   scope.render();
   std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> before{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(before != nullptr, "read vectorscope renderer");
-  check(max_vectorscope_trace(before.get()) > 80, "vectorscope trace must be visible");
+  const auto before_counts = count_vectorscope_pixels(before.get(), 0);
+  check(max_vectorscope_brightness(before.get(), 0) > 120, "vectorscope density must render brightly excluding green markers");
+  check(before_counts.density_trace > before_counts.green_marker, "density trace must outweigh green BT.2111 markers");
 
   SDL_Event event{};
   event.type = SDL_EVENT_WINDOW_RESIZED;
@@ -196,7 +235,9 @@ void test_vectorscope_resize_keeps_counts() {
   scope.render();
   std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> after{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(after != nullptr, "read resized vectorscope");
-  check(max_vectorscope_trace(after.get()) > 80, "resize must redraw vectorscope counts without rescanning");
+  const auto after_counts = count_vectorscope_pixels(after.get(), 0);
+  check(max_vectorscope_brightness(after.get(), 0) > 120, "resize must keep bright density without rescanning");
+  check(after_counts.density_trace > after_counts.green_marker, "resize must keep density stronger than markers");
 }
 
 void test_histogram_resize_keeps_counts() {

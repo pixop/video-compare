@@ -130,6 +130,56 @@ void test_close_one_scope_while_paused_keeps_survivor_preview() {
   av_frame_free(&right);
 }
 
+void test_vectorscope_in_flight_close_drops_stale_preview() {
+  ScopesConfig config{};
+  config.vectorscope = true;
+  ScopeManager manager(config, true, 0, true);
+  VideoFrameBufferPool pool;
+  constexpr int dim = 1536;
+  AVFrame* left = make_rgb48(pool, dim, dim, 41);
+  AVFrame* right = make_rgb48(pool, dim, dim, 41);
+  const std::string left_key = FrameMetadata::require_key(left);
+  const std::string right_key = FrameMetadata::require_key(right);
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, dim, dim, dim, dim, {0, 0, dim, dim}, config.width / 2, config.height, left_key, right_key, 100.0F),
+        "submit large vectorscope job");
+  check(!manager.request_toggle(ScopeWindow::Type::Vectorscope), "close vectorscope before polling completes job");
+  manager.wait_all();
+  check(manager.request_toggle(ScopeWindow::Type::Vectorscope), "reopen vectorscope");
+  for (int attempt = 0; attempt < 80; ++attempt) {
+    const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    manager.poll_native_hdr_waveform_ready(left_key, right_key, false, now_us);
+    manager.render_native_hdr_waveform_if_needed();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "superseded in-flight F2 job must not populate reopened window");
+  av_frame_free(&left);
+  av_frame_free(&right);
+}
+
+void test_vectorscope_close_reopen_drops_stale_preview() {
+  ScopesConfig config{};
+  config.vectorscope = true;
+  ScopeManager manager(config, true, 0, true);
+  VideoFrameBufferPool pool;
+  AVFrame* left = make_rgb48(pool, 64, 64, 30);
+  AVFrame* right = make_rgb48(pool, 64, 64, 30);
+  const std::string left_key = FrameMetadata::require_key(left);
+  const std::string right_key = FrameMetadata::require_key(right);
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 64, 64, 64, 64, {0, 0, 64, 64}, config.width / 2, config.height, left_key, right_key, 100.0F), "submit");
+  poll_until_applied(manager, left_key, right_key, false, false, true);
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "preview after first job");
+  check(!manager.request_toggle(ScopeWindow::Type::Vectorscope), "close vectorscope");
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "destroyed window has no preview");
+  check(manager.request_toggle(ScopeWindow::Type::Vectorscope), "reopen vectorscope");
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "reopened window must not inherit stale preview");
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 64, 64, 64, 64, {0, 0, 64, 64}, config.width / 2, config.height, left_key, right_key, 100.0F), "resubmit after reopen");
+  poll_until_applied(manager, left_key, right_key, false, false, true);
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "preview after fresh job");
+  manager.wait_all();
+  av_frame_free(&left);
+  av_frame_free(&right);
+}
+
 void test_vectorscope_preview_and_survivor_resubmit() {
   ScopesConfig config{};
   config.vectorscope = true;
@@ -170,6 +220,8 @@ int main() {
     test_no_worker_until_valid_submit();
     test_close_one_scope_while_paused_keeps_survivor_preview();
     test_vectorscope_preview_and_survivor_resubmit();
+    test_vectorscope_in_flight_close_drops_stale_preview();
+    test_vectorscope_close_reopen_drops_stale_preview();
     std::cout << "OK test_hdr_scope_manager_lifecycle\n";
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

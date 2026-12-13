@@ -1,33 +1,49 @@
 # HDR BT.2020 vectorscope CPU benchmark
 
-Methodology matches `docs/benchmark_hdr_histogram.md` where noted. Run locally:
+Run locally:
 
 ```bash
 make SDL3_PREFIX=/tmp/video-compare-sdl3-prefix tests/test_hdr_vectorscope
 tests/test_hdr_vectorscope --benchmark
+tests/test_hdr_vectorscope --contention   # ~27s, FP16 stage_region + scope cadence
 ```
 
-## Host and flags (reference run)
+## Host and flags (reference)
 
 - Linux x86_64, 24 hardware threads reported
-- Shipping test build: `g++ 13.3.0`, `-Ofast -std=c++14` (see `tests/tests.mk`)
-- Full-frame ROI on **3840×2160** RGB48 BT.2020 PQ and HLG panes; varied chroma fills (deterministic seeds 1/2)
-- Warmups: 2; timed repeats: 5 (median/spread reported by the test harness)
-- Baseline: `accumulate_pane_vectorscope_serial_row_scan` (both panes)
-- Candidate: `accumulate_pane_vectorscope_optimized` (RowWorkers, ≤4 workers, ≤½ HC)
+- Test binary: `g++ 13.3.0`, `-Ofast -std=c++14`
+- ROI: full **3840×2160** BT.2020 RGB48 per pane
+- Warmups: 2; timed repeats: 5 (median/spread)
+- Serial: `accumulate_pane_vectorscope_serial_row_scan` (both panes)
+- Optimized: `accumulate_pane_vectorscope_optimized` (RowWorkers, ≤4 workers, ≤½ HC)
 
-### Example timings (median μs, both panes, clearing + dispatch + reduction)
+### Paired varied-chroma and neutral collision (median μs, both panes)
 
-| Scene | Serial | Optimized | Neutral 4K collision (optimized, one pane) |
-|-------|--------|-----------|-----------------------------------------------|
-| PQ varied chroma | ~59k | ~16k | ~9–11k |
-| HLG varied chroma | ~59k | ~16k | ~9–11k |
+Latest run on this host (`compiler=13.3.0`, `hc=24`):
 
-Playback staging contention (no scopes vs F2 vs F1+F2+F3 under concurrent FP16 `stage_region`) follows the histogram harness in `tests/test_hdr_luminance_histogram --contention`; run the same window with vectorscope windows open in the app or extend the vectorscope test binary analogously before release.
+| Fill | serial_median_us | optimized_median_us | neutral_serial_median_us | neutral_optimized_median_us |
+|------|------------------|---------------------|--------------------------|-----------------------------|
+| PQ 3840×2160 | 66071 | 18061 | 74804 | 19233 |
+| HLG 3840×2160 | 66720 | 17756 | 73897 | 19115 |
+
+### Playback contention (`--contention`)
+
+3s window, 250ms scope cadence, concurrent FP16 `stage_region` on both 4K panes. Modes: `staging_only`, `F2` (vectorscope only), `F1+F2+F3` (histogram + waveform + vectorscope). Staging measures CPU FP16 upload contention only, not panel HDR output.
+
+| Mode | vectorscope | pairs_per_s | staging_p95_us | scope_jobs | scope_median_us |
+|------|-------------|-------------|----------------|------------|-----------------|
+| staging_only | serial | 190.6 | 5614 | 12 | 0 |
+| F2 | serial | 188.7 | 5699 | 12 | 91465 |
+| F1+F2+F3 | serial | 173.8 | 7595 | 7 | 410952 |
+| staging_only | parallel | 183.0 | 7265 | 12 | 0 |
+| F2 | parallel | 189.8 | 5873 | 12 | 33722 |
+| F1+F2+F3 | parallel | 169.9 | 7702 | 12 | 212679 |
+
+Incremental F2 (parallel vs staging_only): ~190 pairs/s versus ~183–190 pairs/s; scope job median ~34 ms with parallel RowWorkers versus ~91 ms serial under the same staging load. F1+F2+F3 serial path completes fewer scope jobs in the window because luminance scopes dominate CPU.
 
 ## Compiler vectorization (`hdr_vectorscope.cpp`)
 
-Optimized probe (not the debug `make` default):
+Probe build (same flags as above):
 
 ```bash
 g++ -std=c++14 -Ofast -march=x86-64 -mtune=generic \
@@ -35,13 +51,13 @@ g++ -std=c++14 -Ofast -march=x86-64 -mtune=generic \
   -c src/hdr_vectorscope.cpp -fopt-info-vec-optimized -fopt-info-vec-missed
 ```
 
-GCC **13.3.0** on x86_64 generic:
+GCC **13.3.0** x86_64 generic:
 
-| Loop | Location | Result |
-|------|----------|--------|
-| RGB48 deinterleave to SoA (`rs`/`gs`/`bs`) | `project_rgb48_span_to_bin_indices_internal` | **Vectorized** (4-byte vectors) |
-| Table 6 bin index (`project_rgb48_batch_table6`) | fixed-point `int64` chroma | **Not vectorized** (`int64` division / unsupported widened ops) |
-| Density scatter (`scatter_bins`) | indexed `++bins[]` | **Not vectorized** (irregular gathers; collision-safe by design) |
-| Worker reduction (`merge_pane_vectorscope`) | `uint64_t` add | **Vectorized** (16-byte vectors) |
+| Loop | Result |
+|------|--------|
+| RGB48 deinterleave → SoA (`project_rgb48_span_to_bin_indices_internal`) | **Vectorized** (4-byte vectors) |
+| Table 6 chroma math (`project_rgb48_batch_table6` first loop: float Y′/Cb/Cr) | **Vectorized** (8- and 16-byte vectors) |
+| Table 6 round/clamp/bin index (second loop in `project_rgb48_batch_table6`) | Scalar (`nearbyint`/branchy clamp) |
+| `scatter_bins` indexed increments | Scalar (irregular gathers; collision-safe) |
 
-Portable path: SoA gather + scalar Table 6 projection + scalar scatter; parallelism comes from RowWorkers on 4K rows, not SIMD on scatter.
+`tests/test_hdr_vectorscope` verifies `project_rgb48_batch_table6` against an independent float oracle (`test_batch_table6_matches_oracle`).

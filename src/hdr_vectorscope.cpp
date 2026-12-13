@@ -12,8 +12,6 @@
 
 namespace hdr_vectorscope {
 
-void project_rgb48_batch_table6(const uint16_t* rs, const uint16_t* gs, const uint16_t* bs, int count, uint32_t* out_bins);
-
 namespace {
 
 constexpr float kNorm = 1.0F / 65535.0F;
@@ -257,7 +255,7 @@ int effective_vectorscope_row_workers(int sample_rows, int sample_width, int for
     return 1;
   }
   if (force_row_workers >= 2) {
-    return std::min(force_row_workers, kMaxVectorscopeRowWorkers);
+    return std::max(1, std::min({force_row_workers, kMaxVectorscopeRowWorkers, sample_rows}));
   }
   const unsigned int hc = std::thread::hardware_concurrency();
   if (hc == 0U) {
@@ -380,28 +378,42 @@ void reset_pane_for_frame(const AVFrame& frame, PaneVectorscope& out) {
 }  // namespace
 
 void project_rgb48_batch_table6(const uint16_t* rs, const uint16_t* gs, const uint16_t* bs, const int count, uint32_t* out_bins) {
-  constexpr int64_t kCbDen = 65535LL * 18814LL;
-  constexpr int64_t kCrDen = 65535LL * 14746LL;
-  const auto clamp_bin = [](int v) {
-    if (v < 0) {
-      return 0;
-    }
-    if (v > kAxisBins - 1) {
-      return kAxisBins - 1;
-    }
-    return v;
-  };
+  constexpr float kInv = 1.0F / 65535.0F;
+  constexpr float kYr = 0.2627F;
+  constexpr float kYg = 0.6780F;
+  constexpr float kYb = 0.0593F;
+  constexpr float kCbDiv = 1.8814F;
+  constexpr float kCrDiv = 1.4746F;
+  float cb_axis[kProjectionBatch];
+  float cr_axis[kProjectionBatch];
+  for (int offset = 0; offset < count;) {
+    const int chunk = std::min(count - offset, kProjectionBatch);
 #pragma GCC ivdep
-  for (int i = 0; i < count; ++i) {
-    const int64_t r = rs[i];
-    const int64_t g = gs[i];
-    const int64_t b = bs[i];
-    const int64_t y_num = 2627 * r + 6780 * g + 593 * b;
-    const int64_t cb_num = (b * 10000 - y_num) * 256;
-    const int64_t cr_num = (r * 10000 - y_num) * 256;
-    const int grid_cb = clamp_bin(static_cast<int>((cb_num + (cb_num >= 0 ? kCbDen / 2 : -kCbDen / 2)) / kCbDen + 128));
-    const int grid_cr = clamp_bin(static_cast<int>(128 - ((cr_num + (cr_num >= 0 ? kCrDen / 2 : -kCrDen / 2)) / kCrDen)));
-    out_bins[i] = static_cast<uint32_t>(grid_cb + grid_cr * kAxisBins);
+    for (int i = 0; i < chunk; ++i) {
+      const float rf = static_cast<float>(rs[offset + i]) * kInv;
+      const float gf = static_cast<float>(gs[offset + i]) * kInv;
+      const float bf = static_cast<float>(bs[offset + i]) * kInv;
+      const float y = kYr * rf + kYg * gf + kYb * bf;
+      cb_axis[i] = 128.0F + 256.0F * ((bf - y) / kCbDiv);
+      cr_axis[i] = 128.0F - 256.0F * ((rf - y) / kCrDiv);
+    }
+#pragma GCC ivdep
+    for (int i = 0; i < chunk; ++i) {
+      int grid_cb = static_cast<int>(std::nearbyint(cb_axis[i]));
+      int grid_cr = static_cast<int>(std::nearbyint(cr_axis[i]));
+      if (grid_cb < 0) {
+        grid_cb = 0;
+      } else if (grid_cb > kAxisBins - 1) {
+        grid_cb = kAxisBins - 1;
+      }
+      if (grid_cr < 0) {
+        grid_cr = 0;
+      } else if (grid_cr > kAxisBins - 1) {
+        grid_cr = kAxisBins - 1;
+      }
+      out_bins[offset + i] = static_cast<uint32_t>(grid_cb + grid_cr * kAxisBins);
+    }
+    offset += chunk;
   }
 }
 

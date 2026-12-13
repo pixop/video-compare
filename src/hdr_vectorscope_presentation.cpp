@@ -212,10 +212,8 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
 
     const hdr_vectorscope::PaneVectorscope& pane = (side == 0) ? vectorscope_data_.left : vectorscope_data_.right;
     const hdr_vectorscope::PanePlotGeometry plot_geom = hdr_vectorscope::pane_plot_geometry(texture_width_ / 2, texture_height_);
-    const float plot_scale_x = dst_w / static_cast<float>(plot_geom.plot_w);
-    const float plot_scale_y = dst_h / static_cast<float>(texture_height_);
-    const float plot_origin_x = dst.x + (static_cast<float>(plot_geom.plot_x) - source_gutter) * plot_scale_x;
-    const float plot_origin_y = dst.y + static_cast<float>(plot_geom.plot_y) * plot_scale_y;
+    const float pane_left = pane_x + gutter;
+    const float pane_right = pane_left + plot_dst_w;
 
     const auto draw_label = [&](const LabelTexture& label, const float left, const float top) {
       const SDL_FRect rect{std::round(left), std::round(top), static_cast<float>(label->w), static_cast<float>(label->h)};
@@ -231,18 +229,25 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
         labels_->unavailable_text[side] = reason;
       }
       const LabelTexture& reason_label = labels_->unavailable_labels[side];
-      draw_label(reason_label, pane_x + gutter + (plot_dst_w - reason_label->w) / 2.0F, h / 2.0F - reason_label->h / 2.0F);
+      const float reason_w = static_cast<float>(reason_label->w);
+      const float reason_x = pane_left + std::max(0.0F, (plot_dst_w - std::min(reason_w, plot_dst_w - pad)) / 2.0F);
+      draw_label(reason_label, reason_x, h / 2.0F - reason_label->h / 2.0F);
     } else if (pane.valid_total == 0 && labels_->no_samples) {
-      draw_label(labels_->no_samples, pane_x + gutter + (plot_dst_w - labels_->no_samples->w) / 2.0F, h / 2.0F - labels_->no_samples->h / 2.0F);
+      draw_label(labels_->no_samples, pane_left + (plot_dst_w - labels_->no_samples->w) / 2.0F, h / 2.0F - labels_->no_samples->h / 2.0F);
     } else if (hdr_metadata::is_native_comparison_transfer(trc)) {
       const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
       for (size_t i = 0; i < markers.size(); ++i) {
         const int px = (markers[i].cb * std::max(0, plot_geom.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
         const int py = (markers[i].cr * std::max(0, plot_geom.plot_h - 1)) / (hdr_vectorscope::kAxisBins - 1);
-        const float lx = plot_origin_x + static_cast<float>(px) * plot_scale_x + 4.0F;
-        const float ly = plot_origin_y + static_cast<float>(py) * plot_scale_y - static_cast<float>(labels_->side_markers[side][i]->h) - 2.0F;
+        const float bitmap_x = static_cast<float>(plot_geom.plot_x + px);
+        const float bitmap_y = static_cast<float>(plot_geom.plot_y + py);
+        const float lx = dst.x + (bitmap_x - source_gutter) * plot_uniform_scale + 4.0F;
+        const float ly = dst.y + bitmap_y * plot_uniform_scale - static_cast<float>(labels_->side_markers[side][i]->h) - 2.0F;
         if (labels_->side_markers[side][i]) {
-          draw_label(labels_->side_markers[side][i], lx, std::max(pad, ly));
+          const float label_w = static_cast<float>(labels_->side_markers[side][i]->w);
+          const float clamped_lx = std::min(std::max(lx, pane_left), pane_right - label_w - pad);
+          const float clamped_ly = std::max(pad, std::min(ly, h - pad - static_cast<float>(labels_->side_markers[side][i]->h)));
+          draw_label(labels_->side_markers[side][i], clamped_lx, clamped_ly);
         }
       }
     }
