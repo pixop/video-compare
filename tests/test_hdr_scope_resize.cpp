@@ -491,29 +491,45 @@ int label_surface_width(TTF_Font* font, const char* text, const SDL_Color color)
   return surface ? surface->w : 0;
 }
 
-bool output_has_tinted_ink(const Uint8 r, const Uint8 g, const Uint8 b, const SDL_Color target) {
-  const int luma = std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
-  if (luma < 10) {
-    return false;
-  }
-  const int tol = 58;
-  return std::abs(static_cast<int>(r) - static_cast<int>(target.r)) <= tol && std::abs(static_cast<int>(g) - static_cast<int>(target.g)) <= tol && std::abs(static_cast<int>(b) - static_cast<int>(target.b)) <= tol;
+struct TextureDeleter {
+  void operator()(SDL_Texture* texture) const { SDL_DestroyTexture(texture); }
+};
+using ScopedTexture = std::unique_ptr<SDL_Texture, TextureDeleter>;
+
+std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> render_composited_label_reference(SDL_Renderer* renderer, TTF_Font* font, const char* text, const SDL_Color color) {
+  const auto blended = render_label_surface(font, text, color);
+  check(blended != nullptr, "render label for composited glyph reference");
+  const int w = blended->w;
+  const int h = blended->h;
+  ScopedTexture target{SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, w, h)};
+  check(target != nullptr, "create glyph reference render target");
+  SDL_Texture* prior_target = SDL_GetRenderTarget(renderer);
+  check(SDL_SetRenderTarget(renderer, target.get()), "set glyph reference render target");
+  SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+  check(SDL_RenderClear(renderer), "clear glyph reference render target");
+  ScopedTexture label{SDL_CreateTextureFromSurface(renderer, blended.get())};
+  check(label != nullptr, "create glyph reference texture");
+  const SDL_FRect dst{0.0F, 0.0F, static_cast<float>(w), static_cast<float>(h)};
+  check(SDL_RenderTexture(renderer, label.get(), nullptr, &dst), "draw glyph reference texture");
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> composited{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(composited != nullptr, "read glyph reference render target before present");
+  check(SDL_SetRenderTarget(renderer, prior_target), "restore glyph reference render target");
+  check(composited->w == w && composited->h == h, "glyph reference surface size");
+  return composited;
 }
 
-bool output_matches_reference_ink(const Uint8 r, const Uint8 g, const Uint8 b, const Uint8 ref_r, const Uint8 ref_g, const Uint8 ref_b, const Uint8 ref_a) {
-  if (ref_a < 24) {
-    return true;
+bool output_matches_composited_ink(const Uint8 r, const Uint8 g, const Uint8 b, const Uint8 ref_r, const Uint8 ref_g, const Uint8 ref_b) {
+  const int ref_luma = std::max({static_cast<int>(ref_r), static_cast<int>(ref_g), static_cast<int>(ref_b)});
+  const int out_luma = std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
+  if (ref_luma < 8) {
+    return out_luma < 12;
   }
-  const int luma = std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
-  if (luma < 6) {
+  if (out_luma < 6) {
     return false;
   }
-  const int dr = static_cast<int>(r) - static_cast<int>(ref_r);
-  const int dg = static_cast<int>(g) - static_cast<int>(ref_g);
-  const int db = static_cast<int>(b) - static_cast<int>(ref_b);
-  const int dist_sq = dr * dr + dg * dg + db * db;
-  const int max_dist = 34 + (255 - static_cast<int>(ref_a)) / 4;
-  return dist_sq <= max_dist * max_dist;
+  constexpr int kTol = 5;
+  return std::abs(static_cast<int>(r) - static_cast<int>(ref_r)) <= kTol && std::abs(static_cast<int>(g) - static_cast<int>(ref_g)) <= kTol &&
+         std::abs(static_cast<int>(b) - static_cast<int>(ref_b)) <= kTol;
 }
 
 struct ReferenceGlyphProbe {
@@ -524,7 +540,7 @@ struct ReferenceGlyphProbe {
   PixelBox footprint;
 };
 
-ReferenceGlyphProbe probe_reference_glyph(SDL_Surface* output, SDL_Surface* reference, const int dest_x, const int dest_y, const int slot_x0, const int slot_y0, const int slot_x1, const int slot_y1, const SDL_Color target_color) {
+ReferenceGlyphProbe probe_reference_glyph(SDL_Surface* output, SDL_Surface* reference, const int dest_x, const int dest_y, const int slot_x0, const int slot_y0, const int slot_x1, const int slot_y1) {
   ReferenceGlyphProbe probe;
   if (!output || !reference) {
     return probe;
@@ -535,7 +551,11 @@ ReferenceGlyphProbe probe_reference_glyph(SDL_Surface* output, SDL_Surface* refe
       Uint8 ref_g = 0;
       Uint8 ref_b = 0;
       Uint8 ref_a = 0;
-      if (!SDL_ReadSurfacePixel(reference, x, y, &ref_r, &ref_g, &ref_b, &ref_a) || ref_a < 24) {
+      if (!SDL_ReadSurfacePixel(reference, x, y, &ref_r, &ref_g, &ref_b, &ref_a)) {
+        continue;
+      }
+      const int ref_luma = std::max({static_cast<int>(ref_r), static_cast<int>(ref_g), static_cast<int>(ref_b)});
+      if (ref_luma < 8) {
         continue;
       }
       const int out_x = dest_x + x;
@@ -550,7 +570,7 @@ ReferenceGlyphProbe probe_reference_glyph(SDL_Surface* output, SDL_Surface* refe
       if (!SDL_ReadSurfacePixel(output, out_x, out_y, &out_r, &out_g, &out_b, nullptr)) {
         continue;
       }
-      if (output_matches_reference_ink(out_r, out_g, out_b, ref_r, ref_g, ref_b, ref_a) || output_has_tinted_ink(out_r, out_g, out_b, target_color)) {
+      if (output_matches_composited_ink(out_r, out_g, out_b, ref_r, ref_g, ref_b)) {
         ++probe.matched;
         grow_box(probe.footprint, out_x, out_y);
       }
@@ -559,7 +579,7 @@ ReferenceGlyphProbe probe_reference_glyph(SDL_Surface* output, SDL_Surface* refe
   return probe;
 }
 
-ReferenceGlyphProbe probe_reference_glyph_best_fit(SDL_Surface* output, SDL_Surface* reference, const int expect_x, const int expect_y, const int slot_x0, const int slot_y0, const int slot_x1, const int slot_y1, const SDL_Color target_color) {
+ReferenceGlyphProbe probe_reference_glyph_best_fit(SDL_Surface* output, SDL_Surface* reference, const int expect_x, const int expect_y, const int slot_x0, const int slot_y0, const int slot_x1, const int slot_y1) {
   ReferenceGlyphProbe best;
   if (!output || !reference) {
     return best;
@@ -570,7 +590,7 @@ ReferenceGlyphProbe probe_reference_glyph_best_fit(SDL_Surface* output, SDL_Surf
   const int max_dy = std::max(min_dy, std::min(slot_y1 - reference->h + 1, expect_y + 2));
   for (int dest_y = min_dy; dest_y <= max_dy; ++dest_y) {
     for (int dest_x = min_dx; dest_x <= max_dx; ++dest_x) {
-      ReferenceGlyphProbe candidate = probe_reference_glyph(output, reference, dest_x, dest_y, slot_x0, slot_y0, slot_x1, slot_y1, target_color);
+      ReferenceGlyphProbe candidate = probe_reference_glyph(output, reference, dest_x, dest_y, slot_x0, slot_y0, slot_x1, slot_y1);
       if (candidate.matched > best.matched) {
         candidate.dest_x = dest_x;
         candidate.dest_y = dest_y;
@@ -721,11 +741,10 @@ void check_pane_reference_glyphs(SDL_Renderer* renderer, SDL_Surface* surface, c
   const auto font = open_scope_label_font(renderer);
   const char* legend_text = trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG75" : "PQ58";
   const SDL_Color legend_color{200, 220, 200, 255};
-  const auto legend_ref = render_label_surface(font.get(), legend_text, legend_color);
-  check(legend_ref != nullptr, "render PQ58/HLG75 legend reference");
+  const auto legend_ref = render_composited_label_reference(renderer, font.get(), legend_text, legend_color);
   const TextDrawSlot legend_slot = legend_draw_slot(renderer, surface, pane_index, font.get(), trc, legend_ref->w, legend_ref->h);
   const ReferenceGlyphProbe legend_probe = probe_reference_glyph_best_fit(surface, legend_ref.get(), legend_slot.dest_x, legend_slot.dest_y, legend_slot.slot_x0, legend_slot.slot_y0, legend_slot.slot_x1,
-                                                                             legend_slot.slot_y1, legend_color);
+                                                                             legend_slot.slot_y1);
   const int legend_required = std::max(8, legend_probe.ref_ink / 3);
   check(legend_probe.ref_ink >= 8, "PQ58/HLG75 legend reference must have readable ink");
   if (legend_probe.matched < legend_required) {
@@ -737,11 +756,10 @@ void check_pane_reference_glyphs(SDL_Renderer* renderer, SDL_Surface* surface, c
   const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
   std::array<PixelBox, 6> boxes{};
   for (size_t i = 0; i < boxes.size(); ++i) {
-    const auto marker_ref = render_label_surface(font.get(), markers[i].label, marker_colors[i]);
-    check(marker_ref != nullptr, "render BT.2111 target ID reference");
+    const auto marker_ref = render_composited_label_reference(renderer, font.get(), markers[i].label, marker_colors[i]);
     const TextDrawSlot marker_slot = footer_marker_draw_slot(renderer, surface, pane_index, font.get(), i, marker_colors[i], markers[i].label, marker_ref->w);
     const ReferenceGlyphProbe marker_probe = probe_reference_glyph_best_fit(surface, marker_ref.get(), marker_slot.dest_x, marker_slot.dest_y, marker_slot.slot_x0, marker_slot.slot_y0, marker_slot.slot_x1,
-                                                                             marker_slot.slot_y1, marker_colors[i]);
+                                                                             marker_slot.slot_y1);
     const int marker_required = std::max(6, marker_probe.ref_ink / 3);
     boxes[i] = marker_probe.footprint;
     check(marker_probe.ref_ink >= 6, "BT.2111 target ID reference must have readable ink");
