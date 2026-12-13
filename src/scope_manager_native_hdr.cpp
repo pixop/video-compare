@@ -114,6 +114,22 @@ bool ScopeManager::native_hdr_scope_worker_in_flight() const {
   return native_hdr_slot_->in_flight_;
 }
 
+uint64_t ScopeManager::native_hdr_scope_in_flight_job_epoch() const {
+  if (!native_hdr_slot_) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
+  return native_hdr_slot_->in_flight_ ? native_hdr_slot_->in_flight_job_epoch_ : 0;
+}
+
+bool ScopeManager::native_hdr_scope_last_job_finished_unpublished(const uint64_t expected_epoch) const {
+  if (!native_hdr_slot_) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
+  return native_hdr_slot_->last_finished_job_epoch_ == expected_epoch && !native_hdr_slot_->last_finished_job_published_;
+}
+
 void ScopeManager::wait_native_hdr_scope_worker_idle() {
   if (!native_hdr_slot_) {
     return;
@@ -188,6 +204,7 @@ void ScopeManager::native_hdr_waveform_worker_main() {
       }
       job = std::move(slot->pending_);
       slot->in_flight_ = true;
+      slot->in_flight_job_epoch_ = job ? job->epoch : 0;
     }
     if (!job) {
       continue;
@@ -237,8 +254,12 @@ void ScopeManager::native_hdr_waveform_worker_main() {
     {
       std::lock_guard<std::mutex> lk(slot->mutex_);
       slot->in_flight_ = false;
+      slot->in_flight_job_epoch_ = 0;
       const uint64_t live_epoch = native_hdr_epoch_.load(std::memory_order_relaxed);
-      if (hdr_scope_job::should_publish_native_hdr_result(job_epoch, live_epoch, any_ok)) {
+      const bool publish = hdr_scope_job::should_publish_native_hdr_result(job_epoch, live_epoch, any_ok);
+      slot->last_finished_job_epoch_ = job_epoch;
+      slot->last_finished_job_published_ = publish;
+      if (publish) {
         slot->completed_ = std::move(result);
         slot->completed_ready_ = true;
       }

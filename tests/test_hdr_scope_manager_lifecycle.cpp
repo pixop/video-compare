@@ -151,8 +151,11 @@ void test_vectorscope_in_flight_close_drops_stale_preview() {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   check(saw_in_flight, "vectorscope job must dequeue before close invalidates epoch");
+  const uint64_t in_flight_epoch = manager.native_hdr_scope_in_flight_job_epoch();
+  check(in_flight_epoch != 0, "in-flight job epoch must be visible");
   check(!manager.request_toggle(ScopeWindow::Type::Vectorscope), "close vectorscope during in-flight work");
   manager.wait_native_hdr_scope_worker_idle();
+  check(manager.native_hdr_scope_last_job_finished_unpublished(in_flight_epoch), "invalidated in-flight job must finish unpublished");
   check(manager.request_toggle(ScopeWindow::Type::Vectorscope), "reopen vectorscope");
   for (int attempt = 0; attempt < 80; ++attempt) {
     const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();

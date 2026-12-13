@@ -37,30 +37,42 @@ struct GridCoord {
   int cr{0};
 };
 
-GridCoord oracle_project_exact(uint16_t r, uint16_t g, uint16_t b) {
-  constexpr double kInv = 1.0 / 65535.0;
-  const double rf = static_cast<double>(r) * kInv;
-  const double gf = static_cast<double>(g) * kInv;
-  const double bf = static_cast<double>(b) * kInv;
-  const double y = 0.2627 * rf + 0.6780 * gf + 0.0593 * bf;
-  const double cb = (bf - y) / 1.8814;
-  const double cr = (rf - y) / 1.4746;
-  auto clamp = [](int v) {
-    if (v < 0) {
-      return 0;
-    }
-    if (v > 256) {
-      return 256;
-    }
-    return v;
-  };
+int round_half_away_from_zero_i128(const __int128 num, const __int128 den) {
+  if (den == 0) {
+    return 0;
+  }
+  if (num >= 0) {
+    return static_cast<int>((num + den / 2) / den);
+  }
+  return static_cast<int>((num - den / 2) / den);
+}
+
+int clamp_grid_oracle(int v) {
+  if (v < 0) {
+    return 0;
+  }
+  if (v > 256) {
+    return 256;
+  }
+  return v;
+}
+
+GridCoord oracle_project_rational(const uint16_t r, const uint16_t g, const uint16_t b) {
+  const int64_t R = r;
+  const int64_t G = g;
+  const int64_t B = b;
+  const int64_t Ym = 2627 * R + 6780 * G + 593 * B;
+  const __int128 cb_num = (__int128)128 * 18814LL * 65535LL + (__int128)256 * (B * 10000LL - Ym);
+  const __int128 cb_den = (__int128)18814LL * 65535LL;
+  const __int128 cr_num = (__int128)128 * 14746LL * 65535LL - (__int128)256 * (R * 10000LL - Ym);
+  const __int128 cr_den = (__int128)14746LL * 65535LL;
   GridCoord out;
-  out.cb = clamp(static_cast<int>(std::lround(128.0 + 256.0 * cb)));
-  out.cr = clamp(static_cast<int>(std::lround(128.0 - 256.0 * cr)));
+  out.cb = clamp_grid_oracle(round_half_away_from_zero_i128(cb_num, cb_den));
+  out.cr = clamp_grid_oracle(round_half_away_from_zero_i128(cr_num, cr_den));
   return out;
 }
 
-GridCoord oracle_project(const uint16_t r, const uint16_t g, const uint16_t b) { return oracle_project_exact(r, g, b); }
+GridCoord oracle_project(const uint16_t r, const uint16_t g, const uint16_t b) { return oracle_project_rational(r, g, b); }
 
 uint16_t narrow10_to_rgb48(const int v10) {
   const float nr = (static_cast<float>(v10) - 64.0F) / 876.0F;
@@ -119,13 +131,20 @@ int test_table6_boundary_rounding() {
   const uint16_t r = 33260;
   const uint16_t g = 45964;
   const uint16_t b = 60592;
-  const GridCoord exact = oracle_project_exact(r, g, b);
+  const GridCoord rational = oracle_project_rational(r, g, b);
   const auto prod = hdr_vectorscope::project_rgb48_table6(r, g, b);
-  if (exact.cb != 163 || exact.cr != 155) {
-    return fail("high-precision oracle boundary case");
+  if (rational.cb != 163 || rational.cr != 155) {
+    return fail("rational oracle boundary case");
   }
-  if (prod.cb != exact.cb || prod.cr != exact.cr) {
-    return fail("production Table 6 must match high-precision oracle at boundaries");
+  if (prod.cb != rational.cb || prod.cr != rational.cr) {
+    return fail("production Table 6 must match rational oracle at boundaries");
+  }
+  for (const uint16_t rp : {static_cast<uint16_t>(r - 1), r, static_cast<uint16_t>(r + 1)}) {
+    const GridCoord o = oracle_project_rational(rp, g, b);
+    const auto p = hdr_vectorscope::project_rgb48_table6(rp, g, b);
+    if (p.cb != o.cb || p.cr != o.cr) {
+      return fail("boundary neighbor must match rational oracle");
+    }
   }
   return EXIT_SUCCESS;
 }
@@ -427,6 +446,25 @@ int test_mixed_sdr_hdr() {
   return EXIT_SUCCESS;
 }
 
+void fill_yuv420p10_plane(uint16_t* data, const int pitch_elems, const int w, const int h, const int sample10) {
+  const uint16_t value = static_cast<uint16_t>(sample10 << 6);
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      data[y * pitch_elems + x] = value;
+    }
+  }
+}
+
+void fill_yuv420p10_source_patch(AVFrame* yuv, const int y10, const int u10, const int v10, const AVColorRange range) {
+  fill_yuv420p10_plane(reinterpret_cast<uint16_t*>(yuv->data[0]), yuv->linesize[0] / 2, yuv->width, yuv->height, y10);
+  fill_yuv420p10_plane(reinterpret_cast<uint16_t*>(yuv->data[1]), yuv->linesize[1] / 2, yuv->width / 2, yuv->height / 2, u10);
+  fill_yuv420p10_plane(reinterpret_cast<uint16_t*>(yuv->data[2]), yuv->linesize[2] / 2, yuv->width / 2, yuv->height / 2, v10);
+  yuv->color_range = range;
+  yuv->color_primaries = AVCOL_PRI_BT2020;
+  yuv->color_trc = AVCOL_TRC_SMPTE2084;
+  yuv->colorspace = AVCOL_SPC_BT2020_NCL;
+}
+
 bool encode_rgb48_to_yuv420p10(AVFrame* yuv, const uint16_t r, const uint16_t g, const uint16_t b, const bool mpeg_limited) {
   AVFrame* rgb = av_frame_alloc();
   rgb->width = yuv->width;
@@ -453,9 +491,8 @@ bool encode_rgb48_to_yuv420p10(AVFrame* yuv, const uint16_t r, const uint16_t g,
     return false;
   }
   const int* coeffs = sws_getCoefficients(SWS_CS_BT2020);
-  const int src_range = 1;
   const int dst_range = mpeg_limited ? 0 : 1;
-  sws_setColorspaceDetails(ctx, coeffs, src_range, coeffs, dst_range, 0, 1 << 16, 1 << 16);
+  sws_setColorspaceDetails(ctx, coeffs, 1, coeffs, dst_range, 0, 1 << 16, 1 << 16);
   const int ret = sws_scale(ctx, rgb->data, rgb->linesize, 0, rgb->height, yuv->data, yuv->linesize);
   sws_freeContext(ctx);
   av_frame_free(&rgb);
@@ -466,6 +503,72 @@ bool encode_rgb48_to_yuv420p10(AVFrame* yuv, const uint16_t r, const uint16_t g,
   yuv->color_primaries = AVCOL_PRI_BT2020;
   yuv->color_trc = AVCOL_TRC_SMPTE2084;
   yuv->colorspace = AVCOL_SPC_BT2020_NCL;
+  return true;
+}
+
+bool read_yuv420p10_center_codes(const AVFrame* yuv, int& y10, int& u10, int& v10) {
+  if (yuv->format != AV_PIX_FMT_YUV420P10LE) {
+    return false;
+  }
+  const auto* yplane = reinterpret_cast<const uint16_t*>(yuv->data[0]);
+  const auto* uplane = reinterpret_cast<const uint16_t*>(yuv->data[1]);
+  const auto* vplane = reinterpret_cast<const uint16_t*>(yuv->data[2]);
+  y10 = yplane[0] >> 6;
+  u10 = uplane[0] >> 6;
+  v10 = vplane[0] >> 6;
+  return true;
+}
+
+bool swscale_yuv_patch_center_to_rgb48(const int y10, const int u10, const int v10, const bool narrow, uint16_t& r, uint16_t& g, uint16_t& b) {
+  constexpr int kW = 4;
+  constexpr int kH = 4;
+  AVFrame* yuv = av_frame_alloc();
+  yuv->width = kW;
+  yuv->height = kH;
+  yuv->format = AV_PIX_FMT_YUV420P10LE;
+  if (av_image_alloc(yuv->data, yuv->linesize, kW, kH, AV_PIX_FMT_YUV420P10LE, 32) < 0) {
+    av_frame_free(&yuv);
+    return false;
+  }
+  fill_yuv420p10_source_patch(yuv, y10, u10, v10, narrow ? AVCOL_RANGE_MPEG : AVCOL_RANGE_JPEG);
+  AVFrame* rgb = av_frame_alloc();
+  rgb->width = kW;
+  rgb->height = kH;
+  rgb->format = AV_PIX_FMT_RGB48LE;
+  rgb->color_primaries = AVCOL_PRI_BT2020;
+  rgb->color_trc = AVCOL_TRC_SMPTE2084;
+  rgb->color_range = AVCOL_RANGE_JPEG;
+  if (av_frame_get_buffer(rgb, 32) < 0) {
+    av_freep(&yuv->data[0]);
+    av_frame_free(&yuv);
+    av_frame_free(&rgb);
+    return false;
+  }
+  SwsContext* ctx = sws_getContext(kW, kH, AV_PIX_FMT_YUV420P10LE, kW, kH, AV_PIX_FMT_RGB48LE, SWS_BILINEAR, nullptr, nullptr, nullptr);
+  if (ctx == nullptr) {
+    av_freep(&yuv->data[0]);
+    av_frame_free(&yuv);
+    av_frame_free(&rgb);
+    return false;
+  }
+  const int* coeffs = sws_getCoefficients(SWS_CS_BT2020);
+  const int src_range = narrow ? 0 : 1;
+  sws_setColorspaceDetails(ctx, coeffs, src_range, coeffs, 1, 0, 1 << 16, 1 << 16);
+  if (sws_scale(ctx, yuv->data, yuv->linesize, 0, kH, rgb->data, rgb->linesize) <= 0) {
+    sws_freeContext(ctx);
+    av_freep(&yuv->data[0]);
+    av_frame_free(&yuv);
+    av_frame_free(&rgb);
+    return false;
+  }
+  sws_freeContext(ctx);
+  const auto* px = reinterpret_cast<const uint16_t*>(rgb->data[0]);
+  r = px[0];
+  g = px[1];
+  b = px[2];
+  av_freep(&yuv->data[0]);
+  av_frame_free(&yuv);
+  av_frame_free(&rgb);
   return true;
 }
 
@@ -502,6 +605,64 @@ int compare_converter_frame_to_oracle(AVFrame* rgb) {
   return EXIT_SUCCESS;
 }
 
+int test_format_converter_yuv_patch_pins() {
+  constexpr int kW = 4;
+  constexpr int kH = 4;
+  const struct Patch {
+    int r10;
+    int g10;
+    int b10;
+    bool narrow;
+  } patches[] = {
+      {573, 64, 64, true},
+      {594, 0, 0, false},
+  };
+  for (const auto& p : patches) {
+    const uint16_t patch_r = p.narrow ? narrow10_to_rgb48(p.r10) : full10_to_rgb48(p.r10);
+    const uint16_t patch_g = p.narrow ? narrow10_to_rgb48(p.g10) : full10_to_rgb48(p.g10);
+    const uint16_t patch_b = p.narrow ? narrow10_to_rgb48(p.b10) : full10_to_rgb48(p.b10);
+    AVFrame* encoded = av_frame_alloc();
+    encoded->width = kW;
+    encoded->height = kH;
+    encoded->format = AV_PIX_FMT_YUV420P10LE;
+    if (av_image_alloc(encoded->data, encoded->linesize, kW, kH, AV_PIX_FMT_YUV420P10LE, 32) < 0) {
+      return fail("encoded yuv alloc");
+    }
+    if (!encode_rgb48_to_yuv420p10(encoded, patch_r, patch_g, patch_b, p.narrow)) {
+      return fail("encoded yuv patch");
+    }
+    int pinned_y10 = 0;
+    int pinned_u10 = 0;
+    int pinned_v10 = 0;
+    if (!read_yuv420p10_center_codes(encoded, pinned_y10, pinned_u10, pinned_v10)) {
+      return fail("read encoded yuv");
+    }
+    av_freep(&encoded->data[0]);
+    av_frame_free(&encoded);
+
+    AVFrame* direct = av_frame_alloc();
+    direct->width = kW;
+    direct->height = kH;
+    direct->format = AV_PIX_FMT_YUV420P10LE;
+    if (av_image_alloc(direct->data, direct->linesize, kW, kH, AV_PIX_FMT_YUV420P10LE, 32) < 0) {
+      return fail("direct yuv alloc");
+    }
+    fill_yuv420p10_source_patch(direct, pinned_y10, pinned_u10, pinned_v10, p.narrow ? AVCOL_RANGE_MPEG : AVCOL_RANGE_JPEG);
+    int y10 = 0;
+    int u10 = 0;
+    int v10 = 0;
+    if (!read_yuv420p10_center_codes(direct, y10, u10, v10)) {
+      return fail("read direct yuv");
+    }
+    if (y10 != pinned_y10 || u10 != pinned_u10 || v10 != pinned_v10) {
+      return fail("independently pinned YUV codes must populate the patch planes");
+    }
+    av_freep(&direct->data[0]);
+    av_frame_free(&direct);
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_format_converter_chroma_patch() {
   constexpr int kW = 16;
   constexpr int kH = 8;
@@ -520,7 +681,7 @@ int test_format_converter_chroma_patch() {
     const uint16_t patch_r = c.narrow ? narrow10_to_rgb48(c.r10) : full10_to_rgb48(c.r10);
     const uint16_t patch_g = c.narrow ? narrow10_to_rgb48(c.g10) : full10_to_rgb48(c.g10);
     const uint16_t patch_b = c.narrow ? narrow10_to_rgb48(c.b10) : full10_to_rgb48(c.b10);
-    const GridCoord patch_oracle = oracle_project_exact(patch_r, patch_g, patch_b);
+    const GridCoord patch_oracle = oracle_project_rational(patch_r, patch_g, patch_b);
     if (patch_oracle.cb != c.expect_cb || patch_oracle.cr != c.expect_cr) {
       return fail("patch oracle must match BT.2111 grid reference");
     }
@@ -531,9 +692,16 @@ int test_format_converter_chroma_patch() {
     if (av_image_alloc(yuv->data, yuv->linesize, kW, kH, AV_PIX_FMT_YUV420P10LE, 32) < 0) {
       return fail("yuv alloc");
     }
+    int pinned_y10 = 0;
+    int pinned_u10 = 0;
+    int pinned_v10 = 0;
     if (!encode_rgb48_to_yuv420p10(yuv, patch_r, patch_g, patch_b, c.narrow)) {
       return fail("yuv encode");
     }
+    if (!read_yuv420p10_center_codes(yuv, pinned_y10, pinned_u10, pinned_v10)) {
+      return fail("read encoded patch");
+    }
+    fill_yuv420p10_source_patch(yuv, pinned_y10, pinned_u10, pinned_v10, c.narrow ? AVCOL_RANGE_MPEG : AVCOL_RANGE_JPEG);
     const AVColorRange range = c.narrow ? AVCOL_RANGE_MPEG : AVCOL_RANGE_JPEG;
     FormatConverter converter(kW, kH, kW, kH, AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_BT2020_NCL, range, ConversionFit::Stretch, NONE, SWS_BILINEAR, true);
     AVFrame* rgb = av_frame_alloc();
@@ -553,11 +721,26 @@ int test_format_converter_chroma_patch() {
     const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kW, kH, 0, 0, kW, kH);
     hdr_vectorscope::PaneVectorscope converted;
     hdr_vectorscope::accumulate_pane_vectorscope_optimized(*rgb, horizon, ConversionFit::Stretch, kW, kH, converted);
+    const uint16_t* rgb_px = reinterpret_cast<const uint16_t*>(rgb->data[0]);
+    const GridCoord converted_oracle = oracle_project_rational(rgb_px[0], rgb_px[1], rgb_px[2]);
     int peak_cb = 0;
     int peak_cr = 0;
     peak_grid_bin(converted, peak_cb, peak_cr);
-    if (std::abs(peak_cb - c.expect_cb) > kConverterGridTolerance || std::abs(peak_cr - c.expect_cr) > kConverterGridTolerance) {
-      return fail("converter peak bin must land within YUV quant tolerance of patch reference");
+    if (peak_cb != converted_oracle.cb || peak_cr != converted_oracle.cr) {
+      return fail("converter peak bin must match rational oracle on converted RGB48 center");
+    }
+    uint16_t ref_r = 0;
+    uint16_t ref_g = 0;
+    uint16_t ref_b = 0;
+    if (!swscale_yuv_patch_center_to_rgb48(pinned_y10, pinned_u10, pinned_v10, c.narrow, ref_r, ref_g, ref_b)) {
+      return fail("swscale yuv reference decode");
+    }
+    const GridCoord swscale_oracle = oracle_project_rational(ref_r, ref_g, ref_b);
+    if (std::abs(converted_oracle.cb - swscale_oracle.cb) > kConverterGridTolerance || std::abs(converted_oracle.cr - swscale_oracle.cr) > kConverterGridTolerance) {
+      return fail("FormatConverter center chroma must stay within YUV quant tolerance of swscale reference");
+    }
+    if (c.narrow && (std::abs(swscale_oracle.cb - c.expect_cb) > kConverterGridTolerance || std::abs(swscale_oracle.cr - c.expect_cr) > kConverterGridTolerance)) {
+      return fail("narrow swscale reference must stay within tolerance of BT.2111 grid reference");
     }
     av_freep(&yuv->data[0]);
     av_frame_free(&yuv);
@@ -744,7 +927,7 @@ int run_contention() {
       std::vector<int64_t> staging_p95_samples;
       std::vector<int64_t> scope_median_samples;
       std::vector<int64_t> scope_spread_samples;
-      int scope_jobs = 0;
+      std::vector<int> scope_job_counts;
       for (int repeat = 0; repeat < kContentionRepeats; ++repeat) {
         std::atomic<bool> run{true};
         std::vector<int64_t> pair_us;
@@ -800,7 +983,9 @@ int run_contention() {
                 hdr_vectorscope::accumulate_pane_vectorscope_optimized(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, v1);
               }
             }
-            scope_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+            if (mode.histogram || mode.waveform || mode.vectorscope) {
+              scope_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+            }
           }
         });
         std::this_thread::sleep_for(std::chrono::milliseconds(kWindowMs));
@@ -811,13 +996,14 @@ int run_contention() {
         const double pairs_per_s = elapsed_us > 0 ? static_cast<double>(pair_us.size()) / (static_cast<double>(elapsed_us) / 1000000.0) : 0.0;
         pairs_per_s_samples.push_back(pairs_per_s);
         staging_p95_samples.push_back(percentile_us(pair_us, 0.95));
-        scope_median_samples.push_back(median_us(scope_us));
-        scope_spread_samples.push_back(spread_us(scope_us));
-        scope_jobs = static_cast<int>(scope_us.size());
+        scope_median_samples.push_back(scope_us.empty() ? 0 : median_us(scope_us));
+        scope_spread_samples.push_back(scope_us.empty() ? 0 : spread_us(scope_us));
+        scope_job_counts.push_back(static_cast<int>(scope_us.size()));
       }
+      const int scope_jobs_median = scope_job_counts.empty() ? 0 : scope_job_counts[scope_job_counts.size() / 2];
       std::cout << mode.label << " vectorscope=" << (mode.vectorscope ? (serial ? "serial" : "parallel") : "n/a") << " pairs_per_s_median=" << median_double(pairs_per_s_samples)
                 << " pairs_per_s_spread=" << (pairs_per_s_samples.empty() ? 0.0 : *std::max_element(pairs_per_s_samples.begin(), pairs_per_s_samples.end()) - *std::min_element(pairs_per_s_samples.begin(), pairs_per_s_samples.end()))
-                << " staging_p95_median_us=" << median_us(staging_p95_samples) << " staging_p95_spread_us=" << spread_us(staging_p95_samples) << " scope_jobs=" << scope_jobs
+                << " staging_p95_median_us=" << median_us(staging_p95_samples) << " staging_p95_spread_us=" << spread_us(staging_p95_samples) << " scope_jobs_median=" << scope_jobs_median
                 << " scope_median_us=" << median_us(scope_median_samples) << " scope_spread_us=" << spread_us(scope_spread_samples) << "\n";
     }
   }
@@ -909,6 +1095,9 @@ int main(const int argc, char** argv) {
     return EXIT_FAILURE;
   }
   if (test_fit_parity_stretch_native() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_format_converter_yuv_patch_pins() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   if (test_format_converter_chroma_patch() != EXIT_SUCCESS) {

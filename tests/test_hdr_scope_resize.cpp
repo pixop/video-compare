@@ -210,24 +210,55 @@ int count_unavailable_tint(SDL_Surface* surface, const int pane_index) {
   return count;
 }
 
+void render_mixed_vectorscope_and_check(SDL_Renderer* renderer, ScopeWindow& scope, const bool hdr_on_left) {
+  hdr_scope_job::NativeHdrVectorscopeResult result;
+  result.ok = true;
+  result.vectorscope_data_valid = true;
+  auto fill_hdr = [](hdr_vectorscope::PaneVectorscope& pane) {
+    pane.availability = hdr_vectorscope::PaneAvailability::Supported;
+    pane.ensure_bins();
+    pane.valid_total = 0;
+    for (int cr = 0; cr < hdr_vectorscope::kAxisBins; cr += 8) {
+      for (int cb = 0; cb < hdr_vectorscope::kAxisBins; cb += 8) {
+        const size_t idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(cb, cr));
+        pane.bins[idx] = 2000;
+        pane.valid_total += 2000;
+      }
+    }
+  };
+  auto mark_sdr = [](hdr_vectorscope::PaneVectorscope& pane) {
+    pane.availability = hdr_vectorscope::PaneAvailability::Unsupported;
+    pane.unavailable_reason = "SDR primaries (needs BT.2020 PQ/HLG)";
+  };
+  if (hdr_on_left) {
+    result.left_trc = AVCOL_TRC_SMPTE2084;
+    result.right_trc = AVCOL_TRC_BT709;
+    fill_hdr(result.vectorscope_data.left);
+    mark_sdr(result.vectorscope_data.right);
+  } else {
+    result.left_trc = AVCOL_TRC_BT709;
+    result.right_trc = AVCOL_TRC_SMPTE2084;
+    mark_sdr(result.vectorscope_data.left);
+    fill_hdr(result.vectorscope_data.right);
+  }
+  scope.apply_native_hdr_vectorscope_result(std::move(result));
+  scope.render();
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(surface != nullptr, "read mixed vectorscope");
+  const int hdr_pane = hdr_on_left ? 0 : 1;
+  const int sdr_pane = hdr_on_left ? 1 : 0;
+  check(max_vectorscope_brightness(surface.get(), hdr_pane) > 120, "HDR trace must remain visible beside SDR unavailable pane");
+  check(count_unavailable_tint(surface.get(), sdr_pane) > 20, "SDR pane must show unavailable explanation");
+  check(count_unavailable_tint(surface.get(), hdr_pane) < count_unavailable_tint(surface.get(), sdr_pane) / 4, "unavailable text must not spill into HDR pane");
+}
+
 void test_vectorscope_unavailable_text_stays_in_pane() {
   ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
   scope.set_roi({0, 0, 320, 240});
   auto* window = SDL_GetWindowFromID(scope.window_id());
   auto* renderer = SDL_GetRenderer(window);
-  hdr_scope_job::NativeHdrVectorscopeResult result;
-  result.ok = true;
-  result.vectorscope_data_valid = true;
-  result.left_trc = AVCOL_TRC_SMPTE2084;
-  result.right_trc = AVCOL_TRC_BT709;
-  result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
-  result.vectorscope_data.left.ensure_bins();
-  result.vectorscope_data.left.valid_total = 1;
-  result.vectorscope_data.left.bins[hdr_vectorscope::bin_index_from_grid(128, 128)] = 1;
-  result.vectorscope_data.right.availability = hdr_vectorscope::PaneAvailability::Unsupported;
-  result.vectorscope_data.right.unavailable_reason = "SDR primaries (needs BT.2020 PQ/HLG)";
-  scope.apply_native_hdr_vectorscope_result(std::move(result));
-  scope.render();
+  render_mixed_vectorscope_and_check(renderer, scope, true);
   SDL_Event event{};
   event.type = SDL_EVENT_WINDOW_RESIZED;
   event.window.windowID = scope.window_id();
@@ -235,11 +266,7 @@ void test_vectorscope_unavailable_text_stays_in_pane() {
   event.window.data2 = 240;
   check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize mixed vectorscope");
   check(scope.handle_event(event), "resize event");
-  scope.render();
-  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
-  check(surface != nullptr, "read mixed vectorscope");
-  check(count_unavailable_tint(surface.get(), 1) > 20, "SDR pane must show unavailable explanation");
-  check(count_unavailable_tint(surface.get(), 0) < count_unavailable_tint(surface.get(), 1) / 4, "unavailable text must not spill into HDR pane");
+  render_mixed_vectorscope_and_check(renderer, scope, false);
 }
 
 void test_vectorscope_resize_keeps_counts() {

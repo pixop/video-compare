@@ -59,6 +59,8 @@ class ScopeManager {
   void clear_native_hdr_scope_resubmit_due();
   bool native_hdr_scope_preview_retained(ScopeWindow::Type type) const;
   bool native_hdr_scope_worker_in_flight() const;
+  uint64_t native_hdr_scope_in_flight_job_epoch() const;
+  bool native_hdr_scope_last_job_finished_unpublished(uint64_t expected_epoch) const;
   void wait_native_hdr_scope_worker_idle();
 
   // Fatal error handling for scope worker threads (e.g. bad filter options causing avfilter parse/config failures)
@@ -106,6 +108,9 @@ class ScopeManager {
     bool completed_ready_{false};
     bool stop_{false};
     bool in_flight_{false};
+    uint64_t in_flight_job_epoch_{0};
+    uint64_t last_finished_job_epoch_{0};
+    bool last_finished_job_published_{false};
     std::thread thread_;
     bool scope_busy_locked() const;
   };

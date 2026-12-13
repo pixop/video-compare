@@ -249,11 +249,18 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
       const int clip_y = static_cast<int>(std::floor(pad));
       const int clip_w = static_cast<int>(std::floor(std::max(1.0F, plot_dst_w - 2.0F * pad)));
       const SDL_Rect clip{clip_x, clip_y, clip_w, clip_h};
+      const bool clip_was_enabled = SDL_RenderClipEnabled(renderer);
       SDL_Rect prior_clip{};
-      const bool had_clip = SDL_GetRenderClipRect(renderer, &prior_clip);
+      if (clip_was_enabled) {
+        SDL_GetRenderClipRect(renderer, &prior_clip);
+      }
       SDL_SetRenderClipRect(renderer, &clip);
       draw_label(reason_label, reason_x, reason_y);
-      SDL_SetRenderClipRect(renderer, had_clip ? &prior_clip : nullptr);
+      if (clip_was_enabled) {
+        SDL_SetRenderClipRect(renderer, &prior_clip);
+      } else {
+        SDL_SetRenderClipRect(renderer, nullptr);
+      }
     } else if (pane.valid_total == 0 && labels_->no_samples) {
       draw_label(labels_->no_samples, pane_left + (plot_dst_w - labels_->no_samples->w) / 2.0F, h / 2.0F - labels_->no_samples->h / 2.0F);
     } else if (hdr_metadata::is_native_comparison_transfer(trc)) {

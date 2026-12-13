@@ -388,43 +388,57 @@ int clamp_grid_axis(const int v) {
   return v;
 }
 
+constexpr int64_t kTable6CbBias = 128LL * 18814LL * 65535LL;
+constexpr int64_t kTable6CbDen = 18814LL * 65535LL;
+constexpr int64_t kTable6CrBias = 128LL * 14746LL * 65535LL;
+constexpr int64_t kTable6CrDen = 14746LL * 65535LL;
+
+int round_half_away_from_zero_i64(const int64_t num, const int64_t den) {
+  if (den == 0) {
+    return 0;
+  }
+  if (num >= 0) {
+    return static_cast<int>((num + den / 2) / den);
+  }
+  return static_cast<int>((num - den / 2) / den);
+}
+
 void table6_grid_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, int& grid_cb, int& grid_cr) {
-  constexpr double kInv = 1.0 / 65535.0;
-  const double rf = static_cast<double>(r) * kInv;
-  const double gf = static_cast<double>(g) * kInv;
-  const double bf = static_cast<double>(b) * kInv;
-  const double y = 0.2627 * rf + 0.6780 * gf + 0.0593 * bf;
-  const double cb = (bf - y) / 1.8814;
-  const double cr = (rf - y) / 1.4746;
-  grid_cb = clamp_grid_axis(static_cast<int>(std::lround(128.0 + 256.0 * cb)));
-  grid_cr = clamp_grid_axis(static_cast<int>(std::lround(128.0 - 256.0 * cr)));
+  const int64_t R = r;
+  const int64_t G = g;
+  const int64_t B = b;
+  const int64_t Ym = 2627 * R + 6780 * G + 593 * B;
+  const int64_t cb_num = kTable6CbBias + 256LL * (B * 10000LL - Ym);
+  const int64_t cr_num = kTable6CrBias - 256LL * (R * 10000LL - Ym);
+  grid_cb = clamp_grid_axis(round_half_away_from_zero_i64(cb_num, kTable6CbDen));
+  grid_cr = clamp_grid_axis(round_half_away_from_zero_i64(cr_num, kTable6CrDen));
 }
 }  // namespace
 
 void project_rgb48_batch_table6(const uint16_t* rs, const uint16_t* gs, const uint16_t* bs, const int count, uint32_t* out_bins) {
-  constexpr float kInv = 1.0F / 65535.0F;
-  constexpr float kYr = 0.2627F;
-  constexpr float kYg = 0.6780F;
-  constexpr float kYb = 0.0593F;
-  constexpr float kCbDiv = 1.8814F;
-  constexpr float kCrDiv = 1.4746F;
-  float cb_axis[kProjectionBatch];
-  float cr_axis[kProjectionBatch];
+  const double kCbInvDen = 1.0 / static_cast<double>(kTable6CbDen);
+  const double kCrInvDen = 1.0 / static_cast<double>(kTable6CrDen);
+  const double kCbBias = static_cast<double>(kTable6CbBias);
+  const double kCrBias = static_cast<double>(kTable6CrBias);
+  double cb_q[kProjectionBatch];
+  double cr_q[kProjectionBatch];
   for (int offset = 0; offset < count;) {
     const int chunk = std::min(count - offset, kProjectionBatch);
 #pragma GCC ivdep
     for (int i = 0; i < chunk; ++i) {
-      const float rf = static_cast<float>(rs[offset + i]) * kInv;
-      const float gf = static_cast<float>(gs[offset + i]) * kInv;
-      const float bf = static_cast<float>(bs[offset + i]) * kInv;
-      const float y = kYr * rf + kYg * gf + kYb * bf;
-      cb_axis[i] = 128.0F + 256.0F * ((bf - y) / kCbDiv);
-      cr_axis[i] = 128.0F - 256.0F * ((rf - y) / kCrDiv);
+      const double R = static_cast<double>(rs[offset + i]);
+      const double G = static_cast<double>(gs[offset + i]);
+      const double B = static_cast<double>(bs[offset + i]);
+      const double Ym = 2627.0 * R + 6780.0 * G + 593.0 * B;
+      const double cb_num = kCbBias + 256.0 * (B * 10000.0 - Ym);
+      const double cr_num = kCrBias - 256.0 * (R * 10000.0 - Ym);
+      cb_q[i] = cb_num * kCbInvDen;
+      cr_q[i] = cr_num * kCrInvDen;
     }
+#pragma GCC ivdep
     for (int i = 0; i < chunk; ++i) {
-      int grid_cb = 0;
-      int grid_cr = 0;
-      table6_grid_from_rgb48(rs[offset + i], gs[offset + i], bs[offset + i], grid_cb, grid_cr);
+      const int grid_cb = clamp_grid_axis(static_cast<int>(std::llround(cb_q[i])));
+      const int grid_cr = clamp_grid_axis(static_cast<int>(std::llround(cr_q[i])));
       out_bins[offset + i] = static_cast<uint32_t>(grid_cb + grid_cr * kAxisBins);
     }
     offset += chunk;
