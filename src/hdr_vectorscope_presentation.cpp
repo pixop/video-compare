@@ -44,6 +44,7 @@ struct HdrVectorscopePresentation::LabelTextures {
   LabelTexture cb_axis;
   LabelTexture cr_axis;
   std::array<AVColorTransferCharacteristic, 2> side_marker_trc{{AVCOL_TRC_UNSPECIFIED, AVCOL_TRC_UNSPECIFIED}};
+  std::array<LabelTexture, 2> side_bar_legend;
   std::array<std::array<LabelTexture, 6>, 2> side_markers{};
   std::array<std::string, 2> unavailable_text;
   std::array<int, 2> unavailable_wrap_width{};
@@ -180,6 +181,8 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
     for (size_t i = 0; i < markers.size(); ++i) {
       labels_->side_markers[side][i] = make_label(renderer, font.get(), markers[i].label, {120, 240, 140, 255});
     }
+    const char* legend = trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG 75% bars" : "PQ ~58% bars";
+    labels_->side_bar_legend[side] = make_label(renderer, font.get(), legend, {200, 220, 200, 255});
     labels_->side_marker_trc[side] = trc;
   };
 
@@ -265,19 +268,36 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
       draw_label(labels_->no_samples, pane_left + (plot_dst_w - labels_->no_samples->w) / 2.0F, h / 2.0F - labels_->no_samples->h / 2.0F);
     } else if (hdr_metadata::is_native_comparison_transfer(trc)) {
       const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
+      float legend_bottom = dst.y + pad;
+      if (labels_->side_bar_legend[side]) {
+        const float legend_y = std::max(pad, dst.y + pad);
+        draw_label(labels_->side_bar_legend[side], pane_left + pad, legend_y);
+        legend_bottom = legend_y + static_cast<float>(labels_->side_bar_legend[side]->h) + pad;
+      }
+      const bool compact_legend = plot_dst_w < 200.0F || dst_h < 200.0F;
       for (size_t i = 0; i < markers.size(); ++i) {
+        if (!labels_->side_markers[side][i]) {
+          continue;
+        }
+        const float label_h = static_cast<float>(labels_->side_markers[side][i]->h);
+        const float label_w = static_cast<float>(labels_->side_markers[side][i]->w);
+        if (compact_legend) {
+          const float lx = pane_left + pad;
+          const float ly = legend_bottom + static_cast<float>(i) * (label_h + 2.0F);
+          if (ly + label_h <= h - pad) {
+            draw_label(labels_->side_markers[side][i], lx, ly);
+          }
+          continue;
+        }
         const int px = (markers[i].cb * std::max(0, plot_geom.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
         const int py = (markers[i].cr * std::max(0, plot_geom.plot_h - 1)) / (hdr_vectorscope::kAxisBins - 1);
         const float bitmap_x = static_cast<float>(plot_geom.plot_x + px);
         const float bitmap_y = static_cast<float>(plot_geom.plot_y + py);
         const float lx = dst.x + (bitmap_x - source_gutter) * plot_uniform_scale + 4.0F;
-        const float ly = dst.y + bitmap_y * plot_uniform_scale - static_cast<float>(labels_->side_markers[side][i]->h) - 2.0F;
-        if (labels_->side_markers[side][i]) {
-          const float label_w = static_cast<float>(labels_->side_markers[side][i]->w);
-          const float clamped_lx = std::min(std::max(lx, pane_left), pane_right - label_w - pad);
-          const float clamped_ly = std::max(pad, std::min(ly, h - pad - static_cast<float>(labels_->side_markers[side][i]->h)));
-          draw_label(labels_->side_markers[side][i], clamped_lx, clamped_ly);
-        }
+        const float ly = dst.y + bitmap_y * plot_uniform_scale - label_h - 2.0F;
+        const float clamped_lx = std::min(std::max(lx, pane_left), pane_right - label_w - pad);
+        const float clamped_ly = std::max(legend_bottom, std::min(ly, h - pad - label_h));
+        draw_label(labels_->side_markers[side][i], clamped_lx, clamped_ly);
       }
     }
 

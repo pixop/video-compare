@@ -531,22 +531,22 @@ std::array<ReferenceMarker, 6> reference_markers_for_transfer(const AVColorTrans
   if (trc == AVCOL_TRC_ARIB_STD_B67) {
   // BT.2111-3 HLG 75% narrow main bars (Table 6 signal chroma, not appearance-matched PQ).
     return {{
-        {101, 32, "R 75%"},
-        {59, 216, "G 75%"},
-        {224, 136, "B 75%"},
-        {155, 224, "Cy 75%"},
-        {197, 40, "Mg 75%"},
-        {32, 120, "Yl 75%"},
+        {101, 32, "R75"},
+        {59, 216, "G75"},
+        {224, 136, "B75"},
+        {155, 224, "Cy75"},
+        {197, 40, "Mg75"},
+        {32, 120, "Yl75"},
     }};
   }
   // BT.2111-3 PQ ~58% narrow (573/64) main bars.
   return {{
-      {107, 54, "R 58%"},
-      {74, 196, "G 58%"},
-      {202, 134, "B 58%"},
-      {149, 202, "Cy 58%"},
-      {182, 60, "Mg 58%"},
-      {54, 122, "Yl 58%"},
+      {107, 54, "R58"},
+      {74, 196, "G58"},
+      {202, 134, "B58"},
+      {149, 202, "Cy58"},
+      {182, 60, "Mg58"},
+      {54, 122, "Yl58"},
   }};
 }
 

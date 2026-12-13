@@ -30,16 +30,16 @@ Latest run on this host (`compiler=13.3.0`, `hc=24`, warmups=2, repeats=5):
 
 3s window × **3 repeats** (median/spread across repeats), 250ms scope cadence, concurrent FP16 `stage_region` on both 4K panes. Modes: `staging_only`, `F1+F3` (luminance-only baseline with both scopes open), `F2`, `F1+F2+F3`. F1/F3 always use the optimized RowWorkers path; `serial` vs `parallel` toggles vectorscope accumulation only. Chroma fixture uses independent per-channel narrow-range sweeps (≥64 nonempty bins on 4K). `scope_jobs_median` counts completed scope ticks only when a mode runs waveform/histogram/vectorscope work (staging-only stays 0). Staging measures CPU FP16 upload contention only, not panel HDR output.
 
-| Mode | vectorscope | pairs_per_s_median | pairs_per_s_spread | staging_p95_median_us | staging_p95_spread_us | scope_jobs_median | scope_median_us | scope_spread_us |
-|------|-------------|--------------------|--------------------|-----------------------|-----------------------|-------------------|-----------------|-----------------|
-| staging_only | n/a | 188.19 | 0.21 | 5676 | 43 | 0 | 0 | 0 |
-| F1+F3 | n/a | 178.59 | 16.95 | 6392 | 2219 | 12 | 166137 | 51931 |
-| F2 | serial | 178.32 | 12.97 | 6224 | 367 | 12 | 88915 | 24198 |
-| F2 | parallel | 172.12 | 0.44 | 6624 | 7 | 12 | 29460 | 1026 |
-| F1+F2+F3 | serial | 159.68 | 2.10 | 6983 | 77 | 11 | 273098 | 68077 |
-| F1+F2+F3 | parallel | 158.10 | 1.64 | 7079 | 50 | 13 | 214284 | 81081 |
+| Mode | vectorscope | pairs_per_s_median | pairs_per_s_spread | staging_p95_median_us | staging_p95_spread_us | scope_jobs_median | scope_jobs_spread | scope_median_us | scope_median_spread_us |
+|------|-------------|--------------------|--------------------|-----------------------|-----------------------|-------------------|-------------------|-----------------|--------------------------|
+| staging_only | n/a | 188.05 | 3.41 | 5726 | 264 | 0 | 0 | 0 | 0 |
+| F1+F3 | n/a | 179.09 | 18.59 | 6254 | 2300 | 12 | 1 | 168758 | 7273 |
+| F2 | serial | 171.03 | 18.07 | 6266 | 1912 | 12 | 0 | 90786 | 10466 |
+| F2 | parallel | 172.41 | 0.88 | 6612 | 14 | 12 | 1 | 29935 | 2167 |
+| F1+F2+F3 | serial | 160.63 | 1.13 | 6971 | 93 | 11 | 0 | 281898 | 7631 |
+| F1+F2+F3 | parallel | 159.00 | 0.97 | 7059 | 26 | 12 | 0 | 219727 | 5831 |
 
-Compared with `staging_only`, parallel F2 costs ~8% staging throughput (188→172 pairs/s) while scope work drops to ~29 ms median versus ~89 ms serial F2 under the same load. With F1+F3 already open, adding parallel F2 holds ~158 pairs/s versus ~179 pairs/s luminance-only, with combined scope ticks ~214 ms median (wide repeat spread on luminance dominates).
+Compared with `staging_only`, parallel F2 under staging load completes scope ticks in ~30 ms median per repeat versus ~91 ms serial (median-of-repeat medians; spreads are across the three 3s windows). With F1+F3 already open, adding parallel F2 holds ~159 pairs/s versus ~179 pairs/s luminance-only (~220 ms versus ~169 ms scope medians per repeat).
 
 ## Compiler vectorization (`hdr_vectorscope.cpp`)
 

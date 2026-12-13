@@ -308,21 +308,40 @@ bool accumulate_matches_oracle_reference(const AVFrame& frame, const hdr_luminan
 }
 
 int test_batch_table6_matches_oracle() {
-  std::vector<uint16_t> rs(512);
-  std::vector<uint16_t> gs(512);
-  std::vector<uint16_t> bs(512);
-  std::vector<uint32_t> bins(512);
-  for (size_t i = 0; i < rs.size(); ++i) {
-    rs[i] = static_cast<uint16_t>((i * 73 + 19) % 65536);
-    gs[i] = static_cast<uint16_t>((i * 41 + 29) % 65536);
-    bs[i] = static_cast<uint16_t>((i * 59 + 11) % 65536);
+  std::vector<uint16_t> rs;
+  std::vector<uint16_t> gs;
+  std::vector<uint16_t> bs;
+  rs.reserve(520);
+  gs.reserve(520);
+  bs.reserve(520);
+  for (size_t i = 0; i < 512; ++i) {
+    rs.push_back(static_cast<uint16_t>((i * 73 + 19) % 65536));
+    gs.push_back(static_cast<uint16_t>((i * 41 + 29) % 65536));
+    bs.push_back(static_cast<uint16_t>((i * 59 + 11) % 65536));
   }
+  const uint16_t cb_boundary_g = 45964;
+  const uint16_t cb_boundary_b = 60592;
+  const uint16_t cr_boundary_r = 33260;
+  for (const uint16_t rp : {static_cast<uint16_t>(cr_boundary_r - 1), cr_boundary_r, static_cast<uint16_t>(cr_boundary_r + 1)}) {
+    rs.push_back(rp);
+    gs.push_back(cb_boundary_g);
+    bs.push_back(cb_boundary_b);
+  }
+  const uint16_t cr_flip_r = 45000;
+  const uint16_t cr_flip_g = 39273;
+  const uint16_t cr_flip_b = 50000;
+  for (const uint16_t gp : {static_cast<uint16_t>(cr_flip_g - 1), cr_flip_g, static_cast<uint16_t>(cr_flip_g + 1)}) {
+    rs.push_back(cr_flip_r);
+    gs.push_back(gp);
+    bs.push_back(cr_flip_b);
+  }
+  std::vector<uint32_t> bins(rs.size());
   hdr_vectorscope::project_rgb48_batch_table6(rs.data(), gs.data(), bs.data(), static_cast<int>(rs.size()), bins.data());
   for (size_t i = 0; i < rs.size(); ++i) {
-    const GridCoord o = oracle_project(rs[i], gs[i], bs[i]);
+    const GridCoord o = oracle_project_rational(rs[i], gs[i], bs[i]);
     const uint32_t expect = static_cast<uint32_t>(hdr_vectorscope::bin_index_from_grid(o.cb, o.cr));
     if (bins[i] != expect) {
-      return fail("batch Table 6 must match independent oracle");
+      return fail("batch Table 6 must match independent rational oracle");
     }
   }
   return EXIT_SUCCESS;
@@ -447,7 +466,7 @@ int test_mixed_sdr_hdr() {
 }
 
 void fill_yuv420p10_plane(uint16_t* data, const int pitch_elems, const int w, const int h, const int sample10) {
-  const uint16_t value = static_cast<uint16_t>(sample10 << 6);
+  const uint16_t value = static_cast<uint16_t>(sample10 & 0x3FF);
   for (int y = 0; y < h; ++y) {
     for (int x = 0; x < w; ++x) {
       data[y * pitch_elems + x] = value;
@@ -513,9 +532,9 @@ bool read_yuv420p10_center_codes(const AVFrame* yuv, int& y10, int& u10, int& v1
   const auto* yplane = reinterpret_cast<const uint16_t*>(yuv->data[0]);
   const auto* uplane = reinterpret_cast<const uint16_t*>(yuv->data[1]);
   const auto* vplane = reinterpret_cast<const uint16_t*>(yuv->data[2]);
-  y10 = yplane[0] >> 6;
-  u10 = uplane[0] >> 6;
-  v10 = vplane[0] >> 6;
+  y10 = static_cast<int>(yplane[0] & 0x3FF);
+  u10 = static_cast<int>(uplane[0] & 0x3FF);
+  v10 = static_cast<int>(vplane[0] & 0x3FF);
   return true;
 }
 
@@ -609,18 +628,15 @@ int test_format_converter_yuv_patch_pins() {
   constexpr int kW = 4;
   constexpr int kH = 4;
   const struct Patch {
-    int r10;
-    int g10;
-    int b10;
+    int y10;
+    int u10;
+    int v10;
     bool narrow;
   } patches[] = {
-      {573, 64, 64, true},
-      {594, 0, 0, false},
+      {198, 439, 773, true},
+      {156, 429, 809, false},
   };
   for (const auto& p : patches) {
-    const uint16_t patch_r = p.narrow ? narrow10_to_rgb48(p.r10) : full10_to_rgb48(p.r10);
-    const uint16_t patch_g = p.narrow ? narrow10_to_rgb48(p.g10) : full10_to_rgb48(p.g10);
-    const uint16_t patch_b = p.narrow ? narrow10_to_rgb48(p.b10) : full10_to_rgb48(p.b10);
     AVFrame* encoded = av_frame_alloc();
     encoded->width = kW;
     encoded->height = kH;
@@ -628,14 +644,15 @@ int test_format_converter_yuv_patch_pins() {
     if (av_image_alloc(encoded->data, encoded->linesize, kW, kH, AV_PIX_FMT_YUV420P10LE, 32) < 0) {
       return fail("encoded yuv alloc");
     }
-    if (!encode_rgb48_to_yuv420p10(encoded, patch_r, patch_g, patch_b, p.narrow)) {
-      return fail("encoded yuv patch");
-    }
+    fill_yuv420p10_source_patch(encoded, p.y10, p.u10, p.v10, p.narrow ? AVCOL_RANGE_MPEG : AVCOL_RANGE_JPEG);
     int pinned_y10 = 0;
     int pinned_u10 = 0;
     int pinned_v10 = 0;
     if (!read_yuv420p10_center_codes(encoded, pinned_y10, pinned_u10, pinned_v10)) {
       return fail("read encoded yuv");
+    }
+    if (pinned_y10 != p.y10 || pinned_u10 != p.u10 || pinned_v10 != p.v10) {
+      return fail("pinned YUV codes must round-trip through YUV420P10LE packing");
     }
     av_freep(&encoded->data[0]);
     av_frame_free(&encoded);
@@ -667,24 +684,18 @@ int test_format_converter_chroma_patch() {
   constexpr int kW = 16;
   constexpr int kH = 8;
   const struct Case {
-    int r10;
-    int g10;
-    int b10;
+    int y10;
+    int u10;
+    int v10;
     bool narrow;
     int expect_cb;
     int expect_cr;
   } cases[] = {
-      {573, 64, 64, true, 107, 54},
-      {594, 0, 0, false, 107, 54},
+      // BT.2111 PQ ~58% red: independent YUV pins (libswscale BT.2020 PQ encode, YUV420P10LE LSB packing).
+      {198, 439, 773, true, 107, 54},
+      {156, 429, 809, false, 107, 54},
   };
   for (const auto& c : cases) {
-    const uint16_t patch_r = c.narrow ? narrow10_to_rgb48(c.r10) : full10_to_rgb48(c.r10);
-    const uint16_t patch_g = c.narrow ? narrow10_to_rgb48(c.g10) : full10_to_rgb48(c.g10);
-    const uint16_t patch_b = c.narrow ? narrow10_to_rgb48(c.b10) : full10_to_rgb48(c.b10);
-    const GridCoord patch_oracle = oracle_project_rational(patch_r, patch_g, patch_b);
-    if (patch_oracle.cb != c.expect_cb || patch_oracle.cr != c.expect_cr) {
-      return fail("patch oracle must match BT.2111 grid reference");
-    }
     AVFrame* yuv = av_frame_alloc();
     yuv->width = kW;
     yuv->height = kH;
@@ -692,16 +703,7 @@ int test_format_converter_chroma_patch() {
     if (av_image_alloc(yuv->data, yuv->linesize, kW, kH, AV_PIX_FMT_YUV420P10LE, 32) < 0) {
       return fail("yuv alloc");
     }
-    int pinned_y10 = 0;
-    int pinned_u10 = 0;
-    int pinned_v10 = 0;
-    if (!encode_rgb48_to_yuv420p10(yuv, patch_r, patch_g, patch_b, c.narrow)) {
-      return fail("yuv encode");
-    }
-    if (!read_yuv420p10_center_codes(yuv, pinned_y10, pinned_u10, pinned_v10)) {
-      return fail("read encoded patch");
-    }
-    fill_yuv420p10_source_patch(yuv, pinned_y10, pinned_u10, pinned_v10, c.narrow ? AVCOL_RANGE_MPEG : AVCOL_RANGE_JPEG);
+    fill_yuv420p10_source_patch(yuv, c.y10, c.u10, c.v10, c.narrow ? AVCOL_RANGE_MPEG : AVCOL_RANGE_JPEG);
     const AVColorRange range = c.narrow ? AVCOL_RANGE_MPEG : AVCOL_RANGE_JPEG;
     FormatConverter converter(kW, kH, kW, kH, AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_BT2020_NCL, range, ConversionFit::Stretch, NONE, SWS_BILINEAR, true);
     AVFrame* rgb = av_frame_alloc();
@@ -732,15 +734,18 @@ int test_format_converter_chroma_patch() {
     uint16_t ref_r = 0;
     uint16_t ref_g = 0;
     uint16_t ref_b = 0;
-    if (!swscale_yuv_patch_center_to_rgb48(pinned_y10, pinned_u10, pinned_v10, c.narrow, ref_r, ref_g, ref_b)) {
+    if (!swscale_yuv_patch_center_to_rgb48(c.y10, c.u10, c.v10, c.narrow, ref_r, ref_g, ref_b)) {
       return fail("swscale yuv reference decode");
     }
     const GridCoord swscale_oracle = oracle_project_rational(ref_r, ref_g, ref_b);
     if (std::abs(converted_oracle.cb - swscale_oracle.cb) > kConverterGridTolerance || std::abs(converted_oracle.cr - swscale_oracle.cr) > kConverterGridTolerance) {
       return fail("FormatConverter center chroma must stay within YUV quant tolerance of swscale reference");
     }
-    if (c.narrow && (std::abs(swscale_oracle.cb - c.expect_cb) > kConverterGridTolerance || std::abs(swscale_oracle.cr - c.expect_cr) > kConverterGridTolerance)) {
-      return fail("narrow swscale reference must stay within tolerance of BT.2111 grid reference");
+    if (std::abs(converted_oracle.cb - c.expect_cb) > kConverterGridTolerance || std::abs(converted_oracle.cr - c.expect_cr) > kConverterGridTolerance) {
+      return fail("converted patch must land on BT.2111 F2 bin within converter tolerance");
+    }
+    if (peak_cb != c.expect_cb || peak_cr != c.expect_cr) {
+      return fail("F2 peak bin must match BT.2111 reference for pinned YUV patch");
     }
     av_freep(&yuv->data[0]);
     av_frame_free(&yuv);
@@ -765,6 +770,14 @@ int64_t median_us(const std::vector<int64_t>& samples) {
   std::vector<int64_t> sorted = samples;
   std::sort(sorted.begin(), sorted.end());
   return sorted[sorted.size() / 2];
+}
+
+int median_int(std::vector<int> samples) {
+  if (samples.empty()) {
+    return 0;
+  }
+  std::sort(samples.begin(), samples.end());
+  return samples[samples.size() / 2];
 }
 
 int64_t spread_us(const std::vector<int64_t>& samples) {
@@ -926,7 +939,6 @@ int run_contention() {
       std::vector<double> pairs_per_s_samples;
       std::vector<int64_t> staging_p95_samples;
       std::vector<int64_t> scope_median_samples;
-      std::vector<int64_t> scope_spread_samples;
       std::vector<int> scope_job_counts;
       for (int repeat = 0; repeat < kContentionRepeats; ++repeat) {
         std::atomic<bool> run{true};
@@ -997,14 +1009,15 @@ int run_contention() {
         pairs_per_s_samples.push_back(pairs_per_s);
         staging_p95_samples.push_back(percentile_us(pair_us, 0.95));
         scope_median_samples.push_back(scope_us.empty() ? 0 : median_us(scope_us));
-        scope_spread_samples.push_back(scope_us.empty() ? 0 : spread_us(scope_us));
         scope_job_counts.push_back(static_cast<int>(scope_us.size()));
       }
-      const int scope_jobs_median = scope_job_counts.empty() ? 0 : scope_job_counts[scope_job_counts.size() / 2];
+      const int scope_jobs_median = median_int(scope_job_counts);
+      const int scope_jobs_spread = scope_job_counts.empty() ? 0 : *std::max_element(scope_job_counts.begin(), scope_job_counts.end()) - *std::min_element(scope_job_counts.begin(), scope_job_counts.end());
       std::cout << mode.label << " vectorscope=" << (mode.vectorscope ? (serial ? "serial" : "parallel") : "n/a") << " pairs_per_s_median=" << median_double(pairs_per_s_samples)
                 << " pairs_per_s_spread=" << (pairs_per_s_samples.empty() ? 0.0 : *std::max_element(pairs_per_s_samples.begin(), pairs_per_s_samples.end()) - *std::min_element(pairs_per_s_samples.begin(), pairs_per_s_samples.end()))
                 << " staging_p95_median_us=" << median_us(staging_p95_samples) << " staging_p95_spread_us=" << spread_us(staging_p95_samples) << " scope_jobs_median=" << scope_jobs_median
-                << " scope_median_us=" << median_us(scope_median_samples) << " scope_spread_us=" << spread_us(scope_spread_samples) << "\n";
+                << " scope_jobs_spread=" << scope_jobs_spread << " scope_median_us=" << median_us(scope_median_samples)
+                << " scope_median_spread_us=" << spread_us(scope_median_samples) << "\n";
     }
   }
   return EXIT_SUCCESS;
