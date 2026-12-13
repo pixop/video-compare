@@ -87,12 +87,6 @@ bool compute_native_hdr_vectorscope(const NativeHdrWaveformJob& job, NativeHdrVe
   out.title_suffix = hdr_vectorscope::build_window_title_suffix(out.vectorscope_data);
   out.width = job.pane_width * 2;
   out.height = job.pane_height;
-  hdr_luminance_waveform::HstackLayout layout;
-  if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(out.vectorscope_data, job.pane_width, job.pane_height, out.rgb, layout, out.title_suffix)) {
-    return false;
-  }
-  out.width = layout.out_width;
-  out.height = layout.out_height;
   out.ok = true;
   return true;
 }

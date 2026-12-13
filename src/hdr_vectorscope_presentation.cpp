@@ -31,7 +31,8 @@ struct HdrVectorscopePresentation::LabelTextures {
   int font_size{0};
   std::array<LabelTexture, 2> sides;
   LabelTexture no_samples;
-  LabelTexture unavailable;
+  LabelTexture left_unavailable;
+  LabelTexture right_unavailable;
 };
 
 HdrVectorscopePresentation::HdrVectorscopePresentation() = default;
@@ -49,20 +50,28 @@ void HdrVectorscopePresentation::apply(hdr_scope_job::NativeHdrVectorscopeResult
   vectorscope_data_ = result.vectorscope_data;
   vectorscope_data_valid_ = true;
   title_suffix_ = std::move(result.title_suffix);
-  pending_rgb_.clear();
-  pending_width_ = 0;
-  pending_height_ = 0;
+  left_unavailable_reason_ = vectorscope_data_.left.unavailable_reason;
+  right_unavailable_reason_ = vectorscope_data_.right.unavailable_reason;
+  raster_cache_valid_ = false;
+  texture_upload_pending_ = true;
+  labels_.reset();
   request_repaint();
 }
 
 void HdrVectorscopePresentation::clear_preview() {
   vectorscope_data_ = {};
   vectorscope_data_valid_ = false;
-  pending_rgb_.clear();
-  pending_width_ = 0;
-  pending_height_ = 0;
+  cached_rgb_.clear();
+  cached_width_ = 0;
+  cached_height_ = 0;
+  cached_pane_w_ = 0;
+  raster_cache_valid_ = false;
+  texture_upload_pending_ = false;
   title_suffix_.clear();
+  left_unavailable_reason_.clear();
+  right_unavailable_reason_.clear();
   valid_texture_ = false;
+  labels_.reset();
   request_repaint();
 }
 
@@ -107,21 +116,28 @@ SDL_Texture* HdrVectorscopePresentation::texture_for_present(SDL_Renderer* rende
       out_h = texture_height_ > 0 ? texture_height_ : 240;
     }
     const int pane_w = std::max(1, out_w / 2);
-    HstackLayout layout;
-    std::string ignored_title;
-    if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(vectorscope_data_, pane_w, out_h, pending_rgb_, layout, ignored_title)) {
-      valid_texture_ = false;
-      return nullptr;
+    const bool need_raster = !raster_cache_valid_ || cached_pane_w_ != pane_w || cached_height_ != out_h || !hdr_vectorscope::vectorscope_data_equal(cached_raster_data_, vectorscope_data_);
+    if (need_raster) {
+      HstackLayout layout;
+      std::string ignored_title;
+      if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(vectorscope_data_, pane_w, out_h, cached_rgb_, layout, ignored_title)) {
+        valid_texture_ = false;
+        return nullptr;
+      }
+      cached_width_ = layout.out_width;
+      cached_height_ = layout.out_height;
+      cached_pane_w_ = pane_w;
+      cached_raster_data_ = vectorscope_data_;
+      raster_cache_valid_ = true;
+      texture_upload_pending_ = true;
     }
-    pending_width_ = layout.out_width;
-    pending_height_ = layout.out_height;
   }
-  if (!pending_rgb_.empty()) {
-    if (!texture_ || texture_width_ != pending_width_ || texture_height_ != pending_height_) {
+  if (raster_cache_valid_ && !cached_rgb_.empty() && texture_upload_pending_) {
+    if (!texture_ || texture_width_ != cached_width_ || texture_height_ != cached_height_) {
       const SDL_PropertiesID props = SDL_CreateProperties();
       SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGB24);
-      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, pending_width_);
-      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, pending_height_);
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, cached_width_);
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, cached_height_);
       SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
       SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
       SDL_Texture* next = SDL_CreateTextureWithProperties(renderer, props);
@@ -133,13 +149,13 @@ SDL_Texture* HdrVectorscopePresentation::texture_for_present(SDL_Renderer* rende
         SDL_DestroyTexture(texture_);
       }
       texture_ = next;
-      texture_width_ = pending_width_;
-      texture_height_ = pending_height_;
+      texture_width_ = cached_width_;
+      texture_height_ = cached_height_;
     }
-    if (!SDL_UpdateTexture(texture_, nullptr, pending_rgb_.data(), pending_width_ * 3)) {
+    if (!SDL_UpdateTexture(texture_, nullptr, cached_rgb_.data(), cached_width_ * 3)) {
       throw std::runtime_error(std::string("SDL_UpdateTexture (HDR vectorscope): ") + SDL_GetError());
     }
-    pending_rgb_.clear();
+    texture_upload_pending_ = false;
     valid_texture_ = true;
   }
   return valid_texture_ ? texture_ : nullptr;
@@ -155,7 +171,14 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
     labels->sides[0] = make_label(renderer, font.get(), "L", {255, 160, 160, 255});
     labels->sides[1] = make_label(renderer, font.get(), "R", {160, 160, 255, 255});
     labels->no_samples = make_label(renderer, font.get(), "no samples", {180, 180, 180, 255});
-    labels->unavailable = make_label(renderer, font.get(), "unavailable", {200, 140, 140, 255});
+    const auto unavailable_text = [](const std::string& reason) {
+      if (reason.empty()) {
+        return std::string("unavailable");
+      }
+      return std::string("unavailable: ") + reason;
+    };
+    labels->left_unavailable = make_label(renderer, font.get(), unavailable_text(left_unavailable_reason_).c_str(), {200, 140, 140, 255});
+    labels->right_unavailable = make_label(renderer, font.get(), unavailable_text(right_unavailable_reason_).c_str(), {200, 140, 140, 255});
     labels->font_size = font_size;
     labels_ = std::move(labels);
   }
@@ -180,8 +203,11 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
         throw std::runtime_error(std::string("Render HDR vectorscope overlay label: ") + SDL_GetError());
       }
     };
-    if (pane.mode == hdr_vectorscope::PaneMode::Unavailable && labels_->unavailable) {
-      draw_overlay(labels_->unavailable);
+    if (pane.mode == hdr_vectorscope::PaneMode::Unavailable) {
+      const LabelTexture& label = side == 0 ? labels_->left_unavailable : labels_->right_unavailable;
+      if (label) {
+        draw_overlay(label);
+      }
     } else if (pane.valid_total == 0 && labels_->no_samples) {
       draw_overlay(labels_->no_samples);
     }

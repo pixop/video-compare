@@ -115,6 +115,8 @@ void raster_density_trace(const PaneVectorscope& pane, int pane_width, int pane_
   if (pane.valid_total == 0) {
     return;
   }
+  const size_t plot_pixels = static_cast<size_t>(plot.plot_size) * static_cast<size_t>(plot.plot_size);
+  std::vector<uint8_t> merged(plot_pixels, 0);
   for (int cr = 0; cr < kGridSize; ++cr) {
     for (int cb = 0; cb < kGridSize; ++cb) {
       const uint64_t count = pane.bins[static_cast<size_t>(flat_bin_index(cb, cr))];
@@ -124,7 +126,22 @@ void raster_density_trace(const PaneVectorscope& pane, int pane_width, int pane_
       const uint8_t v = density_brightness(count, shared_peak);
       const int px = plot_x_for_cb_index(cb, plot.plot_x, plot.plot_size);
       const int py = plot_y_for_cr_index(cr, plot.plot_y, plot.plot_size);
-      set_pixel(rgb, pane_width, pane_height, px, py, v, v, static_cast<uint8_t>(std::min(255, static_cast<int>(v) + 40)));
+      const int lx = px - plot.plot_x;
+      const int ly = py - plot.plot_y;
+      if (lx < 0 || ly < 0 || lx >= plot.plot_size || ly >= plot.plot_size) {
+        continue;
+      }
+      const size_t li = static_cast<size_t>(ly) * static_cast<size_t>(plot.plot_size) + static_cast<size_t>(lx);
+      merged[li] = std::max(merged[li], v);
+    }
+  }
+  for (int ly = 0; ly < plot.plot_size; ++ly) {
+    for (int lx = 0; lx < plot.plot_size; ++lx) {
+      const uint8_t v = merged[static_cast<size_t>(ly) * static_cast<size_t>(plot.plot_size) + static_cast<size_t>(lx)];
+      if (v == 0) {
+        continue;
+      }
+      set_pixel(rgb, pane_width, pane_height, plot.plot_x + lx, plot.plot_y + ly, v, v, static_cast<uint8_t>(std::min(255, static_cast<int>(v) + 40)));
     }
   }
 }
@@ -196,10 +213,10 @@ inline void round_batch_cb_cr_to_indices(const float* cb_in, const float* cr_in,
 }
 
 inline void project_batch_cb_cr_indices(const uint16_t* pixels, int count, int* cb_indices, int* cr_indices) {
-  alignas(32) float cb[kProjectionBatchSize];
-  alignas(32) float cr[kProjectionBatchSize];
-  project_batch_cb_cr_floats(pixels, count, cb, cr);
-  round_batch_cb_cr_to_indices(cb, cr, count, cb_indices, cr_indices);
+  for (int i = 0; i < count; ++i, pixels += 3) {
+    const Bt2020CbCr xy = project_rgb48_signal(pixels[0], pixels[1], pixels[2]);
+    signal_to_bin_indices(xy.cb, xy.cr, cb_indices[i], cr_indices[i]);
+  }
 }
 
 inline void project_batch_sdr_to_pq_cb_cr(const uint16_t* pixels, int count, AVColorTransferCharacteristic trc, AVColorPrimaries primaries, float sdr_white_nits, int* cb_indices,
@@ -466,7 +483,7 @@ PaneMode classify_pane_mode(const AVFrame& frame, std::string& unavailable_reaso
       unavailable_reason_out = "unsupported SDR primaries for vectorscope";
       return PaneMode::Unavailable;
     }
-    pane_label_out = primaries_label(frame.color_primaries) + " SDR → BT.2020 PQ";
+    pane_label_out = primaries_label(frame.color_primaries) + " (" + transfer_label(frame.color_trc) + ") SDR → BT.2020 PQ";
     return PaneMode::SdrToPq;
   }
   unavailable_reason_out = "unsupported transfer for native HDR vectorscope";
@@ -480,9 +497,9 @@ void accumulate_pane_vectorscope_scalar_baseline(const AVFrame& frame, const Wav
   out.mode = classify_pane_mode(frame, ignored_reason, ignored_label);
   out.frame_trc = frame.color_trc;
   out.frame_primaries = frame.color_primaries;
+  out.unavailable_reason = ignored_reason;
+  out.pane_label = ignored_label;
   if (out.mode == PaneMode::Unavailable) {
-    out.unavailable_reason = ignored_reason;
-    out.pane_label = ignored_label;
     return;
   }
   const SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
@@ -552,6 +569,9 @@ void compute_vectorscope_data(const AVFrame& left, const AVFrame& right, Convers
 std::string build_window_title_suffix(const VectorscopeData& data) {
   const auto pane_token = [](const PaneVectorscope& pane) -> std::string {
     if (pane.mode == PaneMode::Unavailable) {
+      if (!pane.unavailable_reason.empty()) {
+        return std::string("unavailable: ") + pane.unavailable_reason;
+      }
       return "unavailable";
     }
     return pane.pane_label;
@@ -560,6 +580,16 @@ std::string build_window_title_suffix(const VectorscopeData& data) {
   std::snprintf(buf, sizeof(buf), "L: %s / R: %s — L %llu px / R %llu px", pane_token(data.left).c_str(), pane_token(data.right).c_str(), static_cast<unsigned long long>(data.left.valid_total),
                 static_cast<unsigned long long>(data.right.valid_total));
   return buf;
+}
+
+bool vectorscope_data_equal(const VectorscopeData& a, const VectorscopeData& b) {
+  if (a.shared_peak_count != b.shared_peak_count) {
+    return false;
+  }
+  const auto pane_equal = [](const PaneVectorscope& l, const PaneVectorscope& r) {
+    return l.mode == r.mode && l.valid_total == r.valid_total && l.bins == r.bins;
+  };
+  return pane_equal(a.left, b.left) && pane_equal(a.right, b.right);
 }
 
 bool build_hstack_vectorscope_bitmap(const VectorscopeData& data, int pane_width, int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::string& title_suffix_out) {

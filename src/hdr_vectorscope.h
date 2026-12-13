@@ -72,4 +72,6 @@ bool build_hstack_vectorscope_bitmap(const VectorscopeData& data, int pane_width
 
 std::string build_window_title_suffix(const VectorscopeData& data);
 
+bool vectorscope_data_equal(const VectorscopeData& a, const VectorscopeData& b);
+
 }  // namespace hdr_vectorscope

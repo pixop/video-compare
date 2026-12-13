@@ -231,7 +231,7 @@ tagged cutouts and a side-by-side PNG without overlays. If their color tags diff
 uses BT.2020 PQ and the same SDR reference white as playback. Matching inputs are joined without
 conversion. Export requires an FFmpeg PNG encoder that can write the color tags.
 
-In native HDR, **F1** toggles a side-by-side **luminance histogram** (percent of pixels per PQ-code bin, 0–10,000 nits), **F2** toggles a **BT.2020 Cb/Cr vectorscope** (signal chroma from nonlinear RGB48; BT.2111 PQ/HLG reference bars per pane), and **F3** toggles the matching **luminance waveform**. All three can stay open together and share one asynchronous worker. Legacy FFmpeg scope color modes apply to SDR scopes only.
+In native HDR, **F1** toggles a side-by-side **luminance histogram** (percent of pixels per PQ-code bin, 0–10,000 nits), **F2** toggles a **BT.2020 Cb/Cr vectorscope** (BT.2100 Table 6 signal chroma from nonlinear RGB48; **BT.2111-2** PQ @58% / HLG @75% graticule marks per pane — signal levels, not appearance matching), and **F3** toggles the matching **luminance waveform**. All three can stay open together and share one asynchronous worker that returns density counts; SDL presentation rasterizes on the main thread. Legacy FFmpeg scope color modes apply to SDR scopes only.
 
 ## Configuration file
 

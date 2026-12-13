@@ -34,14 +34,15 @@ AVFrame* make_rgb48(VideoFrameBufferPool& pool, const int w, const int h, const 
   return frame;
 }
 
-void poll_until_applied(ScopeManager& manager, const std::string& left_key, const std::string& right_key) {
+void poll_until_applied(ScopeManager& manager, const std::string& left_key, const std::string& right_key, const bool need_waveform, const bool need_histogram, const bool need_vectorscope) {
   for (int attempt = 0; attempt < 200; ++attempt) {
     const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     manager.poll_native_hdr_waveform_ready(left_key, right_key, false, now_us);
     manager.render_native_hdr_waveform_if_needed();
-    const bool waveform = manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform);
-    const bool histogram = manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram);
-    if (waveform && histogram) {
+     const bool waveform = !need_waveform || manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform);
+    const bool histogram = !need_histogram || manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram);
+    const bool vectorscope = !need_vectorscope || manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope);
+    if (waveform && histogram && vectorscope) {
       return;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -115,7 +116,7 @@ void test_close_one_scope_while_paused_keeps_survivor_preview() {
   const std::string right_key = FrameMetadata::require_key(right);
   check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 64, 64, 64, 64, {0, 0, 64, 64}, config.width / 2, config.height, left_key, right_key, 100.0F),
         "initial dual-scope submit");
-  poll_until_applied(manager, left_key, right_key);
+  poll_until_applied(manager, left_key, right_key, true, true, false);
   manager.render_native_hdr_waveform_if_needed();
   check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform), "waveform preview must be retained after apply");
   check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram), "histogram preview must be retained after apply");
@@ -125,6 +126,57 @@ void test_close_one_scope_while_paused_keeps_survivor_preview() {
   check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform), "waveform preview must survive histogram close while paused");
   check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram), "closed histogram must not retain preview");
 
+  av_frame_free(&left);
+  av_frame_free(&right);
+}
+
+void test_triple_scope_job_includes_vectorscope() {
+  VideoFrameBufferPool pool;
+  AVFrame* left = make_rgb48(pool, 64, 64, 1);
+  AVFrame* right = make_rgb48(pool, 64, 64, 1);
+  hdr_scope_job::NativeHdrWaveformJob job;
+  job.output_mask = hdr_scope_job::kNativeHdrOutputWaveform | hdr_scope_job::kNativeHdrOutputHistogram | hdr_scope_job::kNativeHdrOutputVectorscope;
+  job.roi_x = 0;
+  job.roi_y = 0;
+  job.roi_w = 64;
+  job.roi_h = 64;
+  job.fit = ConversionFit::Stretch;
+  job.left_content_w = 64;
+  job.left_content_h = 64;
+  job.right_content_w = 64;
+  job.right_content_h = 64;
+  job.pane_width = 512;
+  job.pane_height = 256;
+  check(hdr_scope_job::fill_frame_refs(job, left, right), "fill_frame_refs");
+  hdr_scope_job::NativeHdrScopeCompleted completed;
+  hdr_scope_job::compute_native_hdr_scope_job(job, completed);
+  check(completed.waveform.ok, "triple-scope job must rasterize waveform");
+  check(completed.histogram.ok, "triple-scope job must compute histogram");
+  check(completed.vectorscope.ok, "triple-scope job must compute vectorscope");
+  check(completed.vectorscope.vectorscope_data_valid, "vectorscope density counts must be published");
+  check(completed.vectorscope.rgb.empty(), "worker must not rasterize vectorscope bitmap");
+  av_frame_free(&left);
+  av_frame_free(&right);
+}
+
+void test_vectorscope_manager_lifecycle() {
+  ScopesConfig config{};
+  config.histogram = true;
+  config.waveform = true;
+  config.vectorscope = true;
+  ScopeManager manager(config, true, 0, true);
+  VideoFrameBufferPool pool;
+  AVFrame* left = make_rgb48(pool, 64, 64, 20);
+  AVFrame* right = make_rgb48(pool, 64, 64, 20);
+  const std::string left_key = FrameMetadata::require_key(left);
+  const std::string right_key = FrameMetadata::require_key(right);
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 64, 64, 64, 64, {0, 0, 64, 64}, config.width / 2, config.height, left_key, right_key, 100.0F),
+        "initial triple-scope submit");
+  poll_until_applied(manager, left_key, right_key, true, true, true);
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "vectorscope preview retained");
+  check(!manager.request_toggle(ScopeWindow::Type::Waveform), "close waveform");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram), "histogram survives waveform close");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "vectorscope survives waveform close");
   av_frame_free(&left);
   av_frame_free(&right);
 }
@@ -147,6 +199,8 @@ int main() {
     test_native_hdr_without_waveform_scope();
     test_no_worker_until_valid_submit();
     test_close_one_scope_while_paused_keeps_survivor_preview();
+    test_triple_scope_job_includes_vectorscope();
+    test_vectorscope_manager_lifecycle();
     std::cout << "OK test_hdr_scope_manager_lifecycle\n";
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

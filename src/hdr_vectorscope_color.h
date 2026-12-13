@@ -56,16 +56,15 @@ struct ReferenceBar {
   int cr_idx;
 };
 
-// BT.2111-2 Table 2 (10-bit full-range PQ @ 58% peak white = 602) and Table 3 (HLG @ 75% = 768),
-// scaled to RGB48 full range. Values transcribed independently of the production projection.
-inline uint16_t scale_10_to_16(const int code_10) {
+// BT.2111-2 Table 2 (PQ nominal 58% peak white, 10-bit code 602) and Table 3 (HLG nominal 75%, code 768).
+// Chromatic bars keep the published high 10-bit codes; signal-zero chroma is RGB48 0 (table code 64 is
+// narrow-range black only — not full-range chroma zero). Gray uses all three high codes. Signal levels are
+// nonlinear R′G′B′ fractions after scaling to RGB48, not display luminance percent.
+inline uint16_t scale_10_to_rgb48(const int code_10) {
   return static_cast<uint16_t>(std::lround(static_cast<double>(code_10) * 65535.0 / 1023.0));
 }
 
-inline ReferenceBar make_bar(const char* name, int r10, int g10, int b10) {
-  const uint16_t r = scale_10_to_16(r10);
-  const uint16_t g = scale_10_to_16(g10);
-  const uint16_t b = scale_10_to_16(b10);
+inline ReferenceBar make_bar_rgb48(const char* name, uint16_t r, uint16_t g, uint16_t b) {
   const Bt2020CbCr xy = project_rgb48_signal(r, g, b);
   int cb_idx = 0;
   int cr_idx = 0;
@@ -75,22 +74,22 @@ inline ReferenceBar make_bar(const char* name, int r10, int g10, int b10) {
 
 inline const std::array<ReferenceBar, 7>& reference_bars(const ReferenceTransfer transfer) {
   static const std::array<ReferenceBar, 7> pq = {{
-      make_bar("gray", 602, 602, 602),
-      make_bar("yellow", 602, 602, 64),
-      make_bar("cyan", 64, 602, 602),
-      make_bar("green", 64, 602, 64),
-      make_bar("magenta", 602, 64, 602),
-      make_bar("red", 602, 64, 64),
-      make_bar("blue", 64, 64, 602),
+      make_bar_rgb48("gray", scale_10_to_rgb48(602), scale_10_to_rgb48(602), scale_10_to_rgb48(602)),
+      make_bar_rgb48("yellow", scale_10_to_rgb48(602), scale_10_to_rgb48(602), 0),
+      make_bar_rgb48("cyan", 0, scale_10_to_rgb48(602), scale_10_to_rgb48(602)),
+      make_bar_rgb48("green", 0, scale_10_to_rgb48(602), 0),
+      make_bar_rgb48("magenta", scale_10_to_rgb48(602), 0, scale_10_to_rgb48(602)),
+      make_bar_rgb48("red", scale_10_to_rgb48(602), 0, 0),
+      make_bar_rgb48("blue", 0, 0, scale_10_to_rgb48(602)),
   }};
   static const std::array<ReferenceBar, 7> hlg = {{
-      make_bar("gray", 768, 768, 768),
-      make_bar("yellow", 768, 768, 64),
-      make_bar("cyan", 64, 768, 768),
-      make_bar("green", 64, 768, 64),
-      make_bar("magenta", 768, 64, 768),
-      make_bar("red", 768, 64, 64),
-      make_bar("blue", 64, 64, 768),
+      make_bar_rgb48("gray", scale_10_to_rgb48(768), scale_10_to_rgb48(768), scale_10_to_rgb48(768)),
+      make_bar_rgb48("yellow", scale_10_to_rgb48(768), scale_10_to_rgb48(768), 0),
+      make_bar_rgb48("cyan", 0, scale_10_to_rgb48(768), scale_10_to_rgb48(768)),
+      make_bar_rgb48("green", 0, scale_10_to_rgb48(768), 0),
+      make_bar_rgb48("magenta", scale_10_to_rgb48(768), 0, scale_10_to_rgb48(768)),
+      make_bar_rgb48("red", scale_10_to_rgb48(768), 0, 0),
+      make_bar_rgb48("blue", 0, 0, scale_10_to_rgb48(768)),
   }};
   return transfer == ReferenceTransfer::Pq58 ? pq : hlg;
 }
