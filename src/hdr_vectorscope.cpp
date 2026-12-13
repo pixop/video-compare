@@ -548,6 +548,12 @@ uint64_t pane_density_peak(const PaneVectorscope& pane) {
 
 uint64_t shared_density_peak(const VectorscopeData& data) { return std::max(pane_density_peak(data.left), pane_density_peak(data.right)); }
 
+int plot_bitmap_side_for_pane(const int drawable_w, const int drawable_h, const float header_h, const float footer_h) {
+  const float plot_dst_w = std::max(1.0F, static_cast<float>(drawable_w) / 2.0F);
+  const float plot_area_h = std::max(1.0F, static_cast<float>(drawable_h) - header_h - footer_h);
+  return std::max(1, static_cast<int>(std::floor(std::min(plot_dst_w, plot_area_h))));
+}
+
 std::array<ReferenceMarker, 6> reference_markers_for_transfer(const AVColorTransferCharacteristic trc) {
   if (trc == AVCOL_TRC_ARIB_STD_B67) {
   // BT.2111-3 HLG 75% narrow main bars (Table 6 signal chroma, not appearance-matched PQ).

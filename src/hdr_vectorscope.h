@@ -63,6 +63,9 @@ std::string unsupported_pane_reason(const AVFrame& frame);
 uint64_t pane_density_peak(const PaneVectorscope& pane);
 uint64_t shared_density_peak(const VectorscopeData& data);
 
+// Square plot bitmap extent that fits between measured header/footer chrome (matches F2 SDL presentation).
+int plot_bitmap_side_for_pane(int drawable_w, int drawable_h, float header_h, float footer_h);
+
 std::array<ReferenceMarker, 6> reference_markers_for_transfer(AVColorTransferCharacteristic trc);
 
 void accumulate_pane_vectorscope_scalar_baseline(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, PaneVectorscope& out);

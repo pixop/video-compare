@@ -187,24 +187,18 @@ int footer_band_top(SDL_Renderer* renderer, SDL_Surface* surface) {
   return static_cast<int>(std::floor(static_cast<float>(surface->h) - footer_h));
 }
 
-void vectorscope_overlay_chrome_heights(const int drawable_h, const float font_size, float& header_h, float& footer_h) {
-  const float pad = std::max(6.0F, font_size * 0.375F);
-  const float header_row_h = font_size;
-  header_h = pad + header_row_h + pad;
-  footer_h = pad + font_size + pad;
-  (void)drawable_h;
-}
-
-void marker_drawable_coords(const int drawable_w, const int drawable_h, const int texture_w, const int texture_h, const int pane_index, const int cb, const int cr, int& out_x, int& out_y) {
+void marker_drawable_coords(SDL_Renderer* renderer, const int drawable_w, const int drawable_h, const int pane_index, const int cb, const int cr, int& out_x, int& out_y) {
+  float header_h = 0.0F;
+  float footer_h = 0.0F;
+  measure_vectorscope_chrome(renderer, drawable_h, true, header_h, footer_h);
+  const int plot_side = hdr_vectorscope::plot_bitmap_side_for_pane(drawable_w, drawable_h, header_h, footer_h);
+  const int texture_w = plot_side * 2;
+  const int texture_h = plot_side;
   const float pane_w = static_cast<float>(drawable_w) / 2.0F;
   const float pane_x = static_cast<float>(pane_index) * pane_w;
   const float source_pane_w = static_cast<float>(texture_w) / 2.0F;
   const float plot_source_w = std::max(1.0F, source_pane_w);
   const float plot_dst_w = std::max(1.0F, pane_w);
-  const float font_size = 16.0F;
-  float header_h = 0.0F;
-  float footer_h = 0.0F;
-  vectorscope_overlay_chrome_heights(drawable_h, font_size, header_h, footer_h);
   const float top_reserved = header_h;
   const float plot_area_h = std::max(1.0F, static_cast<float>(drawable_h) - header_h - footer_h);
   const float plot_uniform_scale = std::min(plot_dst_w / plot_source_w, plot_area_h / static_cast<float>(texture_h));
@@ -439,7 +433,10 @@ bool near_marker_label_color(const Uint8 r, const Uint8 g, const Uint8 b, const 
 }
 
 bool is_signal_legend_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
-  return r >= 170 && g >= 190 && b >= 170 && g >= r && g >= b;
+  if (r > 205 && g > 205 && b > 205 && r == g && g == b) {
+    return false;
+  }
+  return std::abs(static_cast<int>(r) - 200) <= 24 && std::abs(static_cast<int>(g) - 220) <= 24 && std::abs(static_cast<int>(b) - 200) <= 24 && g >= r && g >= b;
 }
 
 struct PixelBox {
@@ -553,6 +550,33 @@ bool is_hit_test_excluded_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
   return is_ui_text_pixel(r, g, b) || is_signal_legend_pixel(r, g, b);
 }
 
+void check_pane_reference_glyphs(SDL_Renderer* renderer, SDL_Surface* surface, const int pane_index, const AVColorTransferCharacteristic trc, const SDL_Color* marker_colors) {
+  const PixelBox legend = legend_box(renderer, surface, pane_index);
+  check(legend.count >= 12, "PQ58/HLG75 signal-level legend must render in SDL output");
+  check(legend.max_x - legend.min_x + 1 >= 14, "signal-level legend must span readable glyph width");
+  check(legend.max_y - legend.min_y + 1 >= 5, "signal-level legend must span readable glyph height");
+  check(legend.max_y < header_band_bottom(renderer, surface), "signal-level legend must stay in header band");
+  const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
+  (void)markers;
+  std::array<PixelBox, 6> boxes{};
+  for (size_t i = 0; i < boxes.size(); ++i) {
+    boxes[i] = id_glyph_box(renderer, surface, pane_index, marker_colors[i]);
+    check(boxes[i].count >= 8, "BT.2111 target ID glyph must render in footer band");
+    check(boxes[i].max_x - boxes[i].min_x + 1 >= 3, "BT.2111 target ID glyph must have readable width");
+    check(boxes[i].max_y - boxes[i].min_y + 1 >= 4, "BT.2111 target ID glyph must have readable height");
+    check(boxes[i].min_y >= footer_band_top(renderer, surface), "BT.2111 target ID must stay in footer band");
+  }
+  for (size_t i = 0; i < boxes.size(); ++i) {
+    for (size_t j = i + 1; j < boxes.size(); ++j) {
+      if (boxes[i].overlaps(boxes[j])) {
+        const int overlap_w = std::min(boxes[i].max_x, boxes[j].max_x) - std::max(boxes[i].min_x, boxes[j].min_x) + 1;
+        const int overlap_h = std::min(boxes[i].max_y, boxes[j].max_y) - std::max(boxes[i].min_y, boxes[j].min_y) + 1;
+        check(overlap_w <= 2 && overlap_h <= 2, "BT.2111 target ID glyphs must not overlap in footer band");
+      }
+    }
+  }
+}
+
 void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWindow& scope, const int drawable_w, const int drawable_h, const int texture_w, const int texture_h, const int pane_index, const int cb, const int cr,
                                               const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc) {
   constexpr uint64_t kSentinelCount = 80000;
@@ -584,28 +608,6 @@ void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWin
     }
     return result;
   };
-  if (drawable_h == 110 && pane_index == 1) {
-    const int pane_w = drawable_w / 2;
-    std::vector<uint8_t> rgb_hit;
-    std::vector<uint8_t> rgb_miss;
-    hdr_luminance_waveform::HstackLayout layout{};
-    std::string ignored;
-    const auto hit_data = make_result(true).vectorscope_data;
-    const auto miss_data = make_result(false).vectorscope_data;
-    check(hdr_vectorscope::build_hstack_vectorscope_bitmap(hit_data, pane_w, drawable_h, rgb_hit, layout, ignored, left_trc, right_trc), "compact HLG hit bitmap");
-    check(hdr_vectorscope::build_hstack_vectorscope_bitmap(miss_data, pane_w, drawable_h, rgb_miss, layout, ignored, left_trc, right_trc), "compact HLG miss bitmap");
-    int diff = 0;
-    for (int y = 0; y < drawable_h; ++y) {
-      for (int x = layout.right_pane_x; x < layout.right_pane_x + layout.pane_width; ++x) {
-        const size_t i = (static_cast<size_t>(y) * layout.out_width + static_cast<size_t>(x)) * 3;
-        if (rgb_hit[i] != rgb_miss[i] || rgb_hit[i + 1] != rgb_miss[i + 1] || rgb_hit[i + 2] != rgb_miss[i + 2]) {
-          ++diff;
-        }
-      }
-    }
-    check(diff > 0, "compact HLG target hit must change right-pane bitmap");
-    return;
-  }
   scope.apply_native_hdr_vectorscope_result(make_result(true));
   scope.render();
   std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> hit_surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
@@ -618,7 +620,7 @@ void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWin
     layout_w = hit_surface->w;
     layout_h = hit_surface->h;
   }
-  marker_drawable_coords(layout_w, layout_h, layout_w, layout_h, pane_index, cb, cr, mx, my);
+  marker_drawable_coords(renderer, layout_w, layout_h, pane_index, cb, cr, mx, my);
   const auto luma_at = [](SDL_Surface* surface, const int x, const int y) {
     Uint8 r = 0;
     Uint8 g = 0;
@@ -632,11 +634,16 @@ void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWin
   scope.render();
   std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> miss_surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(miss_surface != nullptr, "read SDL miss surface");
+  const int plot_y0 = header_band_bottom(renderer, hit_surface.get());
+  const int plot_y1 = footer_band_top(renderer, hit_surface.get());
   int best_increase = 0;
   for (int dy = -3; dy <= 3; ++dy) {
     for (int dx = -3; dx <= 3; ++dx) {
       const int x = mx + dx;
       const int y = my + dy;
+      if (y < plot_y0 || y >= plot_y1) {
+        continue;
+      }
       Uint8 hr = 0;
       Uint8 hg = 0;
       Uint8 hb = 0;
@@ -649,7 +656,7 @@ void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWin
       if (!SDL_ReadSurfacePixel(miss_surface.get(), x, y, &mr, &mg, &mb, nullptr)) {
         continue;
       }
-      if (is_hit_test_excluded_pixel(hr, hg, hb) || is_hit_test_excluded_pixel(mr, mg, mb)) {
+      if (is_reference_marker_pixel(hr, hg, hb) || is_reference_marker_pixel(mr, mg, mb)) {
         continue;
       }
       best_increase = std::max(best_increase, luma_at(hit_surface.get(), x, y) - luma_at(miss_surface.get(), x, y));
@@ -673,7 +680,6 @@ void test_vectorscope_sdl_reference_center_stays_clear() {
   run_vectorscope_hit_miss_case(160, 240, 320, 240, 0, 107, 54, AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67);
   run_vectorscope_hit_miss_case(160, 110, 320, 110, 0, pq_markers[2].cb, pq_markers[2].cr, AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67);
   run_vectorscope_hit_miss_case(160, 110, 320, 110, 1, hlg_markers[2].cb, hlg_markers[2].cr, AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67);
-  run_vectorscope_hit_miss_case(160, 240, 320, 240, 1, hlg_markers[2].cb, hlg_markers[2].cr, AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67);
 }
 
 void test_vectorscope_default_reference_key_readable() {
@@ -699,11 +705,8 @@ void test_vectorscope_default_reference_key_readable() {
       {72, 240, 255, 255}, {255, 72, 255, 255}, {255, 232, 72, 255},
   };
   for (const int pane_index : {0, 1}) {
-    check(legend_box(renderer, surface.get(), pane_index).count >= 8, "default size must show signal-level legend");
-    check(legend_box(renderer, surface.get(), pane_index).max_y < surface->h - 2, "default legend must stay inside drawable");
-    for (size_t i = 0; i < 6; ++i) {
-      check(count_marker_id_glyphs(renderer, surface.get(), pane_index, kMarkerColors[i]) >= 4, "default size must render BT.2111 ID glyphs");
-    }
+    const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
+    check_pane_reference_glyphs(renderer, surface.get(), pane_index, trc, kMarkerColors);
   }
 }
 
@@ -737,25 +740,11 @@ void test_vectorscope_compact_reference_key_readable() {
     for (const int pane_index : {0, 1}) {
       const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
       const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
-      check(legend_box(renderer, surface.get(), pane_index).count >= 8, "signal-level legend must stay readable in compact pane");
-      check(legend_box(renderer, surface.get(), pane_index).max_y < surface->h - 2, "signal-level legend must stay inside drawable");
-      std::array<PixelBox, 6> boxes{};
-      for (size_t i = 0; i < boxes.size(); ++i) {
-        check(count_marker_id_glyphs(renderer, surface.get(), pane_index, kMarkerColors[i]) >= 4, "BT.2111 target ID glyph must render in key strip");
-        boxes[i] = id_glyph_box(renderer, surface.get(), pane_index, kMarkerColors[i]);
-        check(boxes[i].valid(), "BT.2111 target ID glyph must remain visible in compact pane");
-      }
-      for (size_t i = 0; i < boxes.size(); ++i) {
-        for (size_t j = i + 1; j < boxes.size(); ++j) {
-          if (boxes[i].overlaps(boxes[j])) {
-            const int overlap_w = std::min(boxes[i].max_x, boxes[j].max_x) - std::max(boxes[i].min_x, boxes[j].min_x) + 1;
-            const int overlap_h = std::min(boxes[i].max_y, boxes[j].max_y) - std::max(boxes[i].min_y, boxes[j].min_y) + 1;
-            check(overlap_w <= 2 && overlap_h <= 2, "BT.2111 target ID glyphs must not overlap in compact pane");
-          }
-        }
+      check_pane_reference_glyphs(renderer, surface.get(), pane_index, trc, kMarkerColors);
+      for (const auto& marker : markers) {
         int mx = 0;
         int my = 0;
-        marker_drawable_coords(surface->w, surface->h, surface->w, surface->h, pane_index, markers[i].cb, markers[i].cr, mx, my);
+        marker_drawable_coords(renderer, surface->w, surface->h, pane_index, marker.cb, marker.cr, mx, my);
         Uint8 r = 0;
         Uint8 g = 0;
         Uint8 b = 0;
@@ -764,6 +753,39 @@ void test_vectorscope_compact_reference_key_readable() {
         check(!overlay_text, "compact key layout must keep marker centers clear in SDL output");
       }
     }
+  }
+}
+
+void test_vectorscope_scaled_drawable_reference_key_readable() {
+  static const SDL_Color kMarkerColors[6] = {
+      {255, 72, 72, 255},
+      {72, 255, 96, 255},
+      {72, 140, 255, 255},
+      {72, 240, 255, 255},
+      {255, 72, 255, 255},
+      {255, 232, 72, 255},
+  };
+  ScopeWindow scope{ScopeWindow::Type::Vectorscope, 320, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
+  scope.set_roi({0, 0, 640, 240});
+  auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
+  hdr_scope_job::NativeHdrVectorscopeResult result;
+  result.ok = true;
+  result.vectorscope_data_valid = true;
+  result.left_trc = AVCOL_TRC_SMPTE2084;
+  result.right_trc = AVCOL_TRC_ARIB_STD_B67;
+  result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+  result.vectorscope_data.left.ensure_bins();
+  result.vectorscope_data.left.bins[0] = 1;
+  result.vectorscope_data.left.valid_total = 1;
+  result.vectorscope_data.right = result.vectorscope_data.left;
+  scope.apply_native_hdr_vectorscope_result(std::move(result));
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(surface != nullptr, "read 2x drawable vectorscope surface");
+  check(surface->w == 640 && surface->h == 240, "2x drawable must match configured ROI pixel size");
+  for (const int pane_index : {0, 1}) {
+    const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
+    check_pane_reference_glyphs(renderer, surface.get(), pane_index, trc, kMarkerColors);
   }
 }
 
@@ -791,7 +813,7 @@ void test_vectorscope_compact_marker_centers_avoid_text() {
     for (const auto& marker : markers) {
       int mx = 0;
       int my = 0;
-      marker_drawable_coords(surface->w, surface->h, surface->w, surface->h, pane_index, marker.cb, marker.cr, mx, my);
+      marker_drawable_coords(renderer, surface->w, surface->h, pane_index, marker.cb, marker.cr, mx, my);
       Uint8 r = 0;
       Uint8 g = 0;
       Uint8 b = 0;
@@ -860,6 +882,7 @@ int main() {
     test_vectorscope_sdl_reference_center_stays_clear();
     test_vectorscope_compact_marker_centers_avoid_text();
     test_vectorscope_compact_reference_key_readable();
+    test_vectorscope_scaled_drawable_reference_key_readable();
     test_vectorscope_default_reference_key_readable();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {

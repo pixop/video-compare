@@ -35,6 +35,7 @@ LabelTexture make_wrapped_label(SDL_Renderer* renderer, TTF_Font* font, const ch
   }
   return texture;
 }
+
 }  // namespace
 
 SDL_Color marker_label_color(const size_t index) {
@@ -62,6 +63,39 @@ struct HdrVectorscopePresentation::LabelTextures {
   std::array<int, 2> unavailable_wrap_width{};
   std::array<LabelTexture, 2> unavailable_labels;
 };
+
+namespace {
+
+float blended_label_height(TTF_Font* font, const char* text) {
+  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{TTF_RenderText_Blended(font, text, 0, SDL_Color{220, 220, 220, 255}), SDL_DestroySurface};
+  return surface ? static_cast<float>(surface->h) : static_cast<float>(TTF_GetFontHeight(font));
+}
+
+struct OverlayChrome {
+  float header_h{0.0F};
+  float footer_h{0.0F};
+  float plot_area_h{0.0F};
+  int plot_bitmap_side{1};
+};
+
+OverlayChrome measure_overlay_chrome_from_font(const int drawable_w, const int drawable_h, const int font_size, TTF_Font* font, const bool reserve_footer) {
+  OverlayChrome chrome;
+  const float pad = std::max(6.0F, font_size * 0.375F);
+  const float cr_h = font != nullptr ? blended_label_height(font, "Cr ↑") : static_cast<float>(font_size);
+  const float cb_h = font != nullptr ? blended_label_height(font, "Cb →") : static_cast<float>(font_size);
+  const float side_h = font != nullptr ? blended_label_height(font, "L") : static_cast<float>(font_size);
+  const float key_label_h = font != nullptr ? blended_label_height(font, "R") : static_cast<float>(font_size);
+  const float max_legend_h =
+      font != nullptr ? std::max(blended_label_height(font, "HLG75"), blended_label_height(font, "PQ58")) : static_cast<float>(font_size);
+  const float header_row_h = std::max({cr_h, cb_h, side_h, max_legend_h});
+  chrome.header_h = pad + header_row_h + pad;
+  chrome.footer_h = reserve_footer ? pad + key_label_h + pad : 0.0F;
+  chrome.plot_area_h = std::max(1.0F, static_cast<float>(drawable_h) - chrome.header_h - chrome.footer_h);
+  chrome.plot_bitmap_side = hdr_vectorscope::plot_bitmap_side_for_pane(drawable_w, drawable_h, chrome.header_h, chrome.footer_h);
+  return chrome;
+}
+
+}  // namespace
 
 HdrVectorscopePresentation::HdrVectorscopePresentation() = default;
 
@@ -137,10 +171,15 @@ SDL_Texture* HdrVectorscopePresentation::texture_for_present(SDL_Renderer* rende
       out_w = texture_width_ > 0 ? texture_width_ : 640;
       out_h = texture_height_ > 0 ? texture_height_ : 240;
     }
-    const int pane_w = std::max(1, out_w / 2);
+    const float window_scale = SDL_GetWindowDisplayScale(SDL_GetRenderWindow(renderer));
+    const int font_size = std::max(16, static_cast<int>(std::lround(16.0F * window_scale)));
+    const std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> font{open_ui_font_at_size({}, EmbeddedFont::SourceCodePro, font_size, "HDR vectorscope labels"), TTF_CloseFont};
+    const bool reserve_footer = hdr_metadata::is_native_comparison_transfer(left_trc_) || hdr_metadata::is_native_comparison_transfer(right_trc_);
+    const OverlayChrome chrome = measure_overlay_chrome_from_font(out_w, out_h, font_size, font.get(), reserve_footer);
+    const int pane_side = chrome.plot_bitmap_side;
     hdr_luminance_waveform::HstackLayout layout;
     std::string ignored_title;
-    if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(vectorscope_data_, pane_w, out_h, pending_rgb_, layout, ignored_title, left_trc_, right_trc_)) {
+    if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(vectorscope_data_, pane_side, pane_side, pending_rgb_, layout, ignored_title, left_trc_, right_trc_)) {
       valid_texture_ = false;
       return nullptr;
     }
@@ -220,24 +259,16 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
   const float pad = std::max(6.0F, font_size * 0.375F);
   const float plot_source_w = std::max(1.0F, source_pane_w);
   const float plot_dst_w = std::max(1.0F, pane_w);
+  const bool reserve_footer = vectorscope_data_valid_ && (hdr_metadata::is_native_comparison_transfer(left_trc_) || hdr_metadata::is_native_comparison_transfer(right_trc_));
+  const OverlayChrome chrome = measure_overlay_chrome_from_font(drawable_w, drawable_h, font_size, font.get(), reserve_footer);
+  const float header_h = chrome.header_h;
+  const float footer_h = chrome.footer_h;
+  const float plot_area_h = chrome.plot_area_h;
+  const float header_row_h = header_h - 2.0F * pad;
   const float cr_h = labels_->cr_axis ? static_cast<float>(labels_->cr_axis->h) : static_cast<float>(font_size);
   const float cb_h = labels_->cb_axis ? static_cast<float>(labels_->cb_axis->h) : static_cast<float>(font_size);
   const float side_h = labels_->sides[0] ? static_cast<float>(labels_->sides[0]->h) : static_cast<float>(font_size);
-  const float key_label_h = labels_->side_markers[0][0] ? static_cast<float>(labels_->side_markers[0][0]->h) : static_cast<float>(font_size);
-  const bool reserve_footer = vectorscope_data_valid_ && (hdr_metadata::is_native_comparison_transfer(left_trc_) || hdr_metadata::is_native_comparison_transfer(right_trc_));
-  float max_legend_h = 0.0F;
-  if (reserve_footer) {
-    for (size_t side = 0; side < labels_->side_bar_legend.size(); ++side) {
-      if (labels_->side_bar_legend[side]) {
-        max_legend_h = std::max(max_legend_h, static_cast<float>(labels_->side_bar_legend[side]->h));
-      }
-    }
-  }
-  const float header_row_h = std::max({cr_h, cb_h, side_h, max_legend_h});
-  const float header_h = pad + header_row_h + pad;
-  const float footer_h = reserve_footer ? pad + key_label_h + pad : 0.0F;
   const float top_reserved = header_h;
-  const float plot_area_h = std::max(1.0F, h - header_h - footer_h);
   const float plot_uniform_scale = std::min(plot_dst_w / plot_source_w, plot_area_h / static_cast<float>(texture_height_));
 
   for (size_t side = 0; side < labels_->sides.size(); ++side) {
