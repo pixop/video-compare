@@ -245,7 +245,10 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
       const float reason_x = pane_left + std::max(pad, (plot_dst_w - std::min(reason_w, plot_dst_w - 2.0F * pad)) / 2.0F);
       const float reason_y = std::max(pad, (h - reason_label->h) / 2.0F);
       const int clip_h = std::max(0, static_cast<int>(h) - static_cast<int>(2.0F * pad));
-      const SDL_Rect clip{static_cast<int>(std::floor(pane_left + pad)), pad, static_cast<int>(std::floor(std::max(1.0F, plot_dst_w - 2.0F * pad))), clip_h};
+      const int clip_x = static_cast<int>(std::floor(pane_left + pad));
+      const int clip_y = static_cast<int>(std::floor(pad));
+      const int clip_w = static_cast<int>(std::floor(std::max(1.0F, plot_dst_w - 2.0F * pad)));
+      const SDL_Rect clip{clip_x, clip_y, clip_w, clip_h};
       SDL_Rect prior_clip{};
       const bool had_clip = SDL_GetRenderClipRect(renderer, &prior_clip);
       SDL_SetRenderClipRect(renderer, &clip);
