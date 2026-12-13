@@ -377,6 +377,30 @@ void reset_pane_for_frame(const AVFrame& frame, PaneVectorscope& out) {
 
 }  // namespace
 
+namespace {
+int clamp_grid_axis(const int v) {
+  if (v < 0) {
+    return 0;
+  }
+  if (v > kAxisBins - 1) {
+    return kAxisBins - 1;
+  }
+  return v;
+}
+
+void table6_grid_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, int& grid_cb, int& grid_cr) {
+  constexpr double kInv = 1.0 / 65535.0;
+  const double rf = static_cast<double>(r) * kInv;
+  const double gf = static_cast<double>(g) * kInv;
+  const double bf = static_cast<double>(b) * kInv;
+  const double y = 0.2627 * rf + 0.6780 * gf + 0.0593 * bf;
+  const double cb = (bf - y) / 1.8814;
+  const double cr = (rf - y) / 1.4746;
+  grid_cb = clamp_grid_axis(static_cast<int>(std::lround(128.0 + 256.0 * cb)));
+  grid_cr = clamp_grid_axis(static_cast<int>(std::lround(128.0 - 256.0 * cr)));
+}
+}  // namespace
+
 void project_rgb48_batch_table6(const uint16_t* rs, const uint16_t* gs, const uint16_t* bs, const int count, uint32_t* out_bins) {
   constexpr float kInv = 1.0F / 65535.0F;
   constexpr float kYr = 0.2627F;
@@ -397,20 +421,10 @@ void project_rgb48_batch_table6(const uint16_t* rs, const uint16_t* gs, const ui
       cb_axis[i] = 128.0F + 256.0F * ((bf - y) / kCbDiv);
       cr_axis[i] = 128.0F - 256.0F * ((rf - y) / kCrDiv);
     }
-#pragma GCC ivdep
     for (int i = 0; i < chunk; ++i) {
-      int grid_cb = static_cast<int>(std::nearbyint(cb_axis[i]));
-      int grid_cr = static_cast<int>(std::nearbyint(cr_axis[i]));
-      if (grid_cb < 0) {
-        grid_cb = 0;
-      } else if (grid_cb > kAxisBins - 1) {
-        grid_cb = kAxisBins - 1;
-      }
-      if (grid_cr < 0) {
-        grid_cr = 0;
-      } else if (grid_cr > kAxisBins - 1) {
-        grid_cr = kAxisBins - 1;
-      }
+      int grid_cb = 0;
+      int grid_cr = 0;
+      table6_grid_from_rgb48(rs[offset + i], gs[offset + i], bs[offset + i], grid_cb, grid_cr);
       out_bins[offset + i] = static_cast<uint32_t>(grid_cb + grid_cr * kAxisBins);
     }
     offset += chunk;
@@ -476,7 +490,7 @@ std::string unsupported_pane_reason(const AVFrame& frame) {
   }
   if (frame.color_primaries != AVCOL_PRI_BT2020) {
     if (frame.color_primaries == AVCOL_PRI_BT709 || hdr_color::is_bt601_primaries(frame.color_primaries)) {
-      return "SDR primaries (BT.2020 PQ/HLG required)";
+      return "SDR primaries (needs BT.2020 PQ/HLG)";
     }
     return "unsupported primaries";
   }

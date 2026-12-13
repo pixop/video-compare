@@ -192,6 +192,56 @@ int max_vectorscope_brightness(SDL_Surface* surface, const int pane_index) {
   return max_v;
 }
 
+int count_unavailable_tint(SDL_Surface* surface, const int pane_index) {
+  int count = 0;
+  const int pane_x0 = pane_index * surface->w / 2;
+  const int pane_x1 = pane_x0 + surface->w / 2;
+  for (int y = 0; y < surface->h; ++y) {
+    for (int x = pane_x0; x < pane_x1; ++x) {
+      Uint8 r = 0, g = 0, b = 0;
+      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+        continue;
+      }
+      if (r > 150 && g > 80 && g < 200 && b > 60 && b < 160) {
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
+void test_vectorscope_unavailable_text_stays_in_pane() {
+  ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
+  scope.set_roi({0, 0, 320, 240});
+  auto* window = SDL_GetWindowFromID(scope.window_id());
+  auto* renderer = SDL_GetRenderer(window);
+  hdr_scope_job::NativeHdrVectorscopeResult result;
+  result.ok = true;
+  result.vectorscope_data_valid = true;
+  result.left_trc = AVCOL_TRC_SMPTE2084;
+  result.right_trc = AVCOL_TRC_BT709;
+  result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+  result.vectorscope_data.left.ensure_bins();
+  result.vectorscope_data.left.valid_total = 1;
+  result.vectorscope_data.left.bins[hdr_vectorscope::bin_index_from_grid(128, 128)] = 1;
+  result.vectorscope_data.right.availability = hdr_vectorscope::PaneAvailability::Unsupported;
+  result.vectorscope_data.right.unavailable_reason = "SDR primaries (needs BT.2020 PQ/HLG)";
+  scope.apply_native_hdr_vectorscope_result(std::move(result));
+  scope.render();
+  SDL_Event event{};
+  event.type = SDL_EVENT_WINDOW_RESIZED;
+  event.window.windowID = scope.window_id();
+  event.window.data1 = 480;
+  event.window.data2 = 240;
+  check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize mixed vectorscope");
+  check(scope.handle_event(event), "resize event");
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(surface != nullptr, "read mixed vectorscope");
+  check(count_unavailable_tint(surface.get(), 1) > 20, "SDR pane must show unavailable explanation");
+  check(count_unavailable_tint(surface.get(), 0) < count_unavailable_tint(surface.get(), 1) / 4, "unavailable text must not spill into HDR pane");
+}
+
 void test_vectorscope_resize_keeps_counts() {
   ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
   scope.set_roi({0, 0, 320, 240});
@@ -294,6 +344,7 @@ int main() {
     test_resize();
     test_histogram_percent_tick_labels();
     test_histogram_resize_keeps_counts();
+    test_vectorscope_unavailable_text_stays_in_pane();
     test_vectorscope_resize_keeps_counts();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {

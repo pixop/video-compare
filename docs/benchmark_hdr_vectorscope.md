@@ -28,7 +28,7 @@ Latest run on this host (`compiler=13.3.0`, `hc=24`):
 
 ### Playback contention (`--contention`)
 
-3s window, 250ms scope cadence, concurrent FP16 `stage_region` on both 4K panes. Modes: `staging_only`, `F2` (vectorscope only), `F1+F2+F3` (histogram + waveform + vectorscope). Staging measures CPU FP16 upload contention only, not panel HDR output.
+3s window × **3 repeats** (median/spread across repeats), 250ms scope cadence, concurrent FP16 `stage_region` on both 4K panes. Modes: `staging_only`, `F1+F3` (luminance only baseline), `F2`, `F1+F2+F3`. F1/F3 always use the optimized RowWorkers path; `serial` vs `parallel` toggles vectorscope accumulation only. Chroma fixture uses independent per-channel narrow-range sweeps (≥64 nonempty bins on 4K). Staging measures CPU FP16 upload contention only, not panel HDR output.
 
 | Mode | vectorscope | pairs_per_s | staging_p95_us | scope_jobs | scope_median_us |
 |------|-------------|-------------|----------------|------------|-----------------|
@@ -57,7 +57,7 @@ GCC **13.3.0** x86_64 generic:
 |------|--------|
 | RGB48 deinterleave → SoA (`project_rgb48_span_to_bin_indices_internal`) | **Vectorized** (4-byte vectors) |
 | Table 6 chroma math (`project_rgb48_batch_table6` first loop: float Y′/Cb/Cr) | **Vectorized** (8- and 16-byte vectors) |
-| Table 6 round/clamp/bin index (second loop in `project_rgb48_batch_table6`) | Scalar (`nearbyint`/branchy clamp) |
+| Table 6 nearest-bin index (`table6_grid_from_rgb48`, double `lround` on uint16 inputs) | Scalar (exact boundary rounding; float SIMD chroma loop precedes it) |
 | `scatter_bins` indexed increments | Scalar (irregular gathers; collision-safe) |
 
 `tests/test_hdr_vectorscope` verifies `project_rgb48_batch_table6` against an independent float oracle (`test_batch_table6_matches_oracle`).

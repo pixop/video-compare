@@ -26,6 +26,15 @@ LabelTexture make_label(SDL_Renderer* renderer, TTF_Font* font, const char* text
   }
   return texture;
 }
+
+LabelTexture make_wrapped_label(SDL_Renderer* renderer, TTF_Font* font, const char* text, SDL_Color color, const int wrap_width) {
+  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{TTF_RenderText_Blended_Wrapped(font, text, 0, color, wrap_width), SDL_DestroySurface};
+  LabelTexture texture{surface ? SDL_CreateTextureFromSurface(renderer, surface.get()) : nullptr};
+  if (!texture) {
+    throw std::runtime_error(std::string("Create HDR vectorscope wrapped label: ") + SDL_GetError());
+  }
+  return texture;
+}
 }  // namespace
 
 struct HdrVectorscopePresentation::LabelTextures {
@@ -37,6 +46,7 @@ struct HdrVectorscopePresentation::LabelTextures {
   std::array<AVColorTransferCharacteristic, 2> side_marker_trc{{AVCOL_TRC_UNSPECIFIED, AVCOL_TRC_UNSPECIFIED}};
   std::array<std::array<LabelTexture, 6>, 2> side_markers{};
   std::array<std::string, 2> unavailable_text;
+  std::array<int, 2> unavailable_wrap_width{};
   std::array<LabelTexture, 2> unavailable_labels;
 };
 
@@ -224,14 +234,23 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
 
     if (pane.availability == hdr_vectorscope::PaneAvailability::Unsupported) {
       const std::string reason = pane.unavailable_reason.empty() ? std::string("unavailable") : pane.unavailable_reason;
-      if (labels_->unavailable_text[side] != reason) {
-        labels_->unavailable_labels[side] = make_label(renderer, font.get(), reason.c_str(), {220, 120, 120, 255});
+      const int wrap_w = std::max(32, static_cast<int>(plot_dst_w - 2.0F * pad));
+      if (labels_->unavailable_text[side] != reason || labels_->unavailable_wrap_width[side] != wrap_w) {
+        labels_->unavailable_labels[side] = make_wrapped_label(renderer, font.get(), reason.c_str(), {220, 120, 120, 255}, wrap_w);
         labels_->unavailable_text[side] = reason;
+        labels_->unavailable_wrap_width[side] = wrap_w;
       }
       const LabelTexture& reason_label = labels_->unavailable_labels[side];
       const float reason_w = static_cast<float>(reason_label->w);
-      const float reason_x = pane_left + std::max(0.0F, (plot_dst_w - std::min(reason_w, plot_dst_w - pad)) / 2.0F);
-      draw_label(reason_label, reason_x, h / 2.0F - reason_label->h / 2.0F);
+      const float reason_x = pane_left + std::max(pad, (plot_dst_w - std::min(reason_w, plot_dst_w - 2.0F * pad)) / 2.0F);
+      const float reason_y = std::max(pad, (h - reason_label->h) / 2.0F);
+      const int clip_h = std::max(0, static_cast<int>(h) - static_cast<int>(2.0F * pad));
+      const SDL_Rect clip{static_cast<int>(std::floor(pane_left + pad)), pad, static_cast<int>(std::floor(std::max(1.0F, plot_dst_w - 2.0F * pad))), clip_h};
+      SDL_Rect prior_clip{};
+      const bool had_clip = SDL_GetRenderClipRect(renderer, &prior_clip);
+      SDL_SetRenderClipRect(renderer, &clip);
+      draw_label(reason_label, reason_x, reason_y);
+      SDL_SetRenderClipRect(renderer, had_clip ? &prior_clip : nullptr);
     } else if (pane.valid_total == 0 && labels_->no_samples) {
       draw_label(labels_->no_samples, pane_left + (plot_dst_w - labels_->no_samples->w) / 2.0F, h / 2.0F - labels_->no_samples->h / 2.0F);
     } else if (hdr_metadata::is_native_comparison_transfer(trc)) {

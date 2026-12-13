@@ -106,6 +106,23 @@ bool ScopeManager::native_hdr_scope_preview_retained(const ScopeWindow::Type typ
   return windows_[idx]->native_hdr_preview_retained();
 }
 
+bool ScopeManager::native_hdr_scope_worker_in_flight() const {
+  if (!native_hdr_slot_) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
+  return native_hdr_slot_->in_flight_;
+}
+
+void ScopeManager::wait_native_hdr_scope_worker_idle() {
+  if (!native_hdr_slot_) {
+    return;
+  }
+  NativeHdrWaveformSlot* slot = native_hdr_slot_.get();
+  std::unique_lock<std::mutex> lk(slot->mutex_);
+  slot->cv_.wait(lk, [&]() { return slot->stop_ || (!slot->in_flight_ && slot->pending_ == nullptr); });
+}
+
 void ScopeManager::ensure_native_hdr_waveform_worker() {
   if (!native_hdr_) {
     return;
@@ -225,9 +242,7 @@ void ScopeManager::native_hdr_waveform_worker_main() {
         slot->completed_ = std::move(result);
         slot->completed_ready_ = true;
       }
-      if (slot->pending_ != nullptr) {
-        slot->cv_.notify_all();
-      }
+      slot->cv_.notify_all();
     }
   }
 }

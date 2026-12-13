@@ -135,15 +135,24 @@ void test_vectorscope_in_flight_close_drops_stale_preview() {
   config.vectorscope = true;
   ScopeManager manager(config, true, 0, true);
   VideoFrameBufferPool pool;
-  constexpr int dim = 1536;
+  constexpr int dim = 2560;
   AVFrame* left = make_rgb48(pool, dim, dim, 41);
   AVFrame* right = make_rgb48(pool, dim, dim, 41);
-  const std::string left_key = FrameMetadata::require_key(left);
-  const std::string right_key = FrameMetadata::require_key(right);
+  std::string left_key = FrameMetadata::require_key(left);
+  std::string right_key = FrameMetadata::require_key(right);
   check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, dim, dim, dim, dim, {0, 0, dim, dim}, config.width / 2, config.height, left_key, right_key, 100.0F),
         "submit large vectorscope job");
-  check(!manager.request_toggle(ScopeWindow::Type::Vectorscope), "close vectorscope before polling completes job");
-  manager.wait_all();
+  bool saw_in_flight = false;
+  for (int attempt = 0; attempt < 800; ++attempt) {
+    if (manager.native_hdr_scope_worker_in_flight()) {
+      saw_in_flight = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(saw_in_flight, "vectorscope job must dequeue before close invalidates epoch");
+  check(!manager.request_toggle(ScopeWindow::Type::Vectorscope), "close vectorscope during in-flight work");
+  manager.wait_native_hdr_scope_worker_idle();
   check(manager.request_toggle(ScopeWindow::Type::Vectorscope), "reopen vectorscope");
   for (int attempt = 0; attempt < 80; ++attempt) {
     const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -151,7 +160,18 @@ void test_vectorscope_in_flight_close_drops_stale_preview() {
     manager.render_native_hdr_waveform_if_needed();
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
-  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "superseded in-flight F2 job must not populate reopened window");
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "invalidated in-flight result must not populate reopened window");
+  left->pts = 99;
+  right->pts = 99;
+  FrameMetadata::set_key(left, FrameMetadata::make_frame_key(left));
+  FrameMetadata::set_key(right, FrameMetadata::make_frame_key(right));
+  left_key = FrameMetadata::require_key(left);
+  right_key = FrameMetadata::require_key(right);
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, dim, dim, dim, dim, {0, 0, dim, dim}, config.width / 2, config.height, left_key, right_key, 100.0F),
+        "resubmit after reopen");
+  poll_until_applied(manager, left_key, right_key, false, false, true);
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "fresh vectorscope job must populate reopened window");
+  manager.wait_native_hdr_scope_worker_idle();
   av_frame_free(&left);
   av_frame_free(&right);
 }

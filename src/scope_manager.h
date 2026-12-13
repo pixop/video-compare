@@ -58,6 +58,8 @@ class ScopeManager {
   bool native_hdr_scope_resubmit_due_pending() const;
   void clear_native_hdr_scope_resubmit_due();
   bool native_hdr_scope_preview_retained(ScopeWindow::Type type) const;
+  bool native_hdr_scope_worker_in_flight() const;
+  void wait_native_hdr_scope_worker_idle();
 
   // Fatal error handling for scope worker threads (e.g. bad filter options causing avfilter parse/config failures)
   bool has_fatal_error() const { return fatal_error_.load(std::memory_order_relaxed); }
