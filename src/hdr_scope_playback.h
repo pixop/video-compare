@@ -35,6 +35,9 @@ struct Session {
 
   int64_t last_submit_us{0};
   bool last_playing{false};
+  // Stays set after a preview clear or a forced refresh until a replacement job is submitted.
+  // Poll-only ticks and empty ROIs must not drop it when the cached sample is unchanged.
+  bool refresh_pending{false};
   bool last_roi_valid{true};
   bool last_swap{false};
   ScopeWindow::Roi last_roi{0, 0, 0, 0};

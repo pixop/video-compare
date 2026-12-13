@@ -1,6 +1,6 @@
 # HDR BT.2020 vectorscope CPU benchmark
 
-Measured on the worktree based on `426acf4eed23cefaa7ba8772d648e106e780863c` after the converter-fixture, playback, and harness edits in this change. No new commit SHA is claimed.
+Accumulation, worker-sweep, and cutoff figures below are the earlier measurement of this same projection and were not repeated in this pass. Contention was remeasured on the worktree at `1b346c371e998fcb0ba1394879b0b75b417cb96d` with the interleaved, in-window harness in this change. No newer commit SHA is claimed.
 
 ## Host and build
 
@@ -21,7 +21,7 @@ g++ -Ofast -std=c++14 -D__STDC_CONSTANT_MACROS -Isrc -Ithird_party -I/usr/local/
   -fopt-info-vec-optimized -c -o /tmp/hdr_vectorscope_vec.o src/hdr_vectorscope.cpp
 ```
 
-`--benchmark` and `--contention` check bin equality before timing. Accumulation warmup is 2 and timed samples are 5; spread is max−min. Contention uses 3 repeats, a 3000 ms window, and a 250 ms scope cadence. `pairs_per_s` is concurrent FP16 `stage_region` throughput, not display FPS.
+`--benchmark` and `--contention` check bin equality before timing. Accumulation warmup is 2 and timed samples are 5; spread is max−min. Contention uses 3 repeats, a 3000 ms window, and a 250 ms scope cadence. Each repeat runs the baseline mask and then the F2-enabled mask before the next repeat. `scope_jobs` counts completions that finish inside the staging window; a job still running when that window ends is `scope_jobs_after_window` and is not a met cadence slot. `pairs_per_s` is concurrent FP16 `stage_region` throughput, not display FPS. `staging_p95_us` is the 95th percentile of those pair times.
 
 ## Vectorization
 
@@ -84,39 +84,54 @@ Forced four workers are faster below the gates, by about 1.7 ms and 0.9 ms. Both
 
 ## Staging contention
 
-Full-frame 3840×2160 RGB48, `stage_region` on a warmed scRGB buffer, scope ROI full frame, scope panes 512×256, interval 250 ms, window 3000 ms, repeats 3. Shipping calls `compute_native_hdr_scope_job` (shared-peak pass included). `one_worker` uses the same optimized projection with `force_row_workers=1` plus the shared-peak pass. HLG skips the one-worker all-scopes mode. Ranges below are the three repeats.
+Remeasured with `./tests/test_hdr_vectorscope --contention` after the harness change. Full-frame 3840×2160 RGB48, `stage_region` on a warmed scRGB buffer, scope ROI full frame, scope panes 512×256, interval 250 ms, window 3000 ms, repeats 3. Each repeat measures the baseline mask and then the F2-enabled mask. Shipping calls `compute_native_hdr_scope_job` (shared-peak pass included). `one_worker` uses the same optimized projection with `force_row_workers=1` plus the shared-peak pass. HLG skips the one-worker all-scopes mode. Neutral adds a no-scopes baseline next to F2. Ranges are the three repeats. Jobs are completions inside the staging window. `pairs_per_s` is staging throughput, not display FPS.
 
-| Case | Staging pairs/s | Scope jobs | Scope median µs |
+| Case | pairs/s | p95 µs | jobs | scope median µs | scope spread µs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PQ no scopes | 184.5–201.2 | 5123–6713 | 0 | 0 | 0 |
+| PQ F2 shipping | 181.2–198.4 | 5599–6118 | 12 | 47952–54492 | 4981–6887 |
+| PQ F2 one worker | 182.7–195.8 | 5405–5696 | 12 | 165182–183857 | 29778–41935 |
+| PQ F1+F3 shipping | 175.5–178.6 | 6194–7657 | 12 | 158854–170972 | 21018–79091 |
+| PQ F1+F2+F3 shipping | 172.7–187.4 | 5855–6353 | 12 | 208195–230543 | 29952–44042 |
+| PQ F1+F2+F3 one worker | 178.0–187.4 | 5778–6196 | 8–9 | 308031–346322 | 24490–51736 |
+| HLG no scopes | 76.8–78.4 | 13885–13990 | 0 | 0 | 0 |
+| HLG F2 shipping | 74.2–75.7 | 15062–15371 | 12 | 53735–55242 | 6667–22843 |
+| HLG F2 one worker | 72.3–73.9 | 14147–14388 | 12 | 186106–190084 | 32850–47311 |
+| HLG F1+F3 shipping | 67.8–69.5 | 15854–16705 | 11–12 | 232451–239798 | 36009–40289 |
+| HLG F1+F2+F3 shipping | 67.5–69.2 | 15728–16370 | 10 | 282641–291385 | 28678–38988 |
+| mixed no scopes | 209.5–215.5 | 4920–5198 | 0 | 0 | 0 |
+| mixed F2 shipping | 194.1–201.3 | 5220–5559 | 12 | 217075–217761 | 16527–26973 |
+| mixed F2 one worker | 197.5–205.9 | 5045–5672 | 3 | 759672–793812 | 47747–127979 |
+| mixed F1+F3 shipping | 197.7–202.7 | 5165–5478 | 8–9 | 327619–341233 | 23226–39272 |
+| mixed F1+F2+F3 shipping | 188.7–201.8 | 5199–5884 | 5 | 548681–566852 | 43958–66109 |
+| mixed F1+F2+F3 one worker | 202.8–204.9 | 5102–5306 | 2 | 1089501–1149947 | 57005–114209 |
+| neutral no scopes | 186.5–187.3 | 5631–5678 | 0 | 0 | 0 |
+| neutral F2 shipping | 180.9–182.2 | 6068–6156 | 12 | 53823–54855 | 4247–6520 |
+| neutral F2 one worker | 177.7–178.1 | 5857–5882 | 12 | 182700–190287 | 25566–45756 |
+
+Paired deltas from the adjacent baseline, same repeat. A positive pairs/s delta means the F2-enabled mask staged faster.
+
+| Pair | Δ pairs/s | Δ p95 µs | jobs |
 | --- | ---: | ---: | ---: |
-| PQ no scopes | 196.5–197.9 | 0 | 0 |
-| PQ F1+F3 shipping | 172.1–190.6 | 12 | 148476–162471 |
-| PQ F2 shipping | 177.5–193.4 | 12 | 47032–55033 |
-| PQ F2 one worker | 178.6–179.4 | 12–13 | 178138–178834 |
-| PQ F1+F2+F3 shipping | 170.6–171.5 | 12 | 219368–225005 |
-| PQ F1+F2+F3 one worker | 172.4–175.2 | 9 | 329340–347192 |
-| HLG no scopes | 76.3–77.2 | 0 | 0 |
-| HLG F1+F3 shipping | 69.4–69.7 | 12–13 | 237230–239057 |
-| HLG F2 shipping | 73.9–74.8 | 12–13 | 54280–55955 |
-| HLG F2 one worker | 73.1–73.5 | 12–13 | 171341–189698 |
-| HLG F1+F2+F3 shipping | 68.6–68.9 | 11 | 284930–293286 |
-| mixed no scopes | 206.0–207.8 | 0 | 0 |
-| mixed F1+F3 shipping | 196.6–198.4 | 9–10 | 312263–337024 |
-| mixed F2 shipping | 194.5–195.6 | 12–13 | 216034–227664 |
-| mixed F2 one worker | 199.9–201.5 | 4–5 | 727546–790500 |
-| mixed F1+F2+F3 shipping | 193.2–196.2 | 6 | 560868–593030 |
-| mixed F1+F2+F3 one worker | 194.8–200.2 | 3 | 1023092–1063980 |
-| neutral F2 shipping | 176.2–176.8 | 12–13 | 54190–55488 |
-| neutral F2 one worker | 173.9–174.4 | 12 | 182852–185212 |
+| PQ no scopes → F2 | −2.8, +11.2, −4.6 | +476, −958, +526 | 12 |
+| PQ F1+F3 → F1+F2+F3 | +11.9, −5.9, −3.1 | −1802, +159, +96 | 12 → 12 |
+| HLG no scopes → F2 | −3.7, −1.2, −2.6 | +1141, +1291, +1486 | 12 |
+| HLG F1+F3 → F1+F2+F3 | −0.3, −0.6, −0.3 | −215, +52, −335 | 12/12/11 → 10 |
+| mixed no scopes → F2 | −21.4, −13.1, −12.1 | +470, +361, +300 | 12 |
+| mixed F1+F3 → F1+F2+F3 | −8.9, −0.8, −1.6 | +406, +34, +85 | 8/9/8 → 5 |
+| neutral no scopes → F2 | −6.4, −4.3, −5.6 | +446, +390, +525 | 12 |
 
-PQ F2 shipping stays inside the cadence (12 jobs, about 47–55 ms). One worker also finishes PQ F2 inside 250 ms, near 179 ms, and the staging rate overlaps the shipping repeats. The worker cap is set by the all-scopes and mixed cases: PQ F1+F2+F3 shipping keeps 12 jobs at 219–225 ms, while one worker drops to 9 jobs at 329–347 ms. Mixed F2 shipping keeps 12–13 jobs at 216–228 ms; one worker falls to 4–5 jobs at 728–791 ms. Neutral collision shows the same split (about 55 ms versus 183 ms) with 12 jobs either way.
+PQ and neutral F2 shipping stay inside the cadence (12 in-window jobs, about 48–55 ms). One worker also finishes those F2 jobs inside 250 ms, about 165–190 ms, with 12 jobs. Their paired staging deltas change by only a few pairs/s, and the PQ no-scopes comparison changes sign across repeats, so it is not a stable throughput tax. The repeatable cap evidence is elsewhere: PQ F1+F2+F3 shipping keeps 12 jobs at 208–231 ms, while one worker drops to 8–9 jobs at 308–346 ms. Mixed F2 shipping keeps 12 jobs at 217–218 ms; one worker falls to 3 in-window jobs at 760–794 ms.
 
-HLG staging is already about 77 pairs/s with no scopes. HLG F1+F3 is about 238 ms, so F1+F2+F3 at about 285–293 ms completes 11 jobs and misses one cadence slot. Four F2 workers keep the F2 portion near 55 ms; the overrun is the sequential luminance work plus that F2 portion, and the cap is already four.
+HLG no-scopes is already about 77–78 pairs/s. Adding F2 costs about 1–4 pairs/s and 1.1–1.5 ms of p95, with 12 jobs at about 54–55 ms. HLG F1+F3 is about 232–240 ms, so F1+F2+F3 at 283–291 ms completes 10 jobs inside the window. Four F2 workers keep the F2 portion near 55 ms; the missed slots are that portion added to luminance work that is already near the cadence. The cap is already four.
 
-Staging movement from adding F2 is a few to about 20 pairs/s and is comparable to the F1+F3 repeat spread (PQ F1+F3 itself ranges from 172 to 191 pairs/s). These figures are staging pairs/s, not display FPS.
+Mixed SDR/HDR is the case whose conversion cost differs. No-scopes to F2 is a repeatable drop of about 12–21 pairs/s and 0.3–0.5 ms of p95, and four workers still meet 12 jobs. F1+F3 is already over the cadence (8–9 jobs, 328–341 ms). Adding F2 leaves 5 jobs at 549–567 ms. One worker on all three scopes leaves 2 jobs at about 1.09–1.15 s. These figures are staging pairs/s, not display FPS.
+
+Some windows also finished one scope job after `staging_end`. Those are omitted from the job counts above.
 
 ## Shipping policy
 
-Keep four workers and the 128-row / 512×512 caller-thread cutoff. Four is the last worker count that still beats the previous count by more than the repeat spread on full 4K frames, and it is what keeps PQ all-scopes and mixed F2 inside the 250 ms cadence. The cutoff saves under 2 ms when forced off, which does not affect that cadence.
+Keep four workers and the 128-row / 512×512 caller-thread cutoff. The earlier worker sweep still shows each step from 1 to 4 workers beating the previous count by more than that row's spread on full 4K frames. The new paired contention runs agree: four workers are what keep PQ all-scopes and mixed F2 inside the 250 ms cadence, and one worker misses both. Mixed F1+F2+F3 stays over the cadence at four workers because F1+F3 alone is already about 330 ms; that does not justify a higher cap. The earlier cutoff comparison saves under 2 ms when four workers are forced below the gates, which does not move this cadence.
 
 ## BT.2111 reference signal levels (F2 graticule)
 

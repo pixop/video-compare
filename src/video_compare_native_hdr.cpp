@@ -17,6 +17,7 @@ void invalidate(Session& session, ScopeManager& manager, const bool native_hdr) 
   }
   manager.bump_native_hdr_waveform_epoch();
   session.last_submit_us = 0;
+  session.refresh_pending = true;
 }
 
 namespace {
@@ -66,17 +67,19 @@ void service(Session& session, ScopeManager& manager, const AVFrame* left, const
   const bool pause_edge = !playing && session.last_playing;
   if (pause_edge) {
     manager.clear_native_hdr_waveform_preview();
+    session.refresh_pending = true;
   }
   const bool force_paused_submit = !playing && (paused_forward_step || pause_edge);
   if (force_paused_submit) {
     session.last_submit_us = 0;
+    session.refresh_pending = true;
   }
   session.last_playing = playing;
   const int64_t submit_interval_us = hdr_scope_job::scope_playback_submit_interval_us(buffer_playing);
   const bool interval_ok = !playing || session.last_submit_us == 0 || (now_us - session.last_submit_us) >= submit_interval_us;
   const Session::Sample scope_sample{left_key, right_key, roi, swapped};
   const bool scope_set_resubmit_due = manager.native_hdr_scope_resubmit_due_pending();
-  const bool scope_state_changed = session.has_sample_changed(scope_sample) || scope_set_resubmit_due;
+  const bool scope_state_changed = session.has_sample_changed(scope_sample) || scope_set_resubmit_due || session.refresh_pending;
   if (hdr_scope_job::native_hdr_submit_allowed(allow_new_submit, scope_state_changed, force_paused_submit, interval_ok)) {
     const int left_cw = FrameMetadata::get_original_width(left, left->width);
     const int left_ch = FrameMetadata::get_original_height(left, left->height);
@@ -86,6 +89,7 @@ void service(Session& session, ScopeManager& manager, const AVFrame* left, const
       session.update_sample(scope_sample);
       session.last_submit_us = now_us;
       manager.clear_native_hdr_scope_resubmit_due();
+      session.refresh_pending = false;
     }
   }
   manager.poll_native_hdr_waveform_ready(left_key, right_key, playing, now_us);

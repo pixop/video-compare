@@ -1649,6 +1649,7 @@ struct ContentionWindow {
   int64_t staging_pairs{0};
   int64_t staging_p95_us{0};
   int scope_jobs{0};
+  int scope_jobs_after_window{0};
   int64_t vectorscope_median_us{0};
   int64_t vectorscope_spread_us{0};
 };
@@ -1757,7 +1758,11 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
   }
   std::atomic<bool> run{true};
   std::vector<int64_t> pair_us;
-  std::vector<int64_t> vectorscope_us;
+  struct ScopeCompletion {
+    int64_t elapsed_us{0};
+    std::chrono::steady_clock::time_point completed{};
+  };
+  std::vector<ScopeCompletion> scope_completions;
   std::chrono::steady_clock::time_point staging_begin{};
   std::chrono::steady_clock::time_point staging_end{};
   std::thread staging_thread([&]() {
@@ -1793,7 +1798,7 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
       }
       int64_t sample = 0;
       scope_job(sample);
-      vectorscope_us.push_back(sample);
+      scope_completions.push_back(ScopeCompletion{sample, std::chrono::steady_clock::now()});
     }
   });
   std::this_thread::sleep_for(std::chrono::milliseconds(kWindowMs));
@@ -1806,9 +1811,23 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
   }
   window.staging_pairs = static_cast<int64_t>(pair_us.size());
   window.staging_p95_us = percentile_us(pair_us, 0.95);
-  window.scope_jobs = static_cast<int>(vectorscope_us.size());
-  window.vectorscope_median_us = median_us(vectorscope_us);
-  window.vectorscope_spread_us = spread_us(vectorscope_us);
+  std::vector<int64_t> in_window_us;
+  int finished_after_window = 0;
+  in_window_us.reserve(scope_completions.size());
+  for (const auto& done : scope_completions) {
+    if (pair_us.empty() || done.completed > staging_end) {
+      ++finished_after_window;
+      continue;
+    }
+    if (done.completed < staging_begin) {
+      continue;
+    }
+    in_window_us.push_back(done.elapsed_us);
+  }
+  window.scope_jobs = static_cast<int>(in_window_us.size());
+  window.scope_jobs_after_window = finished_after_window;
+  window.vectorscope_median_us = median_us(in_window_us);
+  window.vectorscope_spread_us = spread_us(in_window_us);
   (void)sink;
   return window;
 }
@@ -1825,19 +1844,13 @@ int run_contention() {
   };
   const Case cases[] = {{"PQ", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020}, {"HLG", AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020}, {"mixed_sdr_hdr", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020},
                         {"neutral_collision", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020}};
-  const struct Mode {
-    const char* label;
-    ContentionScopeLoad load;
-    bool include_one_worker;
-  } modes[] = {{"no_scopes", ContentionScopeLoad::None, false},
-               {"F1+F3", ContentionScopeLoad::F1F3, false},
-               {"F2", ContentionScopeLoad::F2, true},
-               {"F1+F2+F3", ContentionScopeLoad::All, true}};
   RowWorkers upload_pool;
   hdr_color::SdrUploadLut sdr_lut;
   std::cout << "HDR vectorscope playback contention (two 3840x2160 panes)\n";
   std::cout << "upload=stage_region full-frame scRGB, one warmed buffer, display-equivalent RowWorkers size=" << upload_pool.size() << "\n";
   std::cout << "scope=shipping compute_native_hdr_scope_job, 512x256 panes, interval 250 ms, window 3000 ms, repeats=3\n";
+  std::cout << "each repeat measures a baseline mask immediately followed by the F2-enabled mask\n";
+  std::cout << "scope_jobs counts completions inside the staging window; scope_jobs_after_window finished later\n";
   std::cout << "one_worker uses the same optimized projection with force_row_workers=1 plus the shared-peak pass\n";
   std::cout << "compiler=" << __VERSION__ << " hc=" << std::thread::hardware_concurrency() << "\n";
   for (const auto& c : cases) {
@@ -1871,26 +1884,40 @@ int run_contention() {
     }
     hdr_native_fp16_upload::StagingBuffer staging;
     const bool neutral_only = std::strcmp(c.label, "neutral_collision") == 0;
-    for (const auto& mode : modes) {
-      if (neutral_only && mode.load != ContentionScopeLoad::F2) {
+    const bool skip_hlg_all_one_worker = std::strcmp(c.label, "HLG") == 0;
+    struct Timing {
+      ContentionWindow window;
+      double pairs_per_s{0.0};
+    };
+    const auto measure = [&](const char* mode_label, const ContentionScopeLoad load, const bool serial, const int repeat) {
+      const ContentionWindow window = measure_contention_window(left, right, serial, load, upload_pool, staging, sdr_lut);
+      const double seconds = static_cast<double>(window.elapsed_us) / 1000000.0;
+      const double pairs = seconds > 0.0 ? static_cast<double>(window.staging_pairs) / seconds : 0.0;
+      std::cout << c.label << " " << mode_label << " repeat=" << repeat << " vectorscope=" << (serial ? "one_worker" : "shipping_job") << " elapsed_us=" << window.elapsed_us
+                << " staging_pairs=" << window.staging_pairs << " pairs_per_s=" << pairs << " staging_p95_us=" << window.staging_p95_us << " scope_jobs=" << window.scope_jobs
+                << " scope_jobs_after_window=" << window.scope_jobs_after_window << " scope_median_us=" << window.vectorscope_median_us << " scope_spread_us=" << window.vectorscope_spread_us
+                << "\n";
+      return Timing{window, pairs};
+    };
+    const auto report_pair = [&](const int repeat, const char* baseline, const Timing& base, const char* enabled, const Timing& on) {
+      std::cout << "pair " << c.label << " repeat=" << repeat << " baseline=" << baseline << " pairs_per_s=" << base.pairs_per_s << " staging_p95_us=" << base.window.staging_p95_us
+                << " baseline_jobs=" << base.window.scope_jobs << " enabled=" << enabled << " pairs_per_s=" << on.pairs_per_s << " staging_p95_us=" << on.window.staging_p95_us
+                << " scope_jobs=" << on.window.scope_jobs << " delta_pairs_per_s=" << (on.pairs_per_s - base.pairs_per_s)
+                << " delta_p95_us=" << (on.window.staging_p95_us - base.window.staging_p95_us) << "\n";
+    };
+    for (int repeat = 0; repeat < 3; ++repeat) {
+      const Timing no_scopes = measure("no_scopes", ContentionScopeLoad::None, false, repeat);
+      const Timing f2 = measure("F2", ContentionScopeLoad::F2, false, repeat);
+      report_pair(repeat, "no_scopes", no_scopes, "F2", f2);
+      measure("F2", ContentionScopeLoad::F2, true, repeat);
+      if (neutral_only) {
         continue;
       }
-      for (int repeat = 0; repeat < 3; ++repeat) {
-        const ContentionWindow shipping = measure_contention_window(left, right, false, mode.load, upload_pool, staging, sdr_lut);
-        const double shipping_seconds = static_cast<double>(shipping.elapsed_us) / 1000000.0;
-        const double shipping_pairs = shipping_seconds > 0.0 ? static_cast<double>(shipping.staging_pairs) / shipping_seconds : 0.0;
-        std::cout << c.label << " " << mode.label << " repeat=" << repeat << " vectorscope=shipping_job elapsed_us=" << shipping.elapsed_us << " staging_pairs=" << shipping.staging_pairs
-                  << " pairs_per_s=" << shipping_pairs << " staging_p95_us=" << shipping.staging_p95_us << " scope_jobs=" << shipping.scope_jobs
-                  << " scope_median_us=" << shipping.vectorscope_median_us << " scope_spread_us=" << shipping.vectorscope_spread_us << "\n";
-        if (!mode.include_one_worker || (std::strcmp(c.label, "HLG") == 0 && mode.load == ContentionScopeLoad::All)) {
-          continue;
-        }
-        const ContentionWindow one = measure_contention_window(left, right, true, mode.load, upload_pool, staging, sdr_lut);
-        const double one_seconds = static_cast<double>(one.elapsed_us) / 1000000.0;
-        const double one_pairs = one_seconds > 0.0 ? static_cast<double>(one.staging_pairs) / one_seconds : 0.0;
-        std::cout << c.label << " " << mode.label << " repeat=" << repeat << " vectorscope=one_worker elapsed_us=" << one.elapsed_us << " staging_pairs=" << one.staging_pairs
-                  << " pairs_per_s=" << one_pairs << " staging_p95_us=" << one.staging_p95_us << " scope_jobs=" << one.scope_jobs << " scope_median_us=" << one.vectorscope_median_us
-                  << " scope_spread_us=" << one.vectorscope_spread_us << "\n";
+      const Timing f1f3 = measure("F1+F3", ContentionScopeLoad::F1F3, false, repeat);
+      const Timing all_scopes = measure("F1+F2+F3", ContentionScopeLoad::All, false, repeat);
+      report_pair(repeat, "F1+F3", f1f3, "F1+F2+F3", all_scopes);
+      if (!skip_hlg_all_one_worker) {
+        measure("F1+F2+F3", ContentionScopeLoad::All, true, repeat);
       }
     }
   }
