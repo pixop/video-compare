@@ -161,10 +161,8 @@ void marker_drawable_coords(const int drawable_w, const int drawable_h, const in
   const float pane_w = static_cast<float>(drawable_w) / 2.0F;
   const float pane_x = static_cast<float>(pane_index) * pane_w;
   const float source_pane_w = static_cast<float>(texture_w) / 2.0F;
-  const float source_gutter = std::min(static_cast<float>(hdr_luminance_waveform::kDefaultAxisLabelMargin - hdr_luminance_waveform::kAxisTickWidth), source_pane_w - 1.0F);
-  const float plot_source_w = std::max(1.0F, source_pane_w - source_gutter);
-  const float gutter = std::min(static_cast<float>(hdr_luminance_waveform::kDefaultAxisLabelMargin), pane_w / 4.0F);
-  const float plot_dst_w = std::max(1.0F, pane_w - gutter);
+  const float plot_source_w = std::max(1.0F, source_pane_w);
+  const float plot_dst_w = std::max(1.0F, pane_w);
   const float font_size = 16.0F;
   float header_h = 0.0F;
   float footer_h = 0.0F;
@@ -172,16 +170,18 @@ void marker_drawable_coords(const int drawable_w, const int drawable_h, const in
   const float top_reserved = header_h;
   const float plot_area_h = std::max(1.0F, static_cast<float>(drawable_h) - header_h - footer_h);
   const float plot_uniform_scale = std::min(plot_dst_w / plot_source_w, plot_area_h / static_cast<float>(texture_h));
-  const hdr_vectorscope::PanePlotGeometry plot_geom = hdr_vectorscope::pane_plot_geometry(texture_w / 2, texture_h);
+  const int pane_bitmap_w = texture_w / 2;
+  const int pane_bitmap_h = texture_h;
+  const hdr_vectorscope::PanePlotGeometry plot_geom = hdr_vectorscope::pane_plot_geometry(pane_bitmap_w, pane_bitmap_h);
   const int px = (cb * std::max(0, plot_geom.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
   const int py = (cr * std::max(0, plot_geom.plot_h - 1)) / (hdr_vectorscope::kAxisBins - 1);
   const float bitmap_x = static_cast<float>(plot_geom.plot_x + px);
   const float bitmap_y = static_cast<float>(plot_geom.plot_y + py);
   const float dst_w = plot_source_w * plot_uniform_scale;
   const float dst_h = static_cast<float>(texture_h) * plot_uniform_scale;
-  const float dst_x = pane_x + gutter + (plot_dst_w - dst_w) / 2.0F;
+  const float dst_x = pane_x + (plot_dst_w - dst_w) / 2.0F;
   const float dst_y = top_reserved + (plot_area_h - dst_h) / 2.0F;
-  out_x = static_cast<int>(std::lround(dst_x + (bitmap_x - source_gutter) * plot_uniform_scale));
+  out_x = static_cast<int>(std::lround(dst_x + bitmap_x * plot_uniform_scale));
   out_y = static_cast<int>(std::lround(dst_y + bitmap_y * plot_uniform_scale));
 }
 
@@ -447,6 +447,8 @@ int footer_band_top(SDL_Surface* surface) {
   return static_cast<int>(std::floor(static_cast<float>(surface->h) - footer_h));
 }
 
+int key_band_top(SDL_Surface* surface) { return footer_band_top(surface); }
+
 bool is_marker_id_glyph_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
   if (r > 195 && g > 195 && b > 195 && r == g && g == b) {
     return false;
@@ -561,25 +563,34 @@ void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWin
     layout_h = drawable_h;
   }
   marker_drawable_coords(layout_w, layout_h, layout_w, layout_h, pane_index, cb, cr, mx, my);
-  int hit_center = 0;
-  for (int dy = -8; dy <= 8; ++dy) {
-    for (int dx = -8; dx <= 8; ++dx) {
-      hit_center = std::max(hit_center, max_luma_window(hit_surface.get(), mx + dx, my + dy, 0));
+  const auto luma_at = [](SDL_Surface* surface, const int x, const int y) {
+    Uint8 r = 0;
+    Uint8 g = 0;
+    Uint8 b = 0;
+    if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+      return 0;
     }
-  }
+    return std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
+  };
+  auto region_peak = [&](SDL_Surface* surface) {
+    int peak = 0;
+    for (int dy = -2; dy <= 2; ++dy) {
+      for (int dx = -2; dx <= 2; ++dx) {
+        peak = std::max(peak, luma_at(surface, mx + dx, my + dy));
+      }
+    }
+    return peak;
+  };
+  const int hit_center = region_peak(hit_surface.get());
   scope.apply_native_hdr_vectorscope_result(make_result(false));
   scope.render();
   std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> miss_surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(miss_surface != nullptr, "read SDL miss surface");
-  int miss_center = 0;
-  for (int dy = -8; dy <= 8; ++dy) {
-    for (int dx = -8; dx <= 8; ++dx) {
-      miss_center = std::max(miss_center, max_luma_window(miss_surface.get(), mx + dx, my + dy, 0));
-    }
-  }
+  const int miss_center = region_peak(miss_surface.get());
   check(hit_center > 180, "SDL overlay must not hide a populated reference-target hit");
   check(miss_center < 60, "reference-target center must stay dark on miss");
   check(hit_center > miss_center + 100, "reference center must stay brighter on hit than miss in the same region");
+  check(luma_at(hit_surface.get(), mx, my) > luma_at(miss_surface.get(), mx, my) + 80, "hit must brighten the same marker pixel as miss");
 }
 
 void test_vectorscope_sdl_reference_center_stays_clear() {

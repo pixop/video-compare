@@ -493,15 +493,16 @@ int grid_cr_to_plot_y(const int cr, const int plot_y, const int plot_h) {
 }
 
 PanePlotGeometry pane_plot_geometry(const int pane_width, const int pane_height) {
-  const int margin = hdr_luminance_waveform::kDefaultAxisLabelMargin;
-  const int usable_w = std::max(1, pane_width - margin - 4);
-  const int usable_h = std::max(1, pane_height - hdr_luminance_waveform::kPlotBottomLegend - hdr_luminance_waveform::kPlotTopMargin);
+  // BT.2020 F2 axis/target labels render in the SDL overlay header/footer; use the pane for the square plot only.
+  constexpr int kEdgePad = 2;
+  const int usable_w = std::max(1, pane_width - 2 * kEdgePad);
+  const int usable_h = std::max(1, pane_height - 2 * kEdgePad);
   const int side = std::min(usable_w, usable_h);
   PanePlotGeometry plot;
   plot.plot_w = side;
   plot.plot_h = side;
-  plot.plot_x = margin + (usable_w - side) / 2;
-  plot.plot_y = hdr_luminance_waveform::kPlotTopMargin + (usable_h - side) / 2;
+  plot.plot_x = kEdgePad + (usable_w - side) / 2;
+  plot.plot_y = kEdgePad + (usable_h - side) / 2;
   return plot;
 }
 

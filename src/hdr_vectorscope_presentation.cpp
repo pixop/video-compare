@@ -218,10 +218,8 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
   const float source_pane_w = static_cast<float>(texture_width_ / 2);
   const float pane_w = drawable_w / 2.0F;
   const float pad = std::max(6.0F, font_size * 0.375F);
-  const float source_gutter = std::min(static_cast<float>(kDefaultAxisLabelMargin - kAxisTickWidth), source_pane_w - 1.0F);
-  const float plot_source_w = std::max(1.0F, source_pane_w - source_gutter);
-  const float gutter = std::min(static_cast<float>(kDefaultAxisLabelMargin), pane_w / 4.0F);
-  const float plot_dst_w = std::max(1.0F, pane_w - gutter);
+  const float plot_source_w = std::max(1.0F, source_pane_w);
+  const float plot_dst_w = std::max(1.0F, pane_w);
   const float cr_h = labels_->cr_axis ? static_cast<float>(labels_->cr_axis->h) : static_cast<float>(font_size);
   const float cb_h = labels_->cb_axis ? static_cast<float>(labels_->cb_axis->h) : static_cast<float>(font_size);
   const float side_h = labels_->sides[0] ? static_cast<float>(labels_->sides[0]->h) : static_cast<float>(font_size);
@@ -245,16 +243,16 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
   for (size_t side = 0; side < labels_->sides.size(); ++side) {
     const float pane_x = side * pane_w;
     const AVColorTransferCharacteristic trc = (side == 0) ? left_trc_ : right_trc_;
-    const SDL_FRect src{side * source_pane_w + source_gutter, 0.0F, plot_source_w, static_cast<float>(texture_height_)};
+    const SDL_FRect src{side * source_pane_w, 0.0F, plot_source_w, static_cast<float>(texture_height_)};
     const float dst_w = plot_source_w * plot_uniform_scale;
     const float dst_h = static_cast<float>(texture_height_) * plot_uniform_scale;
-    const SDL_FRect dst{pane_x + gutter + (plot_dst_w - dst_w) / 2.0F, top_reserved + (plot_area_h - dst_h) / 2.0F, dst_w, dst_h};
+    const SDL_FRect dst{pane_x + (plot_dst_w - dst_w) / 2.0F, top_reserved + (plot_area_h - dst_h) / 2.0F, dst_w, dst_h};
     if (!SDL_RenderTexture(renderer, texture_, &src, &dst)) {
       throw std::runtime_error(std::string("Render HDR vectorscope: ") + SDL_GetError());
     }
 
     const hdr_vectorscope::PaneVectorscope& pane = (side == 0) ? vectorscope_data_.left : vectorscope_data_.right;
-    const float pane_left = pane_x + gutter;
+    const float pane_left = pane_x;
     const float pane_right = pane_left + plot_dst_w;
 
     const auto draw_label = [&](const LabelTexture& label, const float left, const float top) {
