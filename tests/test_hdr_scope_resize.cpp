@@ -9,6 +9,7 @@
 #include <SDL3_ttf/SDL_ttf.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -428,10 +429,6 @@ bool is_ui_text_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
   return false;
 }
 
-bool near_marker_label_color(const Uint8 r, const Uint8 g, const Uint8 b, const SDL_Color target) {
-  return std::abs(static_cast<int>(r) - static_cast<int>(target.r)) <= 28 && std::abs(static_cast<int>(g) - static_cast<int>(target.g)) <= 28 && std::abs(static_cast<int>(b) - static_cast<int>(target.b)) <= 28;
-}
-
 bool is_signal_legend_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
   if (r > 205 && g > 205 && b > 205 && r == g && g == b) {
     return false;
@@ -466,84 +463,180 @@ void grow_box(PixelBox& box, const int x, const int y) {
   ++box.count;
 }
 
-bool is_marker_id_glyph_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
-  if (r > 195 && g > 195 && b > 195 && r == g && g == b) {
+int scope_label_font_size(SDL_Renderer* renderer) {
+  const float window_scale = SDL_GetWindowDisplayScale(SDL_GetRenderWindow(renderer));
+  return std::max(16, static_cast<int>(std::lround(16.0F * window_scale)));
+}
+
+std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> open_scope_label_font(SDL_Renderer* renderer) {
+  const int font_size = scope_label_font_size(renderer);
+  return {open_ui_font_at_size({}, EmbeddedFont::SourceCodePro, font_size, "HDR vectorscope labels"), TTF_CloseFont};
+}
+
+std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> render_label_surface(TTF_Font* font, const char* text, const SDL_Color color) {
+  return {TTF_RenderText_Blended(font, text, 0, color), SDL_DestroySurface};
+}
+
+int label_surface_width(TTF_Font* font, const char* text, const SDL_Color color) {
+  const auto surface = render_label_surface(font, text, color);
+  return surface ? surface->w : 0;
+}
+
+bool output_has_tinted_ink(const Uint8 r, const Uint8 g, const Uint8 b, const SDL_Color target) {
+  const int luma = std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
+  if (luma < 10) {
     return false;
   }
-  if (r == 120 && g == 120 && b == 120) {
-    return false;
-  }
-  if (is_ui_text_pixel(r, g, b)) {
+  const int tol = 58;
+  return std::abs(static_cast<int>(r) - static_cast<int>(target.r)) <= tol && std::abs(static_cast<int>(g) - static_cast<int>(target.g)) <= tol && std::abs(static_cast<int>(b) - static_cast<int>(target.b)) <= tol;
+}
+
+bool output_matches_reference_ink(const Uint8 r, const Uint8 g, const Uint8 b, const Uint8 ref_r, const Uint8 ref_g, const Uint8 ref_b, const Uint8 ref_a) {
+  if (ref_a < 24) {
     return true;
   }
-  const int max_c = std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
-  const int min_c = std::min({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
-  return max_c > 140 && (max_c - min_c) > 35;
+  const int luma = std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
+  if (luma < 6) {
+    return false;
+  }
+  const int dr = static_cast<int>(r) - static_cast<int>(ref_r);
+  const int dg = static_cast<int>(g) - static_cast<int>(ref_g);
+  const int db = static_cast<int>(b) - static_cast<int>(ref_b);
+  const int dist_sq = dr * dr + dg * dg + db * db;
+  const int max_dist = 34 + (255 - static_cast<int>(ref_a)) / 4;
+  return dist_sq <= max_dist * max_dist;
 }
 
-int count_marker_id_glyphs(SDL_Renderer* renderer, SDL_Surface* surface, const int pane_index, const SDL_Color color) {
-  int count = 0;
-  const int pane_x0 = pane_index * surface->w / 2;
-  const int pane_x1 = pane_x0 + surface->w / 2;
-  const int y0 = footer_band_top(renderer, surface);
-  for (int y = y0; y < surface->h; ++y) {
-    for (int x = pane_x0; x < pane_x1; ++x) {
-      Uint8 r = 0;
-      Uint8 g = 0;
-      Uint8 b = 0;
-      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+struct ReferenceGlyphProbe {
+  int ref_ink{0};
+  int matched{0};
+  int dest_x{0};
+  int dest_y{0};
+  PixelBox footprint;
+};
+
+ReferenceGlyphProbe probe_reference_glyph(SDL_Surface* output, SDL_Surface* reference, const int dest_x, const int dest_y, const int slot_x0, const int slot_y0, const int slot_x1, const int slot_y1, const SDL_Color target_color) {
+  ReferenceGlyphProbe probe;
+  if (!output || !reference) {
+    return probe;
+  }
+  for (int y = 0; y < reference->h; ++y) {
+    for (int x = 0; x < reference->w; ++x) {
+      Uint8 ref_r = 0;
+      Uint8 ref_g = 0;
+      Uint8 ref_b = 0;
+      Uint8 ref_a = 0;
+      if (!SDL_ReadSurfacePixel(reference, x, y, &ref_r, &ref_g, &ref_b, &ref_a) || ref_a < 24) {
         continue;
       }
-      if (near_marker_label_color(r, g, b, color) && is_marker_id_glyph_pixel(r, g, b)) {
-        ++count;
+      const int out_x = dest_x + x;
+      const int out_y = dest_y + y;
+      if (out_x < slot_x0 || out_x > slot_x1 || out_y < slot_y0 || out_y > slot_y1) {
+        continue;
+      }
+      ++probe.ref_ink;
+      Uint8 out_r = 0;
+      Uint8 out_g = 0;
+      Uint8 out_b = 0;
+      if (!SDL_ReadSurfacePixel(output, out_x, out_y, &out_r, &out_g, &out_b, nullptr)) {
+        continue;
+      }
+      if (output_matches_reference_ink(out_r, out_g, out_b, ref_r, ref_g, ref_b, ref_a) || output_has_tinted_ink(out_r, out_g, out_b, target_color)) {
+        ++probe.matched;
+        grow_box(probe.footprint, out_x, out_y);
       }
     }
   }
-  return count;
+  return probe;
 }
 
-PixelBox id_glyph_box(SDL_Renderer* renderer, SDL_Surface* surface, const int pane_index, const SDL_Color color) {
-  PixelBox box;
-  const int pane_x0 = pane_index * surface->w / 2;
-  const int pane_x1 = pane_x0 + surface->w / 2;
-  const int y0 = footer_band_top(renderer, surface);
-  for (int y = y0; y < surface->h; ++y) {
-    for (int x = pane_x0; x < pane_x1; ++x) {
-      Uint8 r = 0;
-      Uint8 g = 0;
-      Uint8 b = 0;
-      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
-        continue;
-      }
-      if (near_marker_label_color(r, g, b, color) && is_marker_id_glyph_pixel(r, g, b)) {
-        grow_box(box, x, y);
+ReferenceGlyphProbe probe_reference_glyph_best_fit(SDL_Surface* output, SDL_Surface* reference, const int expect_x, const int expect_y, const int slot_x0, const int slot_y0, const int slot_x1, const int slot_y1, const SDL_Color target_color) {
+  ReferenceGlyphProbe best;
+  if (!output || !reference) {
+    return best;
+  }
+  const int min_dx = std::max(slot_x0, expect_x - 3);
+  const int max_dx = std::max(min_dx, std::min(slot_x1 - reference->w + 1, expect_x + 3));
+  const int min_dy = std::max(slot_y0, expect_y - 2);
+  const int max_dy = std::max(min_dy, std::min(slot_y1 - reference->h + 1, expect_y + 2));
+  for (int dest_y = min_dy; dest_y <= max_dy; ++dest_y) {
+    for (int dest_x = min_dx; dest_x <= max_dx; ++dest_x) {
+      ReferenceGlyphProbe candidate = probe_reference_glyph(output, reference, dest_x, dest_y, slot_x0, slot_y0, slot_x1, slot_y1, target_color);
+      if (candidate.matched > best.matched) {
+        candidate.dest_x = dest_x;
+        candidate.dest_y = dest_y;
+        best = candidate;
       }
     }
   }
-  return box;
+  return best;
 }
 
-PixelBox legend_box(SDL_Renderer* renderer, SDL_Surface* surface, const int pane_index) {
-  PixelBox box;
-  const int pane_x0 = pane_index * surface->w / 2;
-  const int pane_x1 = pane_x0 + surface->w / 2;
-  const auto scan_band = [&](const int y0, const int y1) {
-    for (int y = y0; y < y1; ++y) {
-      for (int x = pane_x0; x < pane_x1; ++x) {
-        Uint8 r = 0;
-        Uint8 g = 0;
-        Uint8 b = 0;
-        if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
-          continue;
-        }
-        if (is_signal_legend_pixel(r, g, b)) {
-          grow_box(box, x, y);
-        }
-      }
-    }
-  };
-  scan_band(0, header_band_bottom(renderer, surface));
-  return box;
+struct TextDrawSlot {
+  int dest_x{0};
+  int dest_y{0};
+  int slot_x0{0};
+  int slot_y0{0};
+  int slot_x1{0};
+  int slot_y1{0};
+};
+
+TextDrawSlot legend_draw_slot(SDL_Renderer* renderer, SDL_Surface* surface, const int pane_index, TTF_Font* font, const AVColorTransferCharacteristic trc, const int legend_w, const int legend_h) {
+  TextDrawSlot slot;
+  const float drawable_w = static_cast<float>(surface->w);
+  const int font_size = scope_label_font_size(renderer);
+  const float pad = std::max(6.0F, static_cast<float>(font_size) * 0.375F);
+  float header_h = 0.0F;
+  float footer_h = 0.0F;
+  measure_vectorscope_chrome(renderer, surface->h, true, header_h, footer_h);
+  const float cr_h = blended_text_height(renderer, font, "Cr ↑");
+  const float cb_h = blended_text_height(renderer, font, "Cb →");
+  const float side_h = blended_text_height(renderer, font, "L");
+  const float max_legend_h = std::max(blended_text_height(renderer, font, "HLG75"), blended_text_height(renderer, font, "PQ58"));
+  const float header_row_h = std::max({cr_h, cb_h, side_h, max_legend_h});
+  const float pane_w = drawable_w / 2.0F;
+  const float pane_x = static_cast<float>(pane_index) * pane_w;
+  const int side_w = label_surface_width(font, pane_index == 0 ? "L" : "R", pane_index == 0 ? SDL_Color{255, 160, 160, 255} : SDL_Color{160, 160, 255, 255});
+  const float legend_x = pane_x + pane_w - pad - static_cast<float>(side_w) - 4.0F - static_cast<float>(legend_w);
+  const float legend_y = pad + (header_row_h - static_cast<float>(legend_h)) / 2.0F;
+  slot.dest_x = static_cast<int>(std::round(legend_x));
+  slot.dest_y = static_cast<int>(std::round(legend_y));
+  slot.slot_x0 = slot.dest_x;
+  slot.slot_y0 = std::max(0, static_cast<int>(std::floor(pad)));
+  slot.slot_x1 = std::min(surface->w - 1, slot.dest_x + std::max(legend_w, 1) - 1);
+  slot.slot_y1 = std::min(surface->h - 1, static_cast<int>(std::floor(header_h)) - 1);
+  (void)footer_h;
+  (void)trc;
+  return slot;
+}
+
+TextDrawSlot footer_marker_draw_slot(SDL_Renderer* renderer, SDL_Surface* surface, const int pane_index, TTF_Font* font, const size_t marker_index, const SDL_Color color, const char* label_text, const int label_w) {
+  TextDrawSlot slot;
+  const float drawable_w = static_cast<float>(surface->w);
+  const int font_size = scope_label_font_size(renderer);
+  const float pad = std::max(6.0F, static_cast<float>(font_size) * 0.375F);
+  float header_h = 0.0F;
+  float footer_h = 0.0F;
+  measure_vectorscope_chrome(renderer, surface->h, true, header_h, footer_h);
+  const float pane_w = drawable_w / 2.0F;
+  const float pane_x = static_cast<float>(pane_index) * pane_w;
+  const float pane_left = pane_x;
+  const float pane_right = pane_x + pane_w;
+  const float key_left = pane_left + pad;
+  const float key_right = pane_right - pad;
+  const float slot_w = (key_right - key_left) / 6.0F;
+  const float footer_top = static_cast<float>(surface->h) - footer_h;
+  const float key_label_h = blended_text_height(renderer, font, "R");
+  const float markers_y = footer_top + pad + (footer_h - pad - key_label_h) / 2.0F;
+  const float slot_center = key_left + (static_cast<float>(marker_index) + 0.5F) * slot_w;
+  const float dest_x = slot_center - static_cast<float>(label_w) / 2.0F;
+  slot.dest_x = static_cast<int>(std::round(dest_x));
+  slot.dest_y = static_cast<int>(std::round(markers_y));
+  slot.slot_x0 = static_cast<int>(std::floor(key_left + static_cast<float>(marker_index) * slot_w));
+  slot.slot_x1 = static_cast<int>(std::ceil(key_left + (static_cast<float>(marker_index) + 1.0F) * slot_w)) - 1;
+  slot.slot_y0 = static_cast<int>(std::floor(footer_top));
+  slot.slot_y1 = surface->h - 1;
+  return slot;
 }
 
 bool is_hit_test_excluded_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
@@ -551,17 +644,33 @@ bool is_hit_test_excluded_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
 }
 
 void check_pane_reference_glyphs(SDL_Renderer* renderer, SDL_Surface* surface, const int pane_index, const AVColorTransferCharacteristic trc, const SDL_Color* marker_colors) {
-  const PixelBox legend = legend_box(renderer, surface, pane_index);
-  check(legend.count >= 12, "PQ58/HLG75 signal-level legend must render in SDL output");
-  check(legend.max_x - legend.min_x + 1 >= 14, "signal-level legend must span readable glyph width");
-  check(legend.max_y - legend.min_y + 1 >= 5, "signal-level legend must span readable glyph height");
-  check(legend.max_y < header_band_bottom(renderer, surface), "signal-level legend must stay in header band");
+  const auto font = open_scope_label_font(renderer);
+  const char* legend_text = trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG75" : "PQ58";
+  const SDL_Color legend_color{200, 220, 200, 255};
+  const auto legend_ref = render_label_surface(font.get(), legend_text, legend_color);
+  check(legend_ref != nullptr, "render PQ58/HLG75 legend reference");
+  const TextDrawSlot legend_slot = legend_draw_slot(renderer, surface, pane_index, font.get(), trc, legend_ref->w, legend_ref->h);
+  const ReferenceGlyphProbe legend_probe = probe_reference_glyph_best_fit(surface, legend_ref.get(), legend_slot.dest_x, legend_slot.dest_y, legend_slot.slot_x0, legend_slot.slot_y0, legend_slot.slot_x1,
+                                                                             legend_slot.slot_y1, legend_color);
+  const int legend_required = std::max(8, legend_probe.ref_ink / 3);
+  check(legend_probe.ref_ink >= 8, "PQ58/HLG75 legend reference must have readable ink");
+  check(legend_probe.matched >= legend_required, "PQ58/HLG75 signal-level legend must render in SDL output");
+  check(legend_probe.footprint.max_x - legend_probe.footprint.min_x + 1 >= 14, "signal-level legend must span readable glyph width");
+  check(legend_probe.footprint.max_y - legend_probe.footprint.min_y + 1 >= 5, "signal-level legend must span readable glyph height");
+  check(legend_probe.footprint.max_y < header_band_bottom(renderer, surface), "signal-level legend must stay in header band");
   const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
-  (void)markers;
   std::array<PixelBox, 6> boxes{};
   for (size_t i = 0; i < boxes.size(); ++i) {
-    boxes[i] = id_glyph_box(renderer, surface, pane_index, marker_colors[i]);
-    check(boxes[i].count >= 8, "BT.2111 target ID glyph must render in footer band");
+    const auto marker_ref = render_label_surface(font.get(), markers[i].label, marker_colors[i]);
+    check(marker_ref != nullptr, "render BT.2111 target ID reference");
+    const TextDrawSlot marker_slot = footer_marker_draw_slot(renderer, surface, pane_index, font.get(), i, marker_colors[i], markers[i].label, marker_ref->w);
+    const ReferenceGlyphProbe marker_probe = probe_reference_glyph_best_fit(surface, marker_ref.get(), marker_slot.dest_x, marker_slot.dest_y, marker_slot.slot_x0, marker_slot.slot_y0, marker_slot.slot_x1,
+                                                                             marker_slot.slot_y1, marker_colors[i]);
+    const int marker_required = std::max(6, marker_probe.ref_ink / 3);
+    boxes[i] = marker_probe.footprint;
+    check(marker_probe.ref_ink >= 6, "BT.2111 target ID reference must have readable ink");
+    check(marker_probe.matched >= marker_required, "BT.2111 target ID glyph must render in footer band");
+    check(std::abs(marker_probe.dest_x - marker_slot.dest_x) <= 3, "BT.2111 target ID must render in assigned footer slot");
     check(boxes[i].max_x - boxes[i].min_x + 1 >= 3, "BT.2111 target ID glyph must have readable width");
     check(boxes[i].max_y - boxes[i].min_y + 1 >= 4, "BT.2111 target ID glyph must have readable height");
     check(boxes[i].min_y >= footer_band_top(renderer, surface), "BT.2111 target ID must stay in footer band");
