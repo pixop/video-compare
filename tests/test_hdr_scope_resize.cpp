@@ -975,7 +975,7 @@ void test_vectorscope_default_reference_key_readable() {
   for (const int pane_index : {0, 1}) {
     const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
     const float window_scale = vectorscope_window_scale(harness.renderer, &harness.presentation);
-    check_pane_reference_glyphs(harness.renderer, surface.get(), pane_index, trc, kMarkerColors, window_scale);
+    check_pane_reference_glyphs(harness.renderer, surface.get(), pane_index, trc, kMarkerColors, window_scale, true);
   }
 }
 
@@ -995,7 +995,7 @@ void test_vectorscope_compact_reference_key_readable() {
       const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
       const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
       const float window_scale = vectorscope_window_scale(harness.renderer, &harness.presentation);
-      check_pane_reference_glyphs(harness.renderer, surface.get(), pane_index, trc, kMarkerColors, window_scale);
+      check_pane_reference_glyphs(harness.renderer, surface.get(), pane_index, trc, kMarkerColors, window_scale, true);
       for (const auto& marker : markers) {
         int mx = 0;
         int my = 0;

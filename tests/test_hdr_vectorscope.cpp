@@ -379,6 +379,47 @@ int test_reference_marker_hit_visible() {
   return EXIT_SUCCESS;
 }
 
+int test_reference_marker_outline_density_visible() {
+  constexpr int kPaneW = 160;
+  constexpr int kPaneH = 110;
+  constexpr int kCb = 211;
+  constexpr int kCr = 135;
+  hdr_vectorscope::VectorscopeData hit;
+  hit.right.availability = hdr_vectorscope::PaneAvailability::Supported;
+  hit.right.ensure_bins();
+  const size_t idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(kCb, kCr));
+  hit.right.bins[idx] = 80000;
+  hit.right.valid_total = 80000;
+  hit.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+  hit.left.ensure_bins();
+  hdr_vectorscope::VectorscopeData miss;
+  miss.right.availability = hdr_vectorscope::PaneAvailability::Supported;
+  miss.right.ensure_bins();
+  miss.right.bins[0] = 80000;
+  miss.right.valid_total = 80000;
+  miss.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+  miss.left.ensure_bins();
+  std::vector<uint8_t> hit_rgb;
+  std::vector<uint8_t> miss_rgb;
+  hdr_luminance_waveform::HstackLayout layout;
+  std::string title;
+  if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(hit, kPaneW, kPaneH, hit_rgb, layout, title, AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67)) {
+    return fail("outline hit bitmap build");
+  }
+  if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(miss, kPaneW, kPaneH, miss_rgb, layout, title, AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67)) {
+    return fail("outline miss bitmap build");
+  }
+  const int hit_luma = marker_center_luma(hit_rgb, layout.out_width, kPaneH, layout.right_pane_x, kPaneW, kCb, kCr);
+  const int miss_luma = marker_center_luma(miss_rgb, layout.out_width, kPaneH, layout.right_pane_x, kPaneW, kCb, kCr);
+  if (hit_luma <= 160) {
+    return fail("density must stay visible where signal chroma intersects a BT.2111 outline ring");
+  }
+  if (miss_luma >= hit_luma / 2) {
+    return fail("outline-adjacent miss must stay darker than the intersecting hit");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_batch_table6_matches_oracle() {
   std::vector<uint16_t> rs;
   std::vector<uint16_t> gs;
@@ -1192,6 +1233,9 @@ int main(const int argc, char** argv) {
     return EXIT_FAILURE;
   }
   if (test_reference_marker_hit_visible() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_reference_marker_outline_density_visible() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   if (test_forced_worker_roi_shrink() != EXIT_SUCCESS) {

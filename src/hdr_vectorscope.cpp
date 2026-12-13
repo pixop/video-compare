@@ -101,7 +101,8 @@ void marker_diamond_rgb(const size_t index, uint8_t& r, uint8_t& g, uint8_t& b) 
   b = kColors[slot][2];
 }
 
-void draw_reference_markers(std::vector<uint8_t>& rgb, int pane_width, int pane_height, const PanePlotGeometry& plot, AVColorTransferCharacteristic trc) {
+void draw_reference_markers(std::vector<uint8_t>& rgb, int pane_width, int pane_height, const PanePlotGeometry& plot, AVColorTransferCharacteristic trc, const uint8_t* heat, const int heat_w,
+                            const int heat_h) {
   if (!hdr_metadata::is_native_hdr_transfer(trc)) {
     return;
   }
@@ -117,9 +118,18 @@ void draw_reference_markers(std::vector<uint8_t>& rgb, int pane_width, int pane_
     for (int dy = -2; dy <= 2; ++dy) {
       for (int dx = -2; dx <= 2; ++dx) {
         const int manhattan = std::abs(dx) + std::abs(dy);
-        if (manhattan >= 2 && manhattan <= 3) {
-          set_pixel(rgb, pane_width, pane_height, x + dx, y + dy, mr, mg, mb);
+        if (manhattan < 2 || manhattan > 3) {
+          continue;
         }
+        const int px = x + dx;
+        const int py = y + dy;
+        const int plot_px = px - plot.plot_x;
+        const int plot_py = py - plot.plot_y;
+        if (heat != nullptr && plot_px >= 0 && plot_px < heat_w && plot_py >= 0 && plot_py < heat_h &&
+            heat[static_cast<size_t>(plot_py) * static_cast<size_t>(heat_w) + static_cast<size_t>(plot_px)] > 0) {
+          continue;
+        }
+        set_pixel(rgb, pane_width, pane_height, px, py, mr, mg, mb);
       }
     }
   }
@@ -177,7 +187,7 @@ void raster_vectorscope_pane(const PaneVectorscope& pane, int pane_width, int pa
       set_pixel(rgb, pane_width, pane_height, plot.plot_x + px, plot.plot_y + py, v, v, static_cast<uint8_t>(std::min(255, static_cast<int>(v) + 40)));
     }
   }
-  draw_reference_markers(rgb, pane_width, pane_height, plot, trc);
+  draw_reference_markers(rgb, pane_width, pane_height, plot, trc, heat.data(), plot.plot_w, plot.plot_h);
 }
 
 constexpr int kMaxVectorscopeRowWorkers = 4;
