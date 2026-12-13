@@ -29,6 +29,7 @@ struct NativeHdrResultAcceptance {
 
 bool accept_native_hdr_waveform_result(const NativeHdrWaveformResult& result, const NativeHdrResultAcceptance& acceptance);
 bool accept_native_hdr_histogram_result(const NativeHdrHistogramResult& result, const NativeHdrResultAcceptance& acceptance);
+bool accept_native_hdr_vectorscope_result(const NativeHdrVectorscopeResult& result, const NativeHdrResultAcceptance& acceptance);
 
 inline bool native_hdr_submit_allowed(const bool display_repaint_gate, const bool scope_state_changed, const bool force_paused_submit, const bool interval_ok) {
   return display_repaint_gate && (scope_state_changed || force_paused_submit) && interval_ok;
