@@ -328,6 +328,57 @@ void append_table6_boundary_samples(std::vector<uint16_t>& rs, std::vector<uint1
   }
 }
 
+int marker_center_luma(const std::vector<uint8_t>& rgb, const int stride_width, const int pane_height, const int pane_x0, const int pane_width, const int cb, const int cr) {
+  const hdr_vectorscope::PanePlotGeometry plot = hdr_vectorscope::pane_plot_geometry(pane_width, pane_height);
+  const int px = (cb * std::max(0, plot.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
+  const int py = (cr * std::max(0, plot.plot_h - 1)) / (hdr_vectorscope::kAxisBins - 1);
+  const int x = pane_x0 + plot.plot_x + px;
+  const int y = plot.plot_y + py;
+  const size_t off = static_cast<size_t>(y) * static_cast<size_t>(stride_width) * 3 + static_cast<size_t>(x) * 3;
+  return std::max({rgb[off], rgb[off + 1], rgb[off + 2]});
+}
+
+int test_reference_marker_hit_visible() {
+  constexpr int kPaneW = 160;
+  constexpr int kPaneH = 240;
+  constexpr int kCb = 107;
+  constexpr int kCr = 54;
+  hdr_vectorscope::VectorscopeData hit;
+  hit.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+  hit.left.ensure_bins();
+  const size_t idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(kCb, kCr));
+  hit.left.bins[idx] = 80000;
+  hit.left.valid_total = 80000;
+  hit.right.availability = hdr_vectorscope::PaneAvailability::Supported;
+  hit.right.ensure_bins();
+  hdr_vectorscope::VectorscopeData miss;
+  miss.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+  miss.left.ensure_bins();
+  miss.left.bins[0] = 80000;
+  miss.left.valid_total = 80000;
+  miss.right.availability = hdr_vectorscope::PaneAvailability::Supported;
+  miss.right.ensure_bins();
+  std::vector<uint8_t> hit_rgb;
+  std::vector<uint8_t> miss_rgb;
+  hdr_luminance_waveform::HstackLayout layout;
+  std::string title;
+  if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(hit, kPaneW, kPaneH, hit_rgb, layout, title, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084)) {
+    return fail("hit bitmap build");
+  }
+  if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(miss, kPaneW, kPaneH, miss_rgb, layout, title, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084)) {
+    return fail("miss bitmap build");
+  }
+  const int hit_luma = marker_center_luma(hit_rgb, layout.out_width, kPaneH, layout.left_pane_x, kPaneW, kCb, kCr);
+  const int miss_luma = marker_center_luma(miss_rgb, layout.out_width, kPaneH, layout.left_pane_x, kPaneW, kCb, kCr);
+  if (hit_luma <= 160) {
+    return fail("density must remain visible at reference marker center when bin hits target");
+  }
+  if (miss_luma >= hit_luma / 2) {
+    return fail("empty reference target must stay darker than a hit at the marker center");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_batch_table6_matches_oracle() {
   std::vector<uint16_t> rs;
   std::vector<uint16_t> gs;
@@ -1131,6 +1182,9 @@ int main(const int argc, char** argv) {
     return EXIT_FAILURE;
   }
   if (test_batch_table6_matches_oracle() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_reference_marker_hit_visible() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   if (test_forced_worker_roi_shrink() != EXIT_SUCCESS) {

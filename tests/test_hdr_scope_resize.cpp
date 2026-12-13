@@ -290,7 +290,7 @@ void test_vectorscope_resize_keeps_counts() {
   result.ok = true;
   result.vectorscope_data_valid = true;
   result.left_trc = AVCOL_TRC_SMPTE2084;
-  result.right_trc = AVCOL_TRC_SMPTE2084;
+  result.right_trc = AVCOL_TRC_ARIB_STD_B67;
   const auto fill_density_grid = [](hdr_vectorscope::PaneVectorscope& pane) {
     pane.availability = hdr_vectorscope::PaneAvailability::Supported;
     pane.ensure_bins();
@@ -327,6 +327,8 @@ void test_vectorscope_resize_keeps_counts() {
   check(max_vectorscope_brightness(after.get(), 0) > 120, "resize must keep bright density without rescanning");
   check(after_counts.density_trace > 0, "resize must keep density trace visible");
   check(after_counts.green_marker > 0, "colored BT.2111 markers must remain visible after resize");
+  const auto after_hlg = count_vectorscope_pixels(after.get(), 1);
+  check(after_hlg.green_marker > 0, "HLG pane markers must remain visible after resize");
 }
 
 void test_histogram_resize_keeps_counts() {

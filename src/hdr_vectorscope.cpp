@@ -116,7 +116,8 @@ void draw_reference_markers(std::vector<uint8_t>& rgb, int pane_width, int pane_
     const int y = grid_cr_to_plot_y(marker.cr, plot.plot_y, plot.plot_h);
     for (int dy = -2; dy <= 2; ++dy) {
       for (int dx = -2; dx <= 2; ++dx) {
-        if (std::abs(dx) + std::abs(dy) <= 3) {
+        const int manhattan = std::abs(dx) + std::abs(dy);
+        if (manhattan >= 2 && manhattan <= 3) {
           set_pixel(rgb, pane_width, pane_height, x + dx, y + dy, mr, mg, mb);
         }
       }
@@ -147,8 +148,6 @@ void raster_vectorscope_pane(const PaneVectorscope& pane, int pane_width, int pa
     return;
   }
 
-  draw_reference_markers(rgb, pane_width, pane_height, plot, trc);
-
   std::vector<uint8_t> heat(static_cast<size_t>(plot.plot_w) * static_cast<size_t>(plot.plot_h), 0);
   for (int cr = 0; cr < kAxisBins; ++cr) {
     for (int cb = 0; cb < kAxisBins; ++cb) {
@@ -178,6 +177,7 @@ void raster_vectorscope_pane(const PaneVectorscope& pane, int pane_width, int pa
       set_pixel(rgb, pane_width, pane_height, plot.plot_x + px, plot.plot_y + py, v, v, static_cast<uint8_t>(std::min(255, static_cast<int>(v) + 40)));
     }
   }
+  draw_reference_markers(rgb, pane_width, pane_height, plot, trc);
 }
 
 constexpr int kMaxVectorscopeRowWorkers = 4;
@@ -551,22 +551,22 @@ std::array<ReferenceMarker, 6> reference_markers_for_transfer(const AVColorTrans
   if (trc == AVCOL_TRC_ARIB_STD_B67) {
   // BT.2111-3 HLG 75% narrow main bars (Table 6 signal chroma, not appearance-matched PQ).
     return {{
-        {101, 32, "R75"},
-        {59, 216, "G75"},
-        {224, 136, "B75"},
-        {155, 224, "Cy75"},
-        {197, 40, "Mg75"},
-        {32, 120, "Yl75"},
+        {101, 32, "R"},
+        {59, 216, "G"},
+        {224, 136, "B"},
+        {155, 224, "Cy"},
+        {197, 40, "Mg"},
+        {32, 120, "Yl"},
     }};
   }
   // BT.2111-3 PQ ~58% narrow (573/64) main bars.
   return {{
-      {107, 54, "R58"},
-      {74, 196, "G58"},
-      {202, 134, "B58"},
-      {149, 202, "Cy58"},
-      {182, 60, "Mg58"},
-      {54, 122, "Yl58"},
+      {107, 54, "R"},
+      {74, 196, "G"},
+      {202, 134, "B"},
+      {149, 202, "Cy"},
+      {182, 60, "Mg"},
+      {54, 122, "Yl"},
   }};
 }
 

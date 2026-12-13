@@ -299,29 +299,39 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
         const float bitmap_y = static_cast<float>(plot_geom.plot_y + py);
         const float mx = dst.x + (bitmap_x - source_gutter) * plot_uniform_scale;
         const float my = dst.y + bitmap_y * plot_uniform_scale;
-        float lx = mx + 5.0F;
-        float ly = my - label_h * 0.5F;
+        const float center_mx = dst.x + (static_cast<float>(plot_geom.plot_x + plot_geom.plot_w / 2) - source_gutter) * plot_uniform_scale;
+        const float center_my = dst.y + (static_cast<float>(plot_geom.plot_y + plot_geom.plot_h / 2)) * plot_uniform_scale;
+        float lx = mx + 4.0F;
+        float ly = my - label_h - 2.0F;
         if (compact_plot) {
-          lx = mx + 4.0F;
-          if (lx + label_w > pane_right - pad) {
-            lx = mx - label_w - 4.0F;
+          if (mx >= center_mx) {
+            lx = mx + 5.0F;
+          } else {
+            lx = mx - label_w - 5.0F;
           }
-          if (i % 2 == 1U) {
-            ly = my + 4.0F;
+          if (my >= center_my) {
+            ly = std::max(legend_bottom, my + 4.0F);
           } else {
             ly = my - label_h - 4.0F;
           }
-        } else {
-          lx = mx + 4.0F;
-          ly = my - label_h - 2.0F;
         }
         const float clamped_lx = std::min(std::max(lx, pane_left + pad), pane_right - label_w - pad);
         const float clamped_ly = std::max(legend_bottom, std::min(ly, h - pad - label_h));
         const SDL_Color line_color = marker_label_color(i);
-        SDL_SetRenderDrawColor(renderer, line_color.r, line_color.g, line_color.b, 200);
-        const float anchor_x = clamped_lx < mx ? clamped_lx + label_w : clamped_lx;
+        SDL_SetRenderDrawColor(renderer, line_color.r, line_color.g, line_color.b, 180);
+        const float anchor_x = clamped_lx + label_w * 0.5F;
         const float anchor_y = clamped_ly + label_h * 0.5F;
-        SDL_RenderLine(renderer, anchor_x, anchor_y, mx, my);
+        const float dx = mx - anchor_x;
+        const float dy = my - anchor_y;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        const float ring_inset = std::max(5.0F, 4.0F * plot_uniform_scale);
+        float tx = mx;
+        float ty = my;
+        if (len > ring_inset) {
+          tx = mx - (dx / len) * ring_inset;
+          ty = my - (dy / len) * ring_inset;
+        }
+        SDL_RenderLine(renderer, anchor_x, anchor_y, tx, ty);
         draw_label(labels_->side_markers[side][i], clamped_lx, clamped_ly);
       }
     }
