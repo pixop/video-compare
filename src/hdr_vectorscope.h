@@ -24,7 +24,11 @@ struct PaneVectorscope {
   PaneAvailability availability{PaneAvailability::Unsupported};
   std::string unavailable_reason;
 
-  PaneVectorscope();
+  PaneVectorscope() = default;
+
+  bool bins_allocated() const { return bins.size() == static_cast<size_t>(kBinCount); }
+  void ensure_bins();
+  void clear_bins();
 };
 
 struct VectorscopeData {
@@ -81,5 +85,17 @@ std::string build_window_title_suffix(AVColorTransferCharacteristic left_trc, AV
 
 bool build_hstack_vectorscope_bitmap(const VectorscopeData& data, int pane_width, int pane_height, std::vector<uint8_t>& rgb, hdr_luminance_waveform::HstackLayout& layout_out,
                                      std::string& title_suffix_out, AVColorTransferCharacteristic left_trc, AVColorTransferCharacteristic right_trc);
+
+// Plot geometry for a pane bitmap (square trace area within pane_width x pane_height).
+struct PanePlotGeometry {
+  int plot_x{0};
+  int plot_y{0};
+  int plot_w{0};
+  int plot_h{0};
+};
+
+PanePlotGeometry pane_plot_geometry(int pane_width, int pane_height);
+
+int grid_cr_to_plot_y(int cr, int plot_y, int plot_h);
 
 }  // namespace hdr_vectorscope

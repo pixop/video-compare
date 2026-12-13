@@ -2,6 +2,7 @@
 #include "hdr_scope_waveform_result.h"
 #include "font_selection.h"
 #include "hdr_luminance_waveform.h"
+#include "hdr_metadata.h"
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
@@ -31,9 +32,12 @@ struct HdrVectorscopePresentation::LabelTextures {
   int font_size{0};
   std::array<LabelTexture, 2> sides;
   LabelTexture no_samples;
-  LabelTexture unavailable;
   LabelTexture cb_axis;
   LabelTexture cr_axis;
+  std::array<AVColorTransferCharacteristic, 2> side_marker_trc{{AVCOL_TRC_UNSPECIFIED, AVCOL_TRC_UNSPECIFIED}};
+  std::array<std::array<LabelTexture, 6>, 2> side_markers{};
+  std::array<std::string, 2> unavailable_text;
+  std::array<LabelTexture, 2> unavailable_labels;
 };
 
 HdrVectorscopePresentation::HdrVectorscopePresentation() = default;
@@ -48,7 +52,7 @@ void HdrVectorscopePresentation::apply(hdr_scope_job::NativeHdrVectorscopeResult
   if (!result.ok || !result.vectorscope_data_valid) {
     return;
   }
-  vectorscope_data_ = result.vectorscope_data;
+  vectorscope_data_ = std::move(result.vectorscope_data);
   vectorscope_data_valid_ = true;
   left_trc_ = result.left_trc;
   right_trc_ = result.right_trc;
@@ -150,20 +154,39 @@ SDL_Texture* HdrVectorscopePresentation::texture_for_present(SDL_Renderer* rende
 }
 
 void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable_w, const int drawable_h) {
-  const float scale = SDL_GetWindowDisplayScale(SDL_GetRenderWindow(renderer));
-  const int font_size = std::max(16, static_cast<int>(std::lround(16.0F * scale)));
+  const float window_scale = SDL_GetWindowDisplayScale(SDL_GetRenderWindow(renderer));
+  const int font_size = std::max(16, static_cast<int>(std::lround(16.0F * window_scale)));
+  const std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> font{open_ui_font_at_size({}, EmbeddedFont::SourceCodePro, font_size, "HDR vectorscope labels"), TTF_CloseFont};
+
+  const auto ensure_side_markers = [&](const size_t side, const AVColorTransferCharacteristic trc) {
+    if (!hdr_metadata::is_native_comparison_transfer(trc)) {
+      labels_->side_marker_trc[side] = AVCOL_TRC_UNSPECIFIED;
+      return;
+    }
+    if (labels_->side_marker_trc[side] == trc) {
+      return;
+    }
+    const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
+    for (size_t i = 0; i < markers.size(); ++i) {
+      labels_->side_markers[side][i] = make_label(renderer, font.get(), markers[i].label, {120, 240, 140, 255});
+    }
+    labels_->side_marker_trc[side] = trc;
+  };
 
   if (!labels_ || labels_->font_size != font_size) {
     auto labels = std::make_unique<LabelTextures>();
-    const std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> font{open_ui_font_at_size({}, EmbeddedFont::SourceCodePro, font_size, "HDR vectorscope labels"), TTF_CloseFont};
     labels->sides[0] = make_label(renderer, font.get(), "L", {255, 160, 160, 255});
     labels->sides[1] = make_label(renderer, font.get(), "R", {160, 160, 255, 255});
     labels->no_samples = make_label(renderer, font.get(), "no samples", {180, 180, 180, 255});
-    labels->unavailable = make_label(renderer, font.get(), "unavailable", {220, 120, 120, 255});
     labels->cb_axis = make_label(renderer, font.get(), "Cb →", {220, 220, 220, 255});
     labels->cr_axis = make_label(renderer, font.get(), "Cr ↑", {220, 220, 220, 255});
     labels->font_size = font_size;
     labels_ = std::move(labels);
+    ensure_side_markers(0, left_trc_);
+    ensure_side_markers(1, right_trc_);
+  } else {
+    ensure_side_markers(0, left_trc_);
+    ensure_side_markers(1, right_trc_);
   }
 
   const float h = static_cast<float>(drawable_h);
@@ -171,28 +194,57 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
   const float pane_w = drawable_w / 2.0F;
   const float pad = std::max(6.0F, font_size * 0.375F);
   const float source_gutter = std::min(static_cast<float>(kDefaultAxisLabelMargin - kAxisTickWidth), source_pane_w - 1.0F);
+  const float plot_source_w = std::max(1.0F, source_pane_w - source_gutter);
   const float gutter = std::min(static_cast<float>(kDefaultAxisLabelMargin), pane_w / 4.0F);
+  const float plot_dst_w = std::max(1.0F, pane_w - gutter);
+  const float plot_uniform_scale = std::min(plot_dst_w / plot_source_w, h / static_cast<float>(texture_height_));
 
   for (size_t side = 0; side < labels_->sides.size(); ++side) {
     const float pane_x = side * pane_w;
-    const SDL_FRect src{side * source_pane_w + source_gutter, 0.0F, source_pane_w - source_gutter, static_cast<float>(texture_height_)};
-    const SDL_FRect dst{pane_x + gutter, 0.0F, pane_w - gutter, h};
+    const AVColorTransferCharacteristic trc = (side == 0) ? left_trc_ : right_trc_;
+    const SDL_FRect src{side * source_pane_w + source_gutter, 0.0F, plot_source_w, static_cast<float>(texture_height_)};
+    const float dst_w = plot_source_w * plot_uniform_scale;
+    const float dst_h = static_cast<float>(texture_height_) * plot_uniform_scale;
+    const SDL_FRect dst{pane_x + gutter + (plot_dst_w - dst_w) / 2.0F, (h - dst_h) / 2.0F, dst_w, dst_h};
     if (!SDL_RenderTexture(renderer, texture_, &src, &dst)) {
       throw std::runtime_error(std::string("Render HDR vectorscope: ") + SDL_GetError());
     }
 
     const hdr_vectorscope::PaneVectorscope& pane = (side == 0) ? vectorscope_data_.left : vectorscope_data_.right;
-  const auto draw_label = [&](const LabelTexture& label, const float left, const float top) {
+    const hdr_vectorscope::PanePlotGeometry plot_geom = hdr_vectorscope::pane_plot_geometry(texture_width_ / 2, texture_height_);
+    const float plot_scale_x = dst_w / static_cast<float>(plot_geom.plot_w);
+    const float plot_scale_y = dst_h / static_cast<float>(texture_height_);
+    const float plot_origin_x = dst.x + (static_cast<float>(plot_geom.plot_x) - source_gutter) * plot_scale_x;
+    const float plot_origin_y = dst.y + static_cast<float>(plot_geom.plot_y) * plot_scale_y;
+
+    const auto draw_label = [&](const LabelTexture& label, const float left, const float top) {
       const SDL_FRect rect{std::round(left), std::round(top), static_cast<float>(label->w), static_cast<float>(label->h)};
       if (!SDL_RenderTexture(renderer, label.get(), nullptr, &rect)) {
         throw std::runtime_error(std::string("Render HDR vectorscope label: ") + SDL_GetError());
       }
     };
 
-    if (pane.availability == hdr_vectorscope::PaneAvailability::Unsupported && labels_->unavailable) {
-      draw_label(labels_->unavailable, pane_x + gutter + (pane_w - gutter - labels_->unavailable->w) / 2.0F, h / 2.0F - labels_->unavailable->h / 2.0F);
+    if (pane.availability == hdr_vectorscope::PaneAvailability::Unsupported) {
+      const std::string reason = pane.unavailable_reason.empty() ? std::string("unavailable") : pane.unavailable_reason;
+      if (labels_->unavailable_text[side] != reason) {
+        labels_->unavailable_labels[side] = make_label(renderer, font.get(), reason.c_str(), {220, 120, 120, 255});
+        labels_->unavailable_text[side] = reason;
+      }
+      const LabelTexture& reason_label = labels_->unavailable_labels[side];
+      draw_label(reason_label, pane_x + gutter + (plot_dst_w - reason_label->w) / 2.0F, h / 2.0F - reason_label->h / 2.0F);
     } else if (pane.valid_total == 0 && labels_->no_samples) {
-      draw_label(labels_->no_samples, pane_x + gutter + (pane_w - gutter - labels_->no_samples->w) / 2.0F, h / 2.0F - labels_->no_samples->h / 2.0F);
+      draw_label(labels_->no_samples, pane_x + gutter + (plot_dst_w - labels_->no_samples->w) / 2.0F, h / 2.0F - labels_->no_samples->h / 2.0F);
+    } else if (hdr_metadata::is_native_comparison_transfer(trc)) {
+      const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
+      for (size_t i = 0; i < markers.size(); ++i) {
+        const int px = (markers[i].cb * std::max(0, plot_geom.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
+        const int py = (markers[i].cr * std::max(0, plot_geom.plot_h - 1)) / (hdr_vectorscope::kAxisBins - 1);
+        const float lx = plot_origin_x + static_cast<float>(px) * plot_scale_x + 4.0F;
+        const float ly = plot_origin_y + static_cast<float>(py) * plot_scale_y - static_cast<float>(labels_->side_markers[side][i]->h) - 2.0F;
+        if (labels_->side_markers[side][i]) {
+          draw_label(labels_->side_markers[side][i], lx, std::max(pad, ly));
+        }
+      }
     }
 
     if (labels_->cb_axis) {

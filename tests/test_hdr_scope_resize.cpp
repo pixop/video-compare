@@ -2,6 +2,7 @@
 #include "scope_window.h"
 #include "hdr_histogram_presentation.h"
 #include "hdr_scope_waveform_result.h"
+#include "hdr_vectorscope.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <algorithm>
@@ -142,6 +143,62 @@ void test_histogram_percent_tick_labels() {
   }
 }
 
+int max_vectorscope_trace(SDL_Surface* surface) {
+  int max_v = 0;
+  const int x0 = surface->w / 8;
+  const int x1 = surface->w / 2 - surface->w / 16;
+  const int y0 = surface->h / 6;
+  const int y1 = surface->h - surface->h / 6;
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      Uint8 r = 0, g = 0, b = 0;
+      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+        continue;
+      }
+      const int v = std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
+      if (v > 40 && v != 153) {
+        max_v = std::max(max_v, v);
+      }
+    }
+  }
+  return max_v;
+}
+
+void test_vectorscope_resize_keeps_counts() {
+  ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
+  scope.set_roi({0, 0, 320, 240});
+  auto* window = SDL_GetWindowFromID(scope.window_id());
+  auto* renderer = SDL_GetRenderer(window);
+  check(renderer != nullptr, "get vectorscope renderer");
+  hdr_scope_job::NativeHdrVectorscopeResult result;
+  result.ok = true;
+  result.vectorscope_data_valid = true;
+  result.left_trc = AVCOL_TRC_SMPTE2084;
+  result.right_trc = AVCOL_TRC_SMPTE2084;
+  result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+  result.vectorscope_data.left.ensure_bins();
+  result.vectorscope_data.left.valid_total = 256;
+  result.vectorscope_data.left.bins[hdr_vectorscope::bin_index_from_grid(128, 128)] = 256;
+  result.vectorscope_data.right = result.vectorscope_data.left;
+  scope.apply_native_hdr_vectorscope_result(std::move(result));
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> before{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(before != nullptr, "read vectorscope renderer");
+  check(max_vectorscope_trace(before.get()) > 80, "vectorscope trace must be visible");
+
+  SDL_Event event{};
+  event.type = SDL_EVENT_WINDOW_RESIZED;
+  event.window.windowID = scope.window_id();
+  event.window.data1 = 480;
+  event.window.data2 = 240;
+  check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize vectorscope window");
+  check(scope.handle_event(event), "vectorscope resize consumed");
+  scope.render();
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> after{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(after != nullptr, "read resized vectorscope");
+  check(max_vectorscope_trace(after.get()) > 80, "resize must redraw vectorscope counts without rescanning");
+}
+
 void test_histogram_resize_keeps_counts() {
   ScopeWindow scope{ScopeWindow::Type::Histogram, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
   scope.set_roi({0, 0, 320, 240});
@@ -196,6 +253,7 @@ int main() {
     test_resize();
     test_histogram_percent_tick_labels();
     test_histogram_resize_keeps_counts();
+    test_vectorscope_resize_keeps_counts();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());

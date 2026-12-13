@@ -94,14 +94,17 @@ bool rasterize_native_hdr_vectorscope(const NativeHdrWaveformJob& job, NativeHdr
 }
 
 void compute_native_hdr_scope_job(const NativeHdrWaveformJob& job, NativeHdrScopeCompleted& out) {
-  out = NativeHdrScopeCompleted{};
-  if ((job.output_mask & kNativeHdrOutputWaveform) != 0) {
+  const uint8_t mask = job.output_mask;
+  if ((mask & kNativeHdrOutputWaveform) != 0) {
+    out.waveform = NativeHdrWaveformResult{};
     rasterize_native_hdr_waveform(job, out.waveform);
   }
-  if ((job.output_mask & kNativeHdrOutputHistogram) != 0) {
+  if ((mask & kNativeHdrOutputHistogram) != 0) {
+    out.histogram = NativeHdrHistogramResult{};
     rasterize_native_hdr_histogram(job, out.histogram);
   }
-  if ((job.output_mask & kNativeHdrOutputVectorscope) != 0) {
+  if ((mask & kNativeHdrOutputVectorscope) != 0) {
+    out.vectorscope = NativeHdrVectorscopeResult{};
     rasterize_native_hdr_vectorscope(job, out.vectorscope);
   }
 }

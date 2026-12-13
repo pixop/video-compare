@@ -33,5 +33,5 @@ Set `SDL34_SOURCE` to an SDL 3.4.20 source checkout when running `make check` to
 | Linux interactive `--hdr` | Expected startup failure (no D3D11/Metal + HDR display). |
 | Per-input mixed reference peaks (HLG) | Single `kHlgReferencePeakNits` (1000) for OOTF; no per-file override yet. |
 | HDR VMAF | Not implemented (libvmaf lacks HDR color metadata). PQ luminance PSNR/SSIM only. |
-| HDR vectorscope benchmarks | CPU/vectorization evidence to be collected on implementation head (`docs/benchmark_hdr_histogram.md` methodology). |
+| HDR vectorscope benchmarks | See `docs/benchmark_hdr_vectorscope.md` (paired 4K accumulation; contention follows `docs/benchmark_hdr_histogram.md`). |
 | Visual E2E on real HDR panels | Requires Win/mac hardware. |
