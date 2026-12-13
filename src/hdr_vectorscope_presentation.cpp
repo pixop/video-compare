@@ -145,6 +145,20 @@ void HdrVectorscopePresentation::set_visible(const bool visible) {
   }
 }
 
+void HdrVectorscopePresentation::set_label_display_scale_override(const float scale) {
+  label_display_scale_override_ = scale > 0.0F ? scale : 0.0F;
+  labels_.reset();
+  request_repaint();
+}
+
+float HdrVectorscopePresentation::label_display_scale(SDL_Renderer* renderer) const {
+  if (label_display_scale_override_ > 0.0F) {
+    return label_display_scale_override_;
+  }
+  SDL_Window* window = renderer != nullptr ? SDL_GetRenderWindow(renderer) : nullptr;
+  return window != nullptr ? SDL_GetWindowDisplayScale(window) : 1.0F;
+}
+
 std::string HdrVectorscopePresentation::title() const {
   std::string result = "Vectorscope (HDR BT.2020 Cb/Cr)";
   if (!title_suffix_.empty()) {
@@ -171,7 +185,7 @@ SDL_Texture* HdrVectorscopePresentation::texture_for_present(SDL_Renderer* rende
       out_w = texture_width_ > 0 ? texture_width_ : 640;
       out_h = texture_height_ > 0 ? texture_height_ : 240;
     }
-    const float window_scale = SDL_GetWindowDisplayScale(SDL_GetRenderWindow(renderer));
+    const float window_scale = label_display_scale(renderer);
     const int font_size = std::max(16, static_cast<int>(std::lround(16.0F * window_scale)));
     const std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> font{open_ui_font_at_size({}, EmbeddedFont::SourceCodePro, font_size, "HDR vectorscope labels"), TTF_CloseFont};
     const bool reserve_footer = hdr_metadata::is_native_comparison_transfer(left_trc_) || hdr_metadata::is_native_comparison_transfer(right_trc_);
@@ -216,7 +230,7 @@ SDL_Texture* HdrVectorscopePresentation::texture_for_present(SDL_Renderer* rende
 }
 
 void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable_w, const int drawable_h) {
-  const float window_scale = SDL_GetWindowDisplayScale(SDL_GetRenderWindow(renderer));
+  const float window_scale = label_display_scale(renderer);
   const int font_size = std::max(16, static_cast<int>(std::lround(16.0F * window_scale)));
   const std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> font{open_ui_font_at_size({}, EmbeddedFont::SourceCodePro, font_size, "HDR vectorscope labels"), TTF_CloseFont};
 

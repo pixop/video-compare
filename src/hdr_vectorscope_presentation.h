@@ -29,6 +29,9 @@ class HdrVectorscopePresentation {
   std::string title() const;
   SDL_Texture* texture_for_present(SDL_Renderer* renderer);
   void draw(SDL_Renderer* renderer, int drawable_w, int drawable_h);
+  // Headless CI dummy video does not report HiDPI scale; <= 0 clears override.
+  void set_label_display_scale_override(float scale);
+  float label_display_scale(SDL_Renderer* renderer) const;
 
  private:
   struct LabelTextures;
@@ -48,4 +51,5 @@ class HdrVectorscopePresentation {
   bool updating_{false};
   bool visible_{false};
   bool needs_repaint_{true};
+  float label_display_scale_override_{0.0F};
 };
