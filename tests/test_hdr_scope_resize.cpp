@@ -429,6 +429,144 @@ bool is_ui_text_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
   return false;
 }
 
+bool near_marker_label_color(const Uint8 r, const Uint8 g, const Uint8 b, const SDL_Color target) {
+  return std::abs(static_cast<int>(r) - static_cast<int>(target.r)) <= 28 && std::abs(static_cast<int>(g) - static_cast<int>(target.g)) <= 28 && std::abs(static_cast<int>(b) - static_cast<int>(target.b)) <= 28;
+}
+
+bool is_signal_legend_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
+  return r >= 170 && g >= 190 && b >= 170 && g >= r && g >= b;
+}
+
+struct PixelBox {
+  int min_x{0};
+  int min_y{0};
+  int max_x{-1};
+  int max_y{-1};
+  int count{0};
+
+  bool valid() const { return count > 0; }
+
+  bool overlaps(const PixelBox& other) const {
+    return valid() && other.valid() && min_x <= other.max_x && max_x >= other.min_x && min_y <= other.max_y && max_y >= other.min_y;
+  }
+};
+
+void grow_box(PixelBox& box, const int x, const int y) {
+  if (!box.valid()) {
+    box.min_x = box.max_x = x;
+    box.min_y = box.max_y = y;
+  } else {
+    box.min_x = std::min(box.min_x, x);
+    box.max_x = std::max(box.max_x, x);
+    box.min_y = std::min(box.min_y, y);
+    box.max_y = std::max(box.max_y, y);
+  }
+  ++box.count;
+}
+
+int key_band_top(SDL_Surface* surface) {
+  return std::max(surface->h / 2, surface->h - std::max(56, surface->h / 3));
+}
+
+PixelBox label_color_box(SDL_Surface* surface, const int pane_index, const SDL_Color color) {
+  PixelBox box;
+  const int pane_x0 = pane_index * surface->w / 2;
+  const int pane_x1 = pane_x0 + surface->w / 2;
+  const int y0 = key_band_top(surface);
+  for (int y = y0; y < surface->h; ++y) {
+    for (int x = pane_x0; x < pane_x1; ++x) {
+      Uint8 r = 0;
+      Uint8 g = 0;
+      Uint8 b = 0;
+      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+        continue;
+      }
+      if (near_marker_label_color(r, g, b, color)) {
+        grow_box(box, x, y);
+      }
+    }
+  }
+  return box;
+}
+
+PixelBox legend_box(SDL_Surface* surface, const int pane_index) {
+  PixelBox box;
+  const int pane_x0 = pane_index * surface->w / 2;
+  const int pane_x1 = pane_x0 + surface->w / 2;
+  const int y0 = std::max(0, key_band_top(surface) - 24);
+  for (int y = y0; y < surface->h; ++y) {
+    for (int x = pane_x0; x < pane_x1; ++x) {
+      Uint8 r = 0;
+      Uint8 g = 0;
+      Uint8 b = 0;
+      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
+        continue;
+      }
+      if (is_signal_legend_pixel(r, g, b)) {
+        grow_box(box, x, y);
+      }
+    }
+  }
+  return box;
+}
+
+void test_vectorscope_compact_reference_key_readable() {
+  static const SDL_Color kMarkerColors[6] = {
+      {255, 120, 120, 255},
+      {120, 255, 140, 255},
+      {120, 180, 255, 255},
+      {120, 240, 255, 255},
+      {255, 120, 255, 255},
+      {255, 240, 120, 255},
+  };
+  for (const int pane_h : {120, 240}) {
+    ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, pane_h, false, 0, true, ScopeColorMode::Rgb, "", true};
+    scope.set_roi({0, 0, 320, pane_h});
+    auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
+    hdr_scope_job::NativeHdrVectorscopeResult result;
+    result.ok = true;
+    result.vectorscope_data_valid = true;
+    result.left_trc = AVCOL_TRC_SMPTE2084;
+    result.right_trc = AVCOL_TRC_ARIB_STD_B67;
+    result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+    result.vectorscope_data.left.ensure_bins();
+    result.vectorscope_data.left.bins[0] = 1;
+    result.vectorscope_data.left.valid_total = 1;
+    result.vectorscope_data.right = result.vectorscope_data.left;
+    scope.apply_native_hdr_vectorscope_result(std::move(result));
+    scope.render();
+    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+    check(surface != nullptr, "read compact vectorscope surface for key readability");
+    for (const int pane_index : {0, 1}) {
+      const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
+      const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
+      check(legend_box(surface.get(), pane_index).count >= 8, "signal-level legend must stay readable in compact pane");
+      std::array<PixelBox, 6> boxes{};
+      for (size_t i = 0; i < boxes.size(); ++i) {
+        boxes[i] = label_color_box(surface.get(), pane_index, kMarkerColors[i]);
+        check(boxes[i].count >= 6, "BT.2111 target ID must remain visible in compact pane");
+      }
+      for (size_t i = 0; i < boxes.size(); ++i) {
+        for (size_t j = i + 1; j < boxes.size(); ++j) {
+          if (boxes[i].overlaps(boxes[j])) {
+            const int overlap_w = std::min(boxes[i].max_x, boxes[j].max_x) - std::max(boxes[i].min_x, boxes[j].min_x) + 1;
+            const int overlap_h = std::min(boxes[i].max_y, boxes[j].max_y) - std::max(boxes[i].min_y, boxes[j].min_y) + 1;
+            check(overlap_w <= 2 && overlap_h <= 2, "BT.2111 target ID glyphs must not overlap in compact pane");
+          }
+        }
+        int mx = 0;
+        int my = 0;
+        marker_drawable_coords(surface->w, surface->h, 320, pane_h, pane_index, markers[i].cb, markers[i].cr, mx, my);
+        Uint8 r = 0;
+        Uint8 g = 0;
+        Uint8 b = 0;
+        check(SDL_ReadSurfacePixel(surface.get(), mx, my, &r, &g, &b, nullptr), "read marker center");
+        check(!is_ui_text_pixel(r, g, b), "compact key layout must keep marker centers clear in SDL output");
+      }
+    }
+  }
+}
+
 void test_vectorscope_compact_marker_centers_avoid_text() {
   ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
   scope.set_roi({0, 0, 320, 240});
@@ -521,6 +659,7 @@ int main() {
     test_vectorscope_resize_keeps_counts();
     test_vectorscope_sdl_reference_center_stays_clear();
     test_vectorscope_compact_marker_centers_avoid_text();
+    test_vectorscope_compact_reference_key_readable();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());
