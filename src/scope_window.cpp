@@ -1,5 +1,6 @@
 #include "scope_window.h"
 #include "hdr_histogram_presentation.h"
+#include "hdr_vectorscope_presentation.h"
 #include "hdr_waveform_presentation.h"
 #include <cstring>
 #include <memory>
@@ -146,6 +147,7 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
       use_10_bpc_(use_10_bpc),
       hdr_waveform_(native_hdr_mode && type == Type::Waveform ? std::make_unique<HdrWaveformPresentation>() : nullptr),
       hdr_histogram_(native_hdr_mode && type == Type::Histogram ? std::make_unique<HdrHistogramPresentation>() : nullptr),
+      hdr_vectorscope_(native_hdr_mode && type == Type::Vectorscope ? std::make_unique<HdrVectorscopePresentation>() : nullptr),
       color_mode_(color_mode),
       filter_options_(filter_options) {
   const int window_width = pane_width_ * 2;
@@ -153,7 +155,7 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
 
   Uint32 window_flags = SDL_WINDOW_RESIZABLE;
 
-  if (hdr_waveform_ || hdr_histogram_) {
+  if (hdr_waveform_ || hdr_histogram_ || hdr_vectorscope_) {
     window_flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
   }
 
@@ -190,7 +192,7 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
   const SDL_PropertiesID renderer_properties = SDL_CreateProperties();
   SDL_SetPointerProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window_);
   SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
-  SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, (hdr_waveform_ || hdr_histogram_) ? 0 : 1);
+  SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, (hdr_waveform_ || hdr_histogram_ || hdr_vectorscope_) ? 0 : 1);
   renderer_ = static_cast<SDL_Renderer*>(sdl_check_ptr(SDL_CreateRendererWithProperties(renderer_properties), "SDL_CreateRenderer"));
   SDL_DestroyProperties(renderer_properties);
 
@@ -202,6 +204,7 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
 }
 
 ScopeWindow::~ScopeWindow() {
+  hdr_vectorscope_.reset();
   hdr_histogram_.reset();
   hdr_waveform_.reset();  // Destroy HDR textures before the SDL renderer.
   destroy_graph();
@@ -415,7 +418,7 @@ void ScopeWindow::present_texture(SDL_Texture* texture) {
   SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 100);
   sdl_check_bool(SDL_RenderClear(renderer_), "SDL_RenderClear");
 
-  if (texture && !hdr_waveform_ && !hdr_histogram_) {
+  if (texture && !hdr_waveform_ && !hdr_histogram_ && !hdr_vectorscope_) {
     sdl_check_bool(SDL_RenderTexture(renderer_, texture, nullptr, nullptr), "SDL_RenderTexture");
   }
 
@@ -430,7 +433,10 @@ void ScopeWindow::present_texture(SDL_Texture* texture) {
     if (texture && hdr_histogram_) {
       hdr_histogram_->draw(renderer_, drawable_w, drawable_h);
     }
-    if (!hdr_waveform_ && !hdr_histogram_) {
+    if (texture && hdr_vectorscope_) {
+      hdr_vectorscope_->draw(renderer_, drawable_w, drawable_h);
+    }
+    if (!hdr_waveform_ && !hdr_histogram_ && !hdr_vectorscope_) {
       draw_left_right_overlay(renderer_, drawable_w, drawable_h, drawable_w / 2);
     }
   }
@@ -450,12 +456,21 @@ void ScopeWindow::apply_native_hdr_histogram_result(hdr_scope_job::NativeHdrHist
   }
 }
 
+void ScopeWindow::apply_native_hdr_vectorscope_result(hdr_scope_job::NativeHdrVectorscopeResult&& result) {
+  if (hdr_vectorscope_) {
+    hdr_vectorscope_->apply(std::move(result));
+  }
+}
+
 void ScopeWindow::clear_native_hdr_preview() {
   if (hdr_waveform_) {
     hdr_waveform_->clear_preview();
   }
   if (hdr_histogram_) {
     hdr_histogram_->clear_preview();
+  }
+  if (hdr_vectorscope_) {
+    hdr_vectorscope_->clear_preview();
   }
 }
 
@@ -466,6 +481,9 @@ void ScopeWindow::set_native_hdr_preview_updating(const bool updating) {
   if (hdr_histogram_) {
     hdr_histogram_->set_updating(updating);
   }
+  if (hdr_vectorscope_) {
+    hdr_vectorscope_->set_updating(updating);
+  }
 }
 
 bool ScopeWindow::native_hdr_preview_retained() const {
@@ -475,6 +493,9 @@ bool ScopeWindow::native_hdr_preview_retained() const {
   if (hdr_histogram_) {
     return hdr_histogram_->has_preview();
   }
+  if (hdr_vectorscope_) {
+    return hdr_vectorscope_->has_preview();
+  }
   return false;
 }
 
@@ -482,11 +503,14 @@ bool ScopeWindow::native_hdr_should_present() const {
   if (hdr_waveform_ && hdr_waveform_->needs_repaint()) {
     return true;
   }
+  if (hdr_vectorscope_ && hdr_vectorscope_->needs_repaint()) {
+    return true;
+  }
   return hdr_histogram_ && hdr_histogram_->needs_repaint();
 }
 
 bool ScopeWindow::prepare(const AVFrame* left_frame, const AVFrame* right_frame) {
-  if (hdr_waveform_ || hdr_histogram_ || !left_frame || !right_frame) {
+  if (hdr_waveform_ || hdr_histogram_ || hdr_vectorscope_ || !left_frame || !right_frame) {
     return false;
   }
 
@@ -600,6 +624,11 @@ void ScopeWindow::render() {
     present_texture(hdr_histogram_->texture_for_present(renderer_));
     return;
   }
+  if (hdr_vectorscope_) {
+    set_title(hdr_vectorscope_->title());
+    present_texture(hdr_vectorscope_->texture_for_present(renderer_));
+    return;
+  }
 
   Roi roi_local;
   bool roi_enabled_local = false;
@@ -681,12 +710,15 @@ bool ScopeWindow::handle_event(const SDL_Event& event) {
       return true;
     case SDL_EVENT_WINDOW_EXPOSED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
-      if (hdr_waveform_ || hdr_histogram_) {
+      if (hdr_waveform_ || hdr_histogram_ || hdr_vectorscope_) {
         if (hdr_waveform_) {
           hdr_waveform_->request_repaint();
         }
         if (hdr_histogram_) {
           hdr_histogram_->request_repaint();
+        }
+        if (hdr_vectorscope_) {
+          hdr_vectorscope_->request_repaint();
         }
         return true;
       }
@@ -695,12 +727,15 @@ bool ScopeWindow::handle_event(const SDL_Event& event) {
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: {
       // HDR jobs rasterize at the configured size, not the window size.
       // Re-present the existing texture scaled to the new drawable.
-      if (hdr_waveform_ || hdr_histogram_) {
+      if (hdr_waveform_ || hdr_histogram_ || hdr_vectorscope_) {
         if (hdr_waveform_) {
           hdr_waveform_->request_repaint();
         }
         if (hdr_histogram_) {
           hdr_histogram_->request_repaint();
+        }
+        if (hdr_vectorscope_) {
+          hdr_vectorscope_->request_repaint();
         }
         return true;
       }
@@ -741,13 +776,16 @@ bool ScopeWindow::consume_refresh_request() {
 }
 
 void ScopeWindow::set_roi(const Roi& roi) {
-  if (hdr_waveform_ || hdr_histogram_) {
+  if (hdr_waveform_ || hdr_histogram_ || hdr_vectorscope_) {
     const bool visible = roi.w > 0 && roi.h > 0;
     if (hdr_waveform_) {
       hdr_waveform_->set_visible(visible);
     }
     if (hdr_histogram_) {
       hdr_histogram_->set_visible(visible);
+    }
+    if (hdr_vectorscope_) {
+      hdr_vectorscope_->set_visible(visible);
     }
     return;
   }

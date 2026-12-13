@@ -1263,10 +1263,10 @@ bool Display::reject_native_hdr_scope(const ScopeWindow::Type type) {
   if (!native_hdr_) {
     return false;
   }
-  if (type == ScopeWindow::Type::Waveform || type == ScopeWindow::Type::Histogram) {
+  if (type == ScopeWindow::Type::Waveform || type == ScopeWindow::Type::Histogram || type == ScopeWindow::Type::Vectorscope) {
     return false;
   }
-  notify_user("Only the native HDR luminance waveform (F3) and histogram (F1) scopes are available in --hdr mode");
+  notify_user("Only native HDR luminance histogram (F1), vectorscope (F2), and waveform (F3) are available in --hdr mode");
   return true;
 }
 

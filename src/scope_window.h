@@ -11,6 +11,7 @@
 namespace hdr_scope_job {
 struct NativeHdrWaveformResult;
 struct NativeHdrHistogramResult;
+struct NativeHdrVectorscopeResult;
 }
 extern "C" {
 #include <libavfilter/avfilter.h>
@@ -26,6 +27,7 @@ union SDL_Event;
 
 class HdrWaveformPresentation;
 class HdrHistogramPresentation;
+class HdrVectorscopePresentation;
 
 class ScopeWindow {
  public:
@@ -63,6 +65,7 @@ class ScopeWindow {
   void set_roi(const Roi& roi);
   void apply_native_hdr_waveform_result(hdr_scope_job::NativeHdrWaveformResult&& result);
   void apply_native_hdr_histogram_result(hdr_scope_job::NativeHdrHistogramResult&& result);
+  void apply_native_hdr_vectorscope_result(hdr_scope_job::NativeHdrVectorscopeResult&& result);
   void clear_native_hdr_preview();
   void set_native_hdr_preview_updating(bool updating);
   bool native_hdr_should_present() const;
@@ -122,6 +125,7 @@ class ScopeWindow {
   bool use_10_bpc_;
   std::unique_ptr<HdrWaveformPresentation> hdr_waveform_;
   std::unique_ptr<HdrHistogramPresentation> hdr_histogram_;
+  std::unique_ptr<HdrVectorscopePresentation> hdr_vectorscope_;
   ScopeColorMode color_mode_;
   std::string filter_options_;
   std::string base_title_;

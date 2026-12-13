@@ -13,6 +13,7 @@ namespace hdr_scope_job {
 
 constexpr uint8_t kNativeHdrOutputWaveform = 1u;
 constexpr uint8_t kNativeHdrOutputHistogram = 2u;
+constexpr uint8_t kNativeHdrOutputVectorscope = 4u;
 
 struct FrameRef {
   AVFrame* frame{nullptr};
