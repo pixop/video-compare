@@ -328,14 +328,67 @@ void append_table6_boundary_samples(std::vector<uint16_t>& rs, std::vector<uint1
   }
 }
 
-int marker_center_luma(const std::vector<uint8_t>& rgb, const int stride_width, const int pane_height, const int pane_x0, const int pane_width, const int cb, const int cr) {
+bool rgb_at_grid_bin(const std::vector<uint8_t>& rgb, const int stride_width, const int pane_height, const int pane_x0, const int pane_width, const int cb, const int cr, uint8_t& r, uint8_t& g, uint8_t& b) {
   const hdr_vectorscope::PanePlotGeometry plot = hdr_vectorscope::pane_plot_geometry(pane_width, pane_height);
   const int px = (cb * std::max(0, plot.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
   const int py = (cr * std::max(0, plot.plot_h - 1)) / (hdr_vectorscope::kAxisBins - 1);
   const int x = pane_x0 + plot.plot_x + px;
   const int y = plot.plot_y + py;
+  if (x < 0 || y < 0 || x >= stride_width || y >= pane_height) {
+    return false;
+  }
   const size_t off = static_cast<size_t>(y) * static_cast<size_t>(stride_width) * 3 + static_cast<size_t>(x) * 3;
-  return std::max({rgb[off], rgb[off + 1], rgb[off + 2]});
+  if (off + 2 >= rgb.size()) {
+    return false;
+  }
+  r = rgb[off];
+  g = rgb[off + 1];
+  b = rgb[off + 2];
+  return true;
+}
+
+bool near_hlg_blue_marker_pixel(const uint8_t r, const uint8_t g, const uint8_t b) {
+  return std::abs(static_cast<int>(r) - 72) <= 28 && std::abs(static_cast<int>(g) - 140) <= 28 && static_cast<int>(b) >= 228;
+}
+
+bool is_peak_density_trace_pixel(const uint8_t r, const uint8_t g, const uint8_t b) {
+  return static_cast<int>(r) >= 248 && static_cast<int>(g) >= 248 && std::abs(static_cast<int>(r) - static_cast<int>(g)) <= 6;
+}
+
+void count_hlg_blue_outline_pixels(const std::vector<uint8_t>& rgb, const int stride_width, const int pane_height, const int pane_x0, const int pane_width, int& marker_like, int& pure_density) {
+  marker_like = 0;
+  pure_density = 0;
+  const hdr_vectorscope::PanePlotGeometry plot = hdr_vectorscope::pane_plot_geometry(pane_width, pane_height);
+  const auto markers = hdr_vectorscope::reference_markers_for_transfer(AVCOL_TRC_ARIB_STD_B67);
+  const auto& blue = markers[2];
+  const int center_x = pane_x0 + plot.plot_x + (blue.cb * std::max(0, plot.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
+  const int center_y = plot.plot_y + (blue.cr * std::max(0, plot.plot_h - 1)) / (hdr_vectorscope::kAxisBins - 1);
+  for (int dy = -3; dy <= 3; ++dy) {
+    for (int dx = -3; dx <= 3; ++dx) {
+      const int manhattan = std::abs(dx) + std::abs(dy);
+      if (manhattan < 2 || manhattan > 3) {
+        continue;
+      }
+      const int x = center_x + dx;
+      const int y = center_y + dy;
+      if (x < 0 || y < 0 || x >= stride_width || y >= pane_height) {
+        continue;
+      }
+      const size_t off = static_cast<size_t>(y) * static_cast<size_t>(stride_width) * 3 + static_cast<size_t>(x) * 3;
+      if (off + 2 >= rgb.size()) {
+        continue;
+      }
+      const uint8_t r = rgb[off];
+      const uint8_t g = rgb[off + 1];
+      const uint8_t bch = rgb[off + 2];
+      if (is_peak_density_trace_pixel(r, g, bch)) {
+        ++pure_density;
+      } else if (near_hlg_blue_marker_pixel(r, g, bch) ||
+                 (static_cast<int>(bch) > static_cast<int>(r) + 16 && static_cast<int>(g) > static_cast<int>(r) + 24)) {
+        ++marker_like;
+      }
+    }
+  }
 }
 
 int test_reference_marker_hit_visible() {
@@ -368,8 +421,18 @@ int test_reference_marker_hit_visible() {
   if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(miss, kPaneW, kPaneH, miss_rgb, layout, title, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084)) {
     return fail("miss bitmap build");
   }
-  const int hit_luma = marker_center_luma(hit_rgb, layout.out_width, kPaneH, layout.left_pane_x, kPaneW, kCb, kCr);
-  const int miss_luma = marker_center_luma(miss_rgb, layout.out_width, kPaneH, layout.left_pane_x, kPaneW, kCb, kCr);
+  uint8_t hit_r = 0;
+  uint8_t hit_g = 0;
+  uint8_t hit_b = 0;
+  uint8_t miss_r = 0;
+  uint8_t miss_g = 0;
+  uint8_t miss_b = 0;
+  if (!rgb_at_grid_bin(hit_rgb, layout.out_width, kPaneH, layout.left_pane_x, kPaneW, kCb, kCr, hit_r, hit_g, hit_b) ||
+      !rgb_at_grid_bin(miss_rgb, layout.out_width, kPaneH, layout.left_pane_x, kPaneW, kCb, kCr, miss_r, miss_g, miss_b)) {
+    return fail("marker center RGB probe failed");
+  }
+  const int hit_luma = std::max({static_cast<int>(hit_r), static_cast<int>(hit_g), static_cast<int>(hit_b)});
+  const int miss_luma = std::max({static_cast<int>(miss_r), static_cast<int>(miss_g), static_cast<int>(miss_b)});
   if (hit_luma <= 160) {
     return fail("density must remain visible at reference marker center when bin hits target");
   }
@@ -382,7 +445,7 @@ int test_reference_marker_hit_visible() {
 int test_reference_marker_outline_density_visible() {
   constexpr int kPaneW = 160;
   constexpr int kPaneH = 110;
-  constexpr int kCb = 211;
+  constexpr int kCb = 218;
   constexpr int kCr = 135;
   hdr_vectorscope::VectorscopeData hit;
   hit.right.availability = hdr_vectorscope::PaneAvailability::Supported;
@@ -409,13 +472,68 @@ int test_reference_marker_outline_density_visible() {
   if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(miss, kPaneW, kPaneH, miss_rgb, layout, title, AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67)) {
     return fail("outline miss bitmap build");
   }
-  const int hit_luma = marker_center_luma(hit_rgb, layout.out_width, kPaneH, layout.right_pane_x, kPaneW, kCb, kCr);
-  const int miss_luma = marker_center_luma(miss_rgb, layout.out_width, kPaneH, layout.right_pane_x, kPaneW, kCb, kCr);
-  if (hit_luma <= 160) {
-    return fail("density must stay visible where signal chroma intersects a BT.2111 outline ring");
+  uint8_t hit_r = 0;
+  uint8_t hit_g = 0;
+  uint8_t hit_b = 0;
+  uint8_t miss_r = 0;
+  uint8_t miss_g = 0;
+  uint8_t miss_b = 0;
+  if (!rgb_at_grid_bin(hit_rgb, layout.out_width, kPaneH, layout.right_pane_x, kPaneW, kCb, kCr, hit_r, hit_g, hit_b) ||
+      !rgb_at_grid_bin(miss_rgb, layout.out_width, kPaneH, layout.right_pane_x, kPaneW, kCb, kCr, miss_r, miss_g, miss_b)) {
+    return fail("outline intersection RGB probe failed");
   }
-  if (miss_luma >= hit_luma / 2) {
-    return fail("outline-adjacent miss must stay darker than the intersecting hit");
+  if (!near_hlg_blue_marker_pixel(miss_r, miss_g, miss_b)) {
+    return fail("HLG blue outline pixel must render the reference marker on miss");
+  }
+  if (is_peak_density_trace_pixel(hit_r, hit_g, hit_b)) {
+    return fail("outline intersection must composite marker color with density, not peak-density gray alone");
+  }
+  if (static_cast<int>(hit_r) <= static_cast<int>(miss_r) + 16 || static_cast<int>(hit_g) <= static_cast<int>(miss_g) + 16) {
+    return fail("outline intersection hit must brighten R/G from the density trace beyond marker-only miss");
+  }
+  if (hit_r == miss_r && hit_g == miss_g && hit_b == miss_b) {
+    return fail("outline intersection hit must change RGB versus marker-only miss");
+  }
+  if (static_cast<int>(hit_b) + 8 < static_cast<int>(hit_r) || static_cast<int>(hit_g) + 8 < static_cast<int>(hit_r)) {
+    return fail("outline intersection hit must keep blue-marker hue rather than neutral density gray");
+  }
+  return EXIT_SUCCESS;
+}
+
+int test_reference_marker_outline_identifiable_when_saturated() {
+  constexpr int kPaneW = 160;
+  constexpr int kPaneH = 110;
+  hdr_vectorscope::VectorscopeData saturated;
+  saturated.right.availability = hdr_vectorscope::PaneAvailability::Supported;
+  saturated.right.ensure_bins();
+  saturated.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+  saturated.left.ensure_bins();
+  const auto markers = hdr_vectorscope::reference_markers_for_transfer(AVCOL_TRC_ARIB_STD_B67);
+  const auto& blue = markers[2];
+  for (int cr = blue.cr - 10; cr <= blue.cr + 10; ++cr) {
+    for (int cb = blue.cb - 10; cb <= blue.cb + 10; ++cb) {
+      if (cr < 0 || cr >= hdr_vectorscope::kAxisBins || cb < 0 || cb >= hdr_vectorscope::kAxisBins) {
+        continue;
+      }
+      const size_t idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(cb, cr));
+      saturated.right.bins[idx] = 80000;
+      saturated.right.valid_total += 80000;
+    }
+  }
+  std::vector<uint8_t> rgb;
+  hdr_luminance_waveform::HstackLayout layout;
+  std::string title;
+  if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(saturated, kPaneW, kPaneH, rgb, layout, title, AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67)) {
+    return fail("saturated outline bitmap build");
+  }
+  int marker_like = 0;
+  int pure_density = 0;
+  count_hlg_blue_outline_pixels(rgb, layout.out_width, kPaneH, layout.right_pane_x, kPaneW, marker_like, pure_density);
+  if (marker_like < 4) {
+    return fail("HLG blue outline must stay identifiable when density covers the full ring");
+  }
+  if (marker_like + pure_density < 8) {
+    return fail("saturated outline regression must sample the HLG blue ring pixels");
   }
   return EXIT_SUCCESS;
 }
@@ -1236,6 +1354,9 @@ int main(const int argc, char** argv) {
     return EXIT_FAILURE;
   }
   if (test_reference_marker_outline_density_visible() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_reference_marker_outline_identifiable_when_saturated() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   if (test_forced_worker_roi_shrink() != EXIT_SUCCESS) {

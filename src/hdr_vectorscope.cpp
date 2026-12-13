@@ -48,6 +48,23 @@ void set_pixel(std::vector<uint8_t>& rgb, int width, int height, int x, int y, u
   px[2] = b;
 }
 
+bool get_pixel(const std::vector<uint8_t>& rgb, const int width, const int height, const int x, const int y, uint8_t& r, uint8_t& g, uint8_t& b) {
+  if (x < 0 || y < 0 || x >= width || y >= height) {
+    return false;
+  }
+  const size_t off = (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 3;
+  r = rgb[off];
+  g = rgb[off + 1];
+  b = rgb[off + 2];
+  return true;
+}
+
+void blend_marker_on_density(const uint8_t dr, const uint8_t dg, const uint8_t db, const uint8_t mr, const uint8_t mg, const uint8_t mb, uint8_t& out_r, uint8_t& out_g, uint8_t& out_b) {
+  out_r = static_cast<uint8_t>(std::min(255, (static_cast<int>(dr) + mr + 1) / 2));
+  out_g = static_cast<uint8_t>(std::min(255, (static_cast<int>(dg) + mg + 1) / 2));
+  out_b = static_cast<uint8_t>(std::min(255, (static_cast<int>(db) + mb + 1) / 2));
+}
+
 void draw_vline(std::vector<uint8_t>& rgb, int width, int height, int x, int y0, int y1, uint8_t r, uint8_t g, uint8_t b) {
   const int ya = std::max(0, y0);
   const int yb = std::min(height - 1, y1);
@@ -125,11 +142,23 @@ void draw_reference_markers(std::vector<uint8_t>& rgb, int pane_width, int pane_
         const int py = y + dy;
         const int plot_px = px - plot.plot_x;
         const int plot_py = py - plot.plot_y;
-        if (heat != nullptr && plot_px >= 0 && plot_px < heat_w && plot_py >= 0 && plot_py < heat_h &&
-            heat[static_cast<size_t>(plot_py) * static_cast<size_t>(heat_w) + static_cast<size_t>(plot_px)] > 0) {
-          continue;
+        const bool on_density = heat != nullptr && plot_px >= 0 && plot_px < heat_w && plot_py >= 0 && plot_py < heat_h &&
+                                heat[static_cast<size_t>(plot_py) * static_cast<size_t>(heat_w) + static_cast<size_t>(plot_px)] > 0;
+        if (on_density) {
+          uint8_t dr = 0;
+          uint8_t dg = 0;
+          uint8_t db = 0;
+          if (!get_pixel(rgb, pane_width, pane_height, px, py, dr, dg, db)) {
+            continue;
+          }
+          uint8_t br = 0;
+          uint8_t bg = 0;
+          uint8_t bb = 0;
+          blend_marker_on_density(dr, dg, db, mr, mg, mb, br, bg, bb);
+          set_pixel(rgb, pane_width, pane_height, px, py, br, bg, bb);
+        } else {
+          set_pixel(rgb, pane_width, pane_height, px, py, mr, mg, mb);
         }
-        set_pixel(rgb, pane_width, pane_height, px, py, mr, mg, mb);
       }
     }
   }
