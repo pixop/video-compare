@@ -86,18 +86,38 @@ void draw_axis_graticule(std::vector<uint8_t>& rgb, int pane_width, int pane_hei
   draw_vline(rgb, pane_width, pane_height, plot.plot_x, plot.plot_y, plot.plot_y + plot.plot_h - 1, 120, 120, 120);
 }
 
+void marker_diamond_rgb(const size_t index, uint8_t& r, uint8_t& g, uint8_t& b) {
+  static const uint8_t kColors[6][3] = {
+      {255, 72, 72},
+      {72, 255, 96},
+      {72, 140, 255},
+      {72, 240, 255},
+      {255, 72, 255},
+      {255, 232, 72},
+  };
+  const size_t slot = index < 6 ? index : 0;
+  r = kColors[slot][0];
+  g = kColors[slot][1];
+  b = kColors[slot][2];
+}
+
 void draw_reference_markers(std::vector<uint8_t>& rgb, int pane_width, int pane_height, const PanePlotGeometry& plot, AVColorTransferCharacteristic trc) {
   if (!hdr_metadata::is_native_comparison_transfer(trc)) {
     return;
   }
   const auto markers = reference_markers_for_transfer(trc);
-  for (const auto& marker : markers) {
+  for (size_t i = 0; i < markers.size(); ++i) {
+    const auto& marker = markers[i];
+    uint8_t mr = 0;
+    uint8_t mg = 0;
+    uint8_t mb = 0;
+    marker_diamond_rgb(i, mr, mg, mb);
     const int x = grid_to_plot_x(marker.cb, plot.plot_x, plot.plot_w);
     const int y = grid_cr_to_plot_y(marker.cr, plot.plot_y, plot.plot_h);
     for (int dy = -2; dy <= 2; ++dy) {
       for (int dx = -2; dx <= 2; ++dx) {
         if (std::abs(dx) + std::abs(dy) <= 3) {
-          set_pixel(rgb, pane_width, pane_height, x + dx, y + dy, 0, 220, 80);
+          set_pixel(rgb, pane_width, pane_height, x + dx, y + dy, mr, mg, mb);
         }
       }
     }

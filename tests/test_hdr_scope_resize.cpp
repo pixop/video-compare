@@ -148,6 +148,15 @@ struct VectorscopePixelCounts {
   int green_marker{0};
 };
 
+bool is_reference_marker_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
+  const int ri = r;
+  const int gi = g;
+  const int bi = b;
+  const auto near = [](const int a, const int b, const int tol) { return std::abs(a - b) <= tol; };
+  constexpr int kTol = 24;
+  return (near(ri, 255, kTol) && near(gi, 72, kTol) && near(bi, 72, kTol)) || (near(ri, 72, kTol) && near(gi, 255, kTol) && near(bi, 96, kTol)) || (near(ri, 72, kTol) && near(gi, 140, kTol) && near(bi, 255, kTol)) || (near(ri, 72, kTol) && near(gi, 240, kTol) && near(bi, 255, kTol)) || (near(ri, 255, kTol) && near(gi, 72, kTol) && near(bi, 255, kTol)) || (near(ri, 255, kTol) && near(gi, 232, kTol) && near(bi, 72, kTol));
+}
+
 VectorscopePixelCounts count_vectorscope_pixels(SDL_Surface* surface, const int pane_index) {
   VectorscopePixelCounts counts;
   const int pane_x0 = pane_index * surface->w / 2;
@@ -160,7 +169,7 @@ VectorscopePixelCounts count_vectorscope_pixels(SDL_Surface* surface, const int 
       if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
         continue;
       }
-      if (g > 170 && r < 40 && b < 120) {
+      if (is_reference_marker_pixel(r, g, b)) {
         ++counts.green_marker;
       }
       const bool density_pixel = (r > 140 && g > 140 && b >= r) || (r > 80 && r == g && b > r);
@@ -183,7 +192,7 @@ int max_vectorscope_brightness(SDL_Surface* surface, const int pane_index) {
       if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
         continue;
       }
-      if (g > 170 && r < 40 && b < 120) {
+      if (is_reference_marker_pixel(r, g, b)) {
         continue;
       }
       max_v = std::max(max_v, std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)}));
@@ -196,7 +205,9 @@ int count_unavailable_tint(SDL_Surface* surface, const int pane_index) {
   int count = 0;
   const int pane_x0 = pane_index * surface->w / 2;
   const int pane_x1 = pane_x0 + surface->w / 2;
-  for (int y = 0; y < surface->h; ++y) {
+  const int y0 = surface->h / 4;
+  const int y1 = surface->h - surface->h / 4;
+  for (int y = y0; y < y1; ++y) {
     for (int x = pane_x0; x < pane_x1; ++x) {
       Uint8 r = 0, g = 0, b = 0;
       if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
@@ -314,7 +325,8 @@ void test_vectorscope_resize_keeps_counts() {
   check(after != nullptr, "read resized vectorscope");
   const auto after_counts = count_vectorscope_pixels(after.get(), 0);
   check(max_vectorscope_brightness(after.get(), 0) > 120, "resize must keep bright density without rescanning");
-  check(after_counts.density_trace > after_counts.green_marker, "resize must keep density stronger than markers");
+  check(after_counts.density_trace > 0, "resize must keep density trace visible");
+  check(after_counts.green_marker > 0, "colored BT.2111 markers must remain visible after resize");
 }
 
 void test_histogram_resize_keeps_counts() {

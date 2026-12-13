@@ -37,6 +37,18 @@ LabelTexture make_wrapped_label(SDL_Renderer* renderer, TTF_Font* font, const ch
 }
 }  // namespace
 
+SDL_Color marker_label_color(const size_t index) {
+  static const SDL_Color kColors[6] = {
+      {255, 120, 120, 255},
+      {120, 255, 140, 255},
+      {120, 180, 255, 255},
+      {120, 240, 255, 255},
+      {255, 120, 255, 255},
+      {255, 240, 120, 255},
+  };
+  return kColors[index < 6 ? index : 0];
+}
+
 struct HdrVectorscopePresentation::LabelTextures {
   int font_size{0};
   std::array<LabelTexture, 2> sides;
@@ -179,7 +191,7 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
     }
     const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
     for (size_t i = 0; i < markers.size(); ++i) {
-      labels_->side_markers[side][i] = make_label(renderer, font.get(), markers[i].label, {120, 240, 140, 255});
+      labels_->side_markers[side][i] = make_label(renderer, font.get(), markers[i].label, marker_label_color(i));
     }
     const char* legend = trc == AVCOL_TRC_ARIB_STD_B67 ? "HLG 75% bars" : "PQ ~58% bars";
     labels_->side_bar_legend[side] = make_label(renderer, font.get(), legend, {200, 220, 200, 255});
@@ -274,29 +286,42 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
         draw_label(labels_->side_bar_legend[side], pane_left + pad, legend_y);
         legend_bottom = legend_y + static_cast<float>(labels_->side_bar_legend[side]->h) + pad;
       }
-      const bool compact_legend = plot_dst_w < 200.0F || dst_h < 200.0F;
+      const bool compact_plot = plot_dst_w < 200.0F || dst_h < 200.0F;
       for (size_t i = 0; i < markers.size(); ++i) {
         if (!labels_->side_markers[side][i]) {
           continue;
         }
         const float label_h = static_cast<float>(labels_->side_markers[side][i]->h);
         const float label_w = static_cast<float>(labels_->side_markers[side][i]->w);
-        if (compact_legend) {
-          const float lx = pane_left + pad;
-          const float ly = legend_bottom + static_cast<float>(i) * (label_h + 2.0F);
-          if (ly + label_h <= h - pad) {
-            draw_label(labels_->side_markers[side][i], lx, ly);
-          }
-          continue;
-        }
         const int px = (markers[i].cb * std::max(0, plot_geom.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
         const int py = (markers[i].cr * std::max(0, plot_geom.plot_h - 1)) / (hdr_vectorscope::kAxisBins - 1);
         const float bitmap_x = static_cast<float>(plot_geom.plot_x + px);
         const float bitmap_y = static_cast<float>(plot_geom.plot_y + py);
-        const float lx = dst.x + (bitmap_x - source_gutter) * plot_uniform_scale + 4.0F;
-        const float ly = dst.y + bitmap_y * plot_uniform_scale - label_h - 2.0F;
-        const float clamped_lx = std::min(std::max(lx, pane_left), pane_right - label_w - pad);
+        const float mx = dst.x + (bitmap_x - source_gutter) * plot_uniform_scale;
+        const float my = dst.y + bitmap_y * plot_uniform_scale;
+        float lx = mx + 5.0F;
+        float ly = my - label_h * 0.5F;
+        if (compact_plot) {
+          lx = mx + 4.0F;
+          if (lx + label_w > pane_right - pad) {
+            lx = mx - label_w - 4.0F;
+          }
+          if (i % 2 == 1U) {
+            ly = my + 4.0F;
+          } else {
+            ly = my - label_h - 4.0F;
+          }
+        } else {
+          lx = mx + 4.0F;
+          ly = my - label_h - 2.0F;
+        }
+        const float clamped_lx = std::min(std::max(lx, pane_left + pad), pane_right - label_w - pad);
         const float clamped_ly = std::max(legend_bottom, std::min(ly, h - pad - label_h));
+        const SDL_Color line_color = marker_label_color(i);
+        SDL_SetRenderDrawColor(renderer, line_color.r, line_color.g, line_color.b, 200);
+        const float anchor_x = clamped_lx < mx ? clamped_lx + label_w : clamped_lx;
+        const float anchor_y = clamped_ly + label_h * 0.5F;
+        SDL_RenderLine(renderer, anchor_x, anchor_y, mx, my);
         draw_label(labels_->side_markers[side][i], clamped_lx, clamped_ly);
       }
     }

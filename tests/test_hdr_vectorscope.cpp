@@ -307,18 +307,9 @@ bool accumulate_matches_oracle_reference(const AVFrame& frame, const hdr_luminan
   return panes_equal(reference, candidate) && bins_sum_to_valid(candidate);
 }
 
-int test_batch_table6_matches_oracle() {
-  std::vector<uint16_t> rs;
-  std::vector<uint16_t> gs;
-  std::vector<uint16_t> bs;
-  rs.reserve(520);
-  gs.reserve(520);
-  bs.reserve(520);
-  for (size_t i = 0; i < 512; ++i) {
-    rs.push_back(static_cast<uint16_t>((i * 73 + 19) % 65536));
-    gs.push_back(static_cast<uint16_t>((i * 41 + 29) % 65536));
-    bs.push_back(static_cast<uint16_t>((i * 59 + 11) % 65536));
-  }
+constexpr int kProjectionChunk = 64;
+
+void append_table6_boundary_samples(std::vector<uint16_t>& rs, std::vector<uint16_t>& gs, std::vector<uint16_t>& bs) {
   const uint16_t cb_boundary_g = 45964;
   const uint16_t cb_boundary_b = 60592;
   const uint16_t cr_boundary_r = 33260;
@@ -334,6 +325,29 @@ int test_batch_table6_matches_oracle() {
     rs.push_back(cr_flip_r);
     gs.push_back(gp);
     bs.push_back(cr_flip_b);
+  }
+}
+
+int test_batch_table6_matches_oracle() {
+  std::vector<uint16_t> rs;
+  std::vector<uint16_t> gs;
+  std::vector<uint16_t> bs;
+  rs.reserve(576);
+  gs.reserve(576);
+  bs.reserve(576);
+  for (int i = 0; i < kProjectionChunk - 6; ++i) {
+    rs.push_back(static_cast<uint16_t>((i * 73 + 19) % 65536));
+    gs.push_back(static_cast<uint16_t>((i * 41 + 29) % 65536));
+    bs.push_back(static_cast<uint16_t>((i * 59 + 11) % 65536));
+  }
+  append_table6_boundary_samples(rs, gs, bs);
+  if (rs.size() != static_cast<size_t>(kProjectionChunk)) {
+    return fail("boundary samples must fill the first projection chunk");
+  }
+  for (size_t i = rs.size(); i < 512 + static_cast<size_t>(kProjectionChunk); ++i) {
+    rs.push_back(static_cast<uint16_t>((i * 73 + 19) % 65536));
+    gs.push_back(static_cast<uint16_t>((i * 41 + 29) % 65536));
+    bs.push_back(static_cast<uint16_t>((i * 59 + 11) % 65536));
   }
   std::vector<uint32_t> bins(rs.size());
   hdr_vectorscope::project_rgb48_batch_table6(rs.data(), gs.data(), bs.data(), static_cast<int>(rs.size()), bins.data());
