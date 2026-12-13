@@ -1,5 +1,6 @@
 #define SDL_MAIN_HANDLED
 #include "scope_window.h"
+#include "hdr_vectorscope_presentation.h"
 #include "hdr_histogram_presentation.h"
 #include "hdr_scope_waveform_result.h"
 #include "hdr_vectorscope.h"
@@ -13,12 +14,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace {
 void check(bool ok, const char* message) {
+  if (!ok) {
+    throw std::runtime_error(message);
+  }
+}
+
+void check(bool ok, const std::string& message) {
   if (!ok) {
     throw std::runtime_error(message);
   }
@@ -639,6 +648,71 @@ TextDrawSlot footer_marker_draw_slot(SDL_Renderer* renderer, SDL_Surface* surfac
   return slot;
 }
 
+std::string glyph_probe_context(SDL_Renderer* renderer, SDL_Surface* surface, const int pane_index, const char* label, const ReferenceGlyphProbe& probe, const TextDrawSlot& slot) {
+  int drawable_w = surface ? surface->w : 0;
+  int drawable_h = surface ? surface->h : 0;
+  if (renderer != nullptr) {
+    SDL_GetRenderOutputSize(renderer, &drawable_w, &drawable_h);
+  }
+  const float display_scale = renderer != nullptr ? SDL_GetWindowDisplayScale(SDL_GetRenderWindow(renderer)) : 1.0F;
+  const char* renderer_name = renderer != nullptr ? SDL_GetRendererName(renderer) : "n/a";
+  std::ostringstream out;
+  out << " drawable=" << drawable_w << 'x' << drawable_h << " pane=" << pane_index << " label=" << label << " renderer=" << (renderer_name ? renderer_name : "n/a") << " display_scale=" << display_scale << " expected_dest=(" << slot.dest_x << ',' << slot.dest_y << ")"
+      << " slot=[" << slot.slot_x0 << ',' << slot.slot_y0 << ".." << slot.slot_x1 << ',' << slot.slot_y1 << "]"
+      << " matched=" << probe.matched << "/" << probe.ref_ink << " footprint=";
+  if (probe.footprint.valid()) {
+    out << '[' << probe.footprint.min_x << ',' << probe.footprint.min_y << ".." << probe.footprint.max_x << ',' << probe.footprint.max_y << ']';
+  } else {
+    out << "empty";
+  }
+  return out.str();
+}
+
+struct VectorscopePresentationHarness {
+  SDL_Window* window{nullptr};
+  SDL_Renderer* renderer{nullptr};
+  HdrVectorscopePresentation presentation;
+
+  explicit VectorscopePresentationHarness(const int window_w, const int window_h) {
+    window = SDL_CreateWindow("hdr vectorscope test", window_w, window_h, SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    check(window != nullptr, "create vectorscope presentation test window");
+    const SDL_PropertiesID renderer_properties = SDL_CreateProperties();
+    SDL_SetPointerProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
+    SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
+    SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 0);
+    renderer = SDL_CreateRendererWithProperties(renderer_properties);
+    SDL_DestroyProperties(renderer_properties);
+    check(renderer != nullptr, "create vectorscope presentation test renderer");
+    presentation.set_visible(true);
+  }
+
+  VectorscopePresentationHarness(const VectorscopePresentationHarness&) = delete;
+  VectorscopePresentationHarness& operator=(const VectorscopePresentationHarness&) = delete;
+
+  ~VectorscopePresentationHarness() {
+    if (renderer != nullptr) {
+      SDL_DestroyRenderer(renderer);
+    }
+    if (window != nullptr) {
+      SDL_DestroyWindow(window);
+    }
+  }
+
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> capture(hdr_scope_job::NativeHdrVectorscopeResult&& result) {
+    presentation.apply(std::move(result));
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    check(SDL_RenderClear(renderer), "clear vectorscope presentation test target");
+    int drawable_w = 0;
+    int drawable_h = 0;
+    check(SDL_GetCurrentRenderOutputSize(renderer, &drawable_w, &drawable_h) && drawable_w > 0 && drawable_h > 0, "vectorscope presentation test drawable size");
+    (void)presentation.texture_for_present(renderer);
+    presentation.draw(renderer, drawable_w, drawable_h);
+    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+    check(surface != nullptr, "read vectorscope presentation test target before present");
+    return surface;
+  }
+};
+
 bool is_hit_test_excluded_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
   return is_ui_text_pixel(r, g, b) || is_signal_legend_pixel(r, g, b);
 }
@@ -654,7 +728,9 @@ void check_pane_reference_glyphs(SDL_Renderer* renderer, SDL_Surface* surface, c
                                                                              legend_slot.slot_y1, legend_color);
   const int legend_required = std::max(8, legend_probe.ref_ink / 3);
   check(legend_probe.ref_ink >= 8, "PQ58/HLG75 legend reference must have readable ink");
-  check(legend_probe.matched >= legend_required, "PQ58/HLG75 signal-level legend must render in SDL output");
+  if (legend_probe.matched < legend_required) {
+    check(false, std::string("PQ58/HLG75 signal-level legend must render in SDL output") + glyph_probe_context(renderer, surface, pane_index, legend_text, legend_probe, legend_slot));
+  }
   check(legend_probe.footprint.max_x - legend_probe.footprint.min_x + 1 >= 14, "signal-level legend must span readable glyph width");
   check(legend_probe.footprint.max_y - legend_probe.footprint.min_y + 1 >= 5, "signal-level legend must span readable glyph height");
   check(legend_probe.footprint.max_y < header_band_bottom(renderer, surface), "signal-level legend must stay in header band");
@@ -669,8 +745,12 @@ void check_pane_reference_glyphs(SDL_Renderer* renderer, SDL_Surface* surface, c
     const int marker_required = std::max(6, marker_probe.ref_ink / 3);
     boxes[i] = marker_probe.footprint;
     check(marker_probe.ref_ink >= 6, "BT.2111 target ID reference must have readable ink");
-    check(marker_probe.matched >= marker_required, "BT.2111 target ID glyph must render in footer band");
-    check(std::abs(marker_probe.dest_x - marker_slot.dest_x) <= 3, "BT.2111 target ID must render in assigned footer slot");
+    if (marker_probe.matched < marker_required) {
+      check(false, std::string("BT.2111 target ID glyph must render in footer band") + glyph_probe_context(renderer, surface, pane_index, markers[i].label, marker_probe, marker_slot));
+    }
+    if (std::abs(marker_probe.dest_x - marker_slot.dest_x) > 3) {
+      check(false, std::string("BT.2111 target ID must render in assigned footer slot") + glyph_probe_context(renderer, surface, pane_index, markers[i].label, marker_probe, marker_slot));
+    }
     check(boxes[i].max_x - boxes[i].min_x + 1 >= 3, "BT.2111 target ID glyph must have readable width");
     check(boxes[i].max_y - boxes[i].min_y + 1 >= 4, "BT.2111 target ID glyph must have readable height");
     check(boxes[i].min_y >= footer_band_top(renderer, surface), "BT.2111 target ID must stay in footer band");
@@ -686,41 +766,38 @@ void check_pane_reference_glyphs(SDL_Renderer* renderer, SDL_Surface* surface, c
   }
 }
 
-void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWindow& scope, const int drawable_w, const int drawable_h, const int texture_w, const int texture_h, const int pane_index, const int cb, const int cr,
-                                              const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc) {
+hdr_scope_job::NativeHdrVectorscopeResult make_vectorscope_hit_miss_result(const bool hit_target, const int pane_index, const int cb, const int cr, const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc) {
   constexpr uint64_t kSentinelCount = 80000;
   constexpr int kSentinelCb = 12;
   constexpr int kSentinelCr = 12;
-  (void)texture_w;
-  (void)texture_h;
-  auto make_result = [&](const bool hit_target) {
-    hdr_scope_job::NativeHdrVectorscopeResult result;
-    result.ok = true;
-    result.vectorscope_data_valid = true;
-    result.left_trc = left_trc;
-    result.right_trc = right_trc;
-    const auto fill_pane = [&](hdr_vectorscope::PaneVectorscope& pane) {
-      pane.availability = hdr_vectorscope::PaneAvailability::Supported;
-      pane.ensure_bins();
-      std::fill(pane.bins.begin(), pane.bins.end(), 0ULL);
-      const size_t sentinel_idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(kSentinelCb, kSentinelCr));
-      pane.bins[sentinel_idx] = kSentinelCount;
-      pane.valid_total = kSentinelCount;
-    };
-    fill_pane(result.vectorscope_data.left);
-    fill_pane(result.vectorscope_data.right);
-    hdr_vectorscope::PaneVectorscope& pane = pane_index == 0 ? result.vectorscope_data.left : result.vectorscope_data.right;
-    if (hit_target) {
-      const size_t idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(cb, cr));
-      pane.bins[idx] = kSentinelCount;
-      pane.valid_total += kSentinelCount;
-    }
-    return result;
+  hdr_scope_job::NativeHdrVectorscopeResult result;
+  result.ok = true;
+  result.vectorscope_data_valid = true;
+  result.left_trc = left_trc;
+  result.right_trc = right_trc;
+  const auto fill_pane = [&](hdr_vectorscope::PaneVectorscope& pane) {
+    pane.availability = hdr_vectorscope::PaneAvailability::Supported;
+    pane.ensure_bins();
+    std::fill(pane.bins.begin(), pane.bins.end(), 0ULL);
+    const size_t sentinel_idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(kSentinelCb, kSentinelCr));
+    pane.bins[sentinel_idx] = kSentinelCount;
+    pane.valid_total = kSentinelCount;
   };
-  scope.apply_native_hdr_vectorscope_result(make_result(true));
-  scope.render();
-  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> hit_surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
-  check(hit_surface != nullptr, "read SDL hit surface");
+  fill_pane(result.vectorscope_data.left);
+  fill_pane(result.vectorscope_data.right);
+  hdr_vectorscope::PaneVectorscope& pane = pane_index == 0 ? result.vectorscope_data.left : result.vectorscope_data.right;
+  if (hit_target) {
+    const size_t idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(cb, cr));
+    pane.bins[idx] = kSentinelCount;
+    pane.valid_total += kSentinelCount;
+  }
+  return result;
+}
+
+void test_vectorscope_reference_center_hit_miss(VectorscopePresentationHarness& harness, const int drawable_w, const int drawable_h, const int pane_index, const int cb, const int cr, const AVColorTransferCharacteristic left_trc,
+                                              const AVColorTransferCharacteristic right_trc) {
+  SDL_Renderer* renderer = harness.renderer;
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> hit_surface{harness.capture(make_vectorscope_hit_miss_result(true, pane_index, cb, cr, left_trc, right_trc))};
   int mx = 0;
   int my = 0;
   int layout_w = drawable_w;
@@ -739,10 +816,7 @@ void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWin
     }
     return std::max({static_cast<int>(r), static_cast<int>(g), static_cast<int>(b)});
   };
-  scope.apply_native_hdr_vectorscope_result(make_result(false));
-  scope.render();
-  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> miss_surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
-  check(miss_surface != nullptr, "read SDL miss surface");
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> miss_surface{harness.capture(make_vectorscope_hit_miss_result(false, pane_index, cb, cr, left_trc, right_trc))};
   const int plot_y0 = header_band_bottom(renderer, hit_surface.get());
   const int plot_y1 = footer_band_top(renderer, hit_surface.get());
   int best_increase = 0;
@@ -776,11 +850,24 @@ void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWin
 
 void run_vectorscope_hit_miss_case(const int window_w, const int window_h, const int drawable_w, const int drawable_h, const int pane_index, const int cb, const int cr, const AVColorTransferCharacteristic left_trc,
                                    const AVColorTransferCharacteristic right_trc) {
-  ScopeWindow scope{ScopeWindow::Type::Vectorscope, window_w, window_h, false, 0, true, ScopeColorMode::Rgb, "", true};
-  scope.set_roi({0, 0, drawable_w, drawable_h});
-  auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
-  check(renderer != nullptr, "get renderer for SDL marker overlay test");
-  test_vectorscope_reference_center_hit_miss(renderer, scope, drawable_w, drawable_h, drawable_w, drawable_h, pane_index, cb, cr, left_trc, right_trc);
+  (void)window_w;
+  (void)window_h;
+  VectorscopePresentationHarness harness{drawable_w, drawable_h};
+  test_vectorscope_reference_center_hit_miss(harness, drawable_w, drawable_h, pane_index, cb, cr, left_trc, right_trc);
+}
+
+hdr_scope_job::NativeHdrVectorscopeResult make_minimal_vectorscope_preview() {
+  hdr_scope_job::NativeHdrVectorscopeResult result;
+  result.ok = true;
+  result.vectorscope_data_valid = true;
+  result.left_trc = AVCOL_TRC_SMPTE2084;
+  result.right_trc = AVCOL_TRC_ARIB_STD_B67;
+  result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
+  result.vectorscope_data.left.ensure_bins();
+  result.vectorscope_data.left.bins[0] = 1;
+  result.vectorscope_data.left.valid_total = 1;
+  result.vectorscope_data.right = result.vectorscope_data.left;
+  return result;
 }
 
 void test_vectorscope_sdl_reference_center_stays_clear() {
@@ -792,30 +879,15 @@ void test_vectorscope_sdl_reference_center_stays_clear() {
 }
 
 void test_vectorscope_default_reference_key_readable() {
-  ScopeWindow scope{ScopeWindow::Type::Vectorscope, 512, 256, false, 0, true, ScopeColorMode::Rgb, "", true};
-  scope.set_roi({0, 0, 1024, 256});
-  auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
-  hdr_scope_job::NativeHdrVectorscopeResult result;
-  result.ok = true;
-  result.vectorscope_data_valid = true;
-  result.left_trc = AVCOL_TRC_SMPTE2084;
-  result.right_trc = AVCOL_TRC_ARIB_STD_B67;
-  result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
-  result.vectorscope_data.left.ensure_bins();
-  result.vectorscope_data.left.bins[0] = 1;
-  result.vectorscope_data.left.valid_total = 1;
-  result.vectorscope_data.right = result.vectorscope_data.left;
-  scope.apply_native_hdr_vectorscope_result(std::move(result));
-  scope.render();
-  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
-  check(surface != nullptr, "read default-size vectorscope surface");
+  VectorscopePresentationHarness harness{1024, 256};
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{harness.capture(make_minimal_vectorscope_preview())};
   static const SDL_Color kMarkerColors[6] = {
       {255, 72, 72, 255}, {72, 255, 96, 255}, {72, 140, 255, 255},
       {72, 240, 255, 255}, {255, 72, 255, 255}, {255, 232, 72, 255},
   };
   for (const int pane_index : {0, 1}) {
     const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
-    check_pane_reference_glyphs(renderer, surface.get(), pane_index, trc, kMarkerColors);
+    check_pane_reference_glyphs(harness.renderer, surface.get(), pane_index, trc, kMarkerColors);
   }
 }
 
@@ -829,31 +901,16 @@ void test_vectorscope_compact_reference_key_readable() {
       {255, 232, 72, 255},
   };
   for (const int pane_h : {110, 120, 240}) {
-    ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, pane_h, false, 0, true, ScopeColorMode::Rgb, "", true};
-    scope.set_roi({0, 0, 320, pane_h});
-    auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
-    hdr_scope_job::NativeHdrVectorscopeResult result;
-    result.ok = true;
-    result.vectorscope_data_valid = true;
-    result.left_trc = AVCOL_TRC_SMPTE2084;
-    result.right_trc = AVCOL_TRC_ARIB_STD_B67;
-    result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
-    result.vectorscope_data.left.ensure_bins();
-    result.vectorscope_data.left.bins[0] = 1;
-    result.vectorscope_data.left.valid_total = 1;
-    result.vectorscope_data.right = result.vectorscope_data.left;
-    scope.apply_native_hdr_vectorscope_result(std::move(result));
-    scope.render();
-    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
-    check(surface != nullptr, "read compact vectorscope surface for key readability");
+    VectorscopePresentationHarness harness{320, pane_h};
+    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{harness.capture(make_minimal_vectorscope_preview())};
     for (const int pane_index : {0, 1}) {
       const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
       const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
-      check_pane_reference_glyphs(renderer, surface.get(), pane_index, trc, kMarkerColors);
+      check_pane_reference_glyphs(harness.renderer, surface.get(), pane_index, trc, kMarkerColors);
       for (const auto& marker : markers) {
         int mx = 0;
         int my = 0;
-        marker_drawable_coords(renderer, surface->w, surface->h, pane_index, marker.cb, marker.cr, mx, my);
+        marker_drawable_coords(harness.renderer, surface->w, surface->h, pane_index, marker.cb, marker.cr, mx, my);
         Uint8 r = 0;
         Uint8 g = 0;
         Uint8 b = 0;
@@ -874,55 +931,25 @@ void test_vectorscope_scaled_drawable_reference_key_readable() {
       {255, 72, 255, 255},
       {255, 232, 72, 255},
   };
-  ScopeWindow scope{ScopeWindow::Type::Vectorscope, 320, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
-  scope.set_roi({0, 0, 640, 240});
-  auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
-  hdr_scope_job::NativeHdrVectorscopeResult result;
-  result.ok = true;
-  result.vectorscope_data_valid = true;
-  result.left_trc = AVCOL_TRC_SMPTE2084;
-  result.right_trc = AVCOL_TRC_ARIB_STD_B67;
-  result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
-  result.vectorscope_data.left.ensure_bins();
-  result.vectorscope_data.left.bins[0] = 1;
-  result.vectorscope_data.left.valid_total = 1;
-  result.vectorscope_data.right = result.vectorscope_data.left;
-  scope.apply_native_hdr_vectorscope_result(std::move(result));
-  scope.render();
-  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
-  check(surface != nullptr, "read 2x drawable vectorscope surface");
-  check(surface->w == 640 && surface->h == 240, "2x drawable must match configured ROI pixel size");
+  VectorscopePresentationHarness harness{640, 240};
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{harness.capture(make_minimal_vectorscope_preview())};
+  check(surface->w == 640 && surface->h == 240, "2x drawable must match configured pixel size");
   for (const int pane_index : {0, 1}) {
     const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
-    check_pane_reference_glyphs(renderer, surface.get(), pane_index, trc, kMarkerColors);
+    check_pane_reference_glyphs(harness.renderer, surface.get(), pane_index, trc, kMarkerColors);
   }
 }
 
 void test_vectorscope_compact_marker_centers_avoid_text() {
-  ScopeWindow scope{ScopeWindow::Type::Vectorscope, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
-  scope.set_roi({0, 0, 320, 240});
-  auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
-  hdr_scope_job::NativeHdrVectorscopeResult result;
-  result.ok = true;
-  result.vectorscope_data_valid = true;
-  result.left_trc = AVCOL_TRC_SMPTE2084;
-  result.right_trc = AVCOL_TRC_ARIB_STD_B67;
-  result.vectorscope_data.left.availability = hdr_vectorscope::PaneAvailability::Supported;
-  result.vectorscope_data.left.ensure_bins();
-  result.vectorscope_data.left.bins[0] = 1;
-  result.vectorscope_data.left.valid_total = 1;
-  result.vectorscope_data.right = result.vectorscope_data.left;
-  scope.apply_native_hdr_vectorscope_result(std::move(result));
-  scope.render();
-  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
-  check(surface != nullptr, "read compact vectorscope surface");
+  VectorscopePresentationHarness harness{320, 240};
+  std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{harness.capture(make_minimal_vectorscope_preview())};
   for (const int pane_index : {0, 1}) {
     const AVColorTransferCharacteristic trc = pane_index == 0 ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
     const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
     for (const auto& marker : markers) {
       int mx = 0;
       int my = 0;
-      marker_drawable_coords(renderer, surface->w, surface->h, pane_index, marker.cb, marker.cr, mx, my);
+      marker_drawable_coords(harness.renderer, surface->w, surface->h, pane_index, marker.cb, marker.cr, mx, my);
       Uint8 r = 0;
       Uint8 g = 0;
       Uint8 b = 0;
