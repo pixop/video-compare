@@ -149,16 +149,12 @@ struct VectorscopePixelCounts {
   int green_marker{0};
 };
 
-float estimate_key_strip_height(const float pad, const float label_h, const float legend_h, const float entry_w, const float key_width) {
-  const float row_gap = 2.0F;
-  const float legend_stack = legend_h > 0.0F ? legend_h + row_gap : 0.0F;
-  if (key_width >= entry_w * 6.0F) {
-    return pad + legend_stack + label_h;
-  }
-  if (key_width >= entry_w * 3.0F) {
-    return pad + legend_stack + label_h * 2.0F + row_gap;
-  }
-  return pad + legend_stack + label_h * 2.0F + row_gap;
+void vectorscope_overlay_chrome_heights(const int drawable_h, const float font_size, float& header_h, float& footer_h) {
+  const float pad = std::max(6.0F, font_size * 0.375F);
+  const float header_row_h = font_size;
+  header_h = pad + header_row_h + pad;
+  footer_h = pad + font_size + pad;
+  (void)drawable_h;
 }
 
 void marker_drawable_coords(const int drawable_w, const int drawable_h, const int texture_w, const int texture_h, const int pane_index, const int cb, const int cr, int& out_x, int& out_y) {
@@ -170,15 +166,11 @@ void marker_drawable_coords(const int drawable_w, const int drawable_h, const in
   const float gutter = std::min(static_cast<float>(hdr_luminance_waveform::kDefaultAxisLabelMargin), pane_w / 4.0F);
   const float plot_dst_w = std::max(1.0F, pane_w - gutter);
   const float font_size = 16.0F;
-  const float pad = std::max(6.0F, font_size * 0.375F);
-  const float top_reserved = pad + font_size + 2.0F;
-  const float bottom_axis_reserve = pad + font_size + pad;
-  const float key_label_h = font_size;
-  const float key_swatch = std::max(4.0F, key_label_h - 4.0F);
-  const float key_entry_w = key_swatch + 2.0F + font_size * 0.65F;
-  const float key_width_est = std::max(1.0F, plot_dst_w - 2.0F * pad);
-  const float key_band_reserve = estimate_key_strip_height(pad, key_label_h, 0.0F, key_entry_w, key_width_est);
-  const float plot_area_h = std::max(1.0F, static_cast<float>(drawable_h) - top_reserved - bottom_axis_reserve - key_band_reserve);
+  float header_h = 0.0F;
+  float footer_h = 0.0F;
+  vectorscope_overlay_chrome_heights(drawable_h, font_size, header_h, footer_h);
+  const float top_reserved = header_h;
+  const float plot_area_h = std::max(1.0F, static_cast<float>(drawable_h) - header_h - footer_h);
   const float plot_uniform_scale = std::min(plot_dst_w / plot_source_w, plot_area_h / static_cast<float>(texture_h));
   const hdr_vectorscope::PanePlotGeometry plot_geom = hdr_vectorscope::pane_plot_geometry(texture_w / 2, texture_h);
   const int px = (cb * std::max(0, plot_geom.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
@@ -441,19 +433,18 @@ void grow_box(PixelBox& box, const int x, const int y) {
   ++box.count;
 }
 
-int key_band_top(SDL_Surface* surface) {
-  const float font_size = 16.0F;
-  const float pad = std::max(6.0F, font_size * 0.375F);
-  const float bottom_axis_reserve = pad + font_size + pad;
-  const float key_label_h = font_size;
-  const float key_swatch = std::max(4.0F, key_label_h - 4.0F);
-  const float key_entry_w = key_swatch + 2.0F + font_size * 0.65F;
-  const float pane_w = static_cast<float>(surface->w) / 2.0F;
-  const float gutter = std::min(static_cast<float>(hdr_luminance_waveform::kDefaultAxisLabelMargin), pane_w / 4.0F);
-  const float plot_dst_w = std::max(1.0F, pane_w - gutter);
-  const float key_width_est = std::max(1.0F, plot_dst_w - 2.0F * pad);
-  const float band_h = estimate_key_strip_height(pad, key_label_h, 0.0F, key_entry_w, key_width_est) - pad;
-  return static_cast<int>(std::floor(static_cast<float>(surface->h) - bottom_axis_reserve - band_h - pad));
+int header_band_bottom(SDL_Surface* surface) {
+  float header_h = 0.0F;
+  float footer_h = 0.0F;
+  vectorscope_overlay_chrome_heights(surface->h, 16.0F, header_h, footer_h);
+  return static_cast<int>(std::ceil(header_h));
+}
+
+int footer_band_top(SDL_Surface* surface) {
+  float header_h = 0.0F;
+  float footer_h = 0.0F;
+  vectorscope_overlay_chrome_heights(surface->h, 16.0F, header_h, footer_h);
+  return static_cast<int>(std::floor(static_cast<float>(surface->h) - footer_h));
 }
 
 bool is_marker_id_glyph_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
@@ -475,7 +466,7 @@ int count_marker_id_glyphs(SDL_Surface* surface, const int pane_index, const SDL
   int count = 0;
   const int pane_x0 = pane_index * surface->w / 2;
   const int pane_x1 = pane_x0 + surface->w / 2;
-  const int y0 = key_band_top(surface);
+  const int y0 = footer_band_top(surface);
   for (int y = y0; y < surface->h; ++y) {
     for (int x = pane_x0; x < pane_x1; ++x) {
       Uint8 r = 0;
@@ -496,7 +487,7 @@ PixelBox id_glyph_box(SDL_Surface* surface, const int pane_index, const SDL_Colo
   PixelBox box;
   const int pane_x0 = pane_index * surface->w / 2;
   const int pane_x1 = pane_x0 + surface->w / 2;
-  const int y0 = key_band_top(surface);
+  const int y0 = footer_band_top(surface);
   for (int y = y0; y < surface->h; ++y) {
     for (int x = pane_x0; x < pane_x1; ++x) {
       Uint8 r = 0;
@@ -532,8 +523,7 @@ PixelBox legend_box(SDL_Surface* surface, const int pane_index) {
       }
     }
   };
-  scan_band(0, std::min(surface->h, std::max(28, surface->h / 4)));
-  scan_band(std::max(0, key_band_top(surface)), surface->h);
+  scan_band(0, header_band_bottom(surface));
   return box;
 }
 
@@ -549,8 +539,8 @@ void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWin
     result.vectorscope_data.right.availability = hdr_vectorscope::PaneAvailability::Supported;
     result.vectorscope_data.right.ensure_bins();
     hdr_vectorscope::PaneVectorscope& pane = pane_index == 0 ? result.vectorscope_data.left : result.vectorscope_data.right;
-    pane.bins[0] = 1;
-    pane.valid_total = 1;
+    std::fill(pane.bins.begin(), pane.bins.end(), 0ULL);
+    pane.valid_total = 0;
     if (hit_target) {
       const size_t idx = static_cast<size_t>(hdr_vectorscope::bin_index_from_grid(cb, cr));
       pane.bins[idx] = 80000;
@@ -581,10 +571,15 @@ void test_vectorscope_reference_center_hit_miss(SDL_Renderer* renderer, ScopeWin
   scope.render();
   std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> miss_surface{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(miss_surface != nullptr, "read SDL miss surface");
-  const int miss_center = max_luma_window(miss_surface.get(), mx, my, 0);
+  int miss_center = 0;
+  for (int dy = -8; dy <= 8; ++dy) {
+    for (int dx = -8; dx <= 8; ++dx) {
+      miss_center = std::max(miss_center, max_luma_window(miss_surface.get(), mx + dx, my + dy, 0));
+    }
+  }
   check(hit_center > 180, "SDL overlay must not hide a populated reference-target hit");
-  check(miss_center < 60, "key swatches must not tint reference-target centers on miss");
-  check(hit_center > miss_center + 100, "reference center must stay brighter on hit than miss");
+  check(miss_center < 60, "reference-target center must stay dark on miss");
+  check(hit_center > miss_center + 100, "reference center must stay brighter on hit than miss in the same region");
 }
 
 void test_vectorscope_sdl_reference_center_stays_clear() {
@@ -596,8 +591,10 @@ void test_vectorscope_sdl_reference_center_stays_clear() {
   ScopeWindow compact{ScopeWindow::Type::Vectorscope, 160, 110, false, 0, true, ScopeColorMode::Rgb, "", true};
   compact.set_roi({0, 0, 320, 110});
   auto* compact_renderer = SDL_GetRenderer(SDL_GetWindowFromID(compact.window_id()));
-  test_vectorscope_reference_center_hit_miss(compact_renderer, compact, 320, 110, 320, 110, 0, 202, 134);
-  test_vectorscope_reference_center_hit_miss(compact_renderer, compact, 320, 110, 320, 110, 1, 224, 136);
+  const auto pq_markers = hdr_vectorscope::reference_markers_for_transfer(AVCOL_TRC_SMPTE2084);
+  const auto hlg_markers = hdr_vectorscope::reference_markers_for_transfer(AVCOL_TRC_ARIB_STD_B67);
+  test_vectorscope_reference_center_hit_miss(compact_renderer, compact, 320, 110, 320, 110, 0, pq_markers[2].cb, pq_markers[2].cr);
+  test_vectorscope_reference_center_hit_miss(compact_renderer, compact, 320, 110, 320, 110, 1, hlg_markers[2].cb, hlg_markers[2].cr);
 }
 
 void test_vectorscope_default_reference_key_readable() {

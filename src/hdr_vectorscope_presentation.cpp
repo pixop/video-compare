@@ -49,31 +49,6 @@ SDL_Color marker_label_color(const size_t index) {
   return kColors[index < 6 ? index : 0];
 }
 
-bool rects_overlap(const float ax, const float ay, const float aw, const float ah, const float bx, const float by, const float bw, const float bh) {
-  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
-}
-
-bool label_overlaps_plot(const float lx, const float ly, const float lw, const float lh, const SDL_FRect& dst, const float plot_bottom) {
-  const float plot_h = std::max(0.0F, plot_bottom - dst.y);
-  return rects_overlap(lx, ly, lw, lh, dst.x, dst.y, dst.w, plot_h);
-}
-
-bool label_fits_drawable(const float ly, const float lh, const float drawable_h, const float bottom_axis_reserve) {
-  return ly >= 0.0F && ly + lh <= drawable_h - bottom_axis_reserve;
-}
-
-float estimate_key_strip_height(const float pad, const float label_h, const float legend_h, const float entry_w, const float key_width) {
-  const float row_gap = 2.0F;
-  const float legend_stack = legend_h > 0.0F ? legend_h + row_gap : 0.0F;
-  if (key_width >= entry_w * 6.0F) {
-    return pad + legend_stack + label_h;
-  }
-  if (key_width >= entry_w * 3.0F) {
-    return pad + legend_stack + label_h * 2.0F + row_gap;
-  }
-  return pad + legend_stack + label_h * 2.0F + row_gap;
-}
-
 struct HdrVectorscopePresentation::LabelTextures {
   int font_size{0};
   std::array<LabelTexture, 2> sides;
@@ -247,18 +222,24 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
   const float plot_source_w = std::max(1.0F, source_pane_w - source_gutter);
   const float gutter = std::min(static_cast<float>(kDefaultAxisLabelMargin), pane_w / 4.0F);
   const float plot_dst_w = std::max(1.0F, pane_w - gutter);
-  const float cr_axis_band = pad + (labels_->cr_axis ? static_cast<float>(labels_->cr_axis->h) + 2.0F : 0.0F);
-  const float top_reserved = cr_axis_band;
-  const float bottom_axis_reserve = pad + (labels_->cb_axis ? static_cast<float>(labels_->cb_axis->h) + pad : 0.0F);
+  const float cr_h = labels_->cr_axis ? static_cast<float>(labels_->cr_axis->h) : static_cast<float>(font_size);
+  const float cb_h = labels_->cb_axis ? static_cast<float>(labels_->cb_axis->h) : static_cast<float>(font_size);
+  const float side_h = labels_->sides[0] ? static_cast<float>(labels_->sides[0]->h) : static_cast<float>(font_size);
   const float key_label_h = labels_->side_markers[0][0] ? static_cast<float>(labels_->side_markers[0][0]->h) : static_cast<float>(font_size);
-  const float key_swatch = std::max(4.0F, key_label_h - 4.0F);
-  const float key_max_label_w = labels_->side_markers[0][0] ? static_cast<float>(labels_->side_markers[0][0]->w) : key_label_h;
-  const float key_entry_w = key_swatch + 2.0F + key_max_label_w;
-  const float key_width_estimate = std::max(1.0F, plot_dst_w - 2.0F * pad);
-  const bool reserve_key_strip = vectorscope_data_valid_ && (hdr_metadata::is_native_comparison_transfer(left_trc_) || hdr_metadata::is_native_comparison_transfer(right_trc_));
-  const float key_band_reserve =
-      reserve_key_strip ? estimate_key_strip_height(pad, key_label_h, 0.0F, key_entry_w, key_width_estimate) : 0.0F;
-  const float plot_area_h = std::max(1.0F, h - top_reserved - bottom_axis_reserve - key_band_reserve);
+  const bool reserve_footer = vectorscope_data_valid_ && (hdr_metadata::is_native_comparison_transfer(left_trc_) || hdr_metadata::is_native_comparison_transfer(right_trc_));
+  float max_legend_h = 0.0F;
+  if (reserve_footer) {
+    for (size_t side = 0; side < labels_->side_bar_legend.size(); ++side) {
+      if (labels_->side_bar_legend[side]) {
+        max_legend_h = std::max(max_legend_h, static_cast<float>(labels_->side_bar_legend[side]->h));
+      }
+    }
+  }
+  const float header_row_h = std::max({cr_h, cb_h, side_h, max_legend_h});
+  const float header_h = pad + header_row_h + pad;
+  const float footer_h = reserve_footer ? pad + key_label_h + pad : 0.0F;
+  const float top_reserved = header_h;
+  const float plot_area_h = std::max(1.0F, h - header_h - footer_h);
   const float plot_uniform_scale = std::min(plot_dst_w / plot_source_w, plot_area_h / static_cast<float>(texture_height_));
 
   for (size_t side = 0; side < labels_->sides.size(); ++side) {
@@ -273,7 +254,6 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
     }
 
     const hdr_vectorscope::PaneVectorscope& pane = (side == 0) ? vectorscope_data_.left : vectorscope_data_.right;
-    const hdr_vectorscope::PanePlotGeometry plot_geom = hdr_vectorscope::pane_plot_geometry(texture_width_ / 2, texture_height_);
     const float pane_left = pane_x + gutter;
     const float pane_right = pane_left + plot_dst_w;
 
@@ -315,90 +295,47 @@ void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable
       }
     } else if (pane.valid_total == 0 && labels_->no_samples) {
       draw_label(labels_->no_samples, pane_left + (plot_dst_w - labels_->no_samples->w) / 2.0F, h / 2.0F - labels_->no_samples->h / 2.0F);
-    } else if (hdr_metadata::is_native_comparison_transfer(trc)) {
+    }
+
+    if (!vectorscope_data_valid_) {
+      continue;
+    }
+
+    const float side_w = labels_->sides[side] ? static_cast<float>(labels_->sides[side]->w) : 0.0F;
+    const float legend_h = labels_->side_bar_legend[side] ? static_cast<float>(labels_->side_bar_legend[side]->h) : 0.0F;
+    const float header_base_y = pad;
+    if (labels_->cr_axis) {
+      draw_label(labels_->cr_axis, pane_x + pad, header_base_y + (header_row_h - cr_h) / 2.0F);
+    }
+    if (labels_->cb_axis) {
+      const float cb_x = pane_x + pad + (labels_->cr_axis ? static_cast<float>(labels_->cr_axis->w) + 4.0F : 0.0F);
+      draw_label(labels_->cb_axis, cb_x, header_base_y + (header_row_h - cb_h) / 2.0F);
+    }
+    if (hdr_metadata::is_native_comparison_transfer(trc) && labels_->side_bar_legend[side]) {
+      const float legend_w = static_cast<float>(labels_->side_bar_legend[side]->w);
+      const float legend_x = pane_x + pane_w - pad - side_w - 4.0F - legend_w;
+      draw_label(labels_->side_bar_legend[side], legend_x, header_base_y + (header_row_h - legend_h) / 2.0F);
+    }
+    if (labels_->sides[side]) {
+      draw_label(labels_->sides[side], pane_x + pane_w - pad - side_w, header_base_y + (header_row_h - side_h) / 2.0F);
+    }
+
+    if (hdr_metadata::is_native_comparison_transfer(trc) && footer_h > 0.0F) {
       const auto markers = hdr_vectorscope::reference_markers_for_transfer(trc);
-      const float side_w = labels_->sides[side] ? static_cast<float>(labels_->sides[side]->w) : 0.0F;
-      const float plot_bottom = dst.y + dst_h;
       const float label_h = labels_->side_markers[side][0] ? static_cast<float>(labels_->side_markers[side][0]->h) : static_cast<float>(font_size);
-      const float swatch = std::max(4.0F, label_h - 4.0F);
-      float max_label_w = 0.0F;
-      for (size_t i = 0; i < markers.size(); ++i) {
-        if (labels_->side_markers[side][i]) {
-          max_label_w = std::max(max_label_w, static_cast<float>(labels_->side_markers[side][i]->w));
-        }
-      }
-      const float entry_w = swatch + 2.0F + max_label_w;
-      const float key_width = pane_right - pane_left - 2.0F * pad;
-      const float key_row_gap = 2.0F;
-      const bool key_row_fits = key_width >= entry_w * static_cast<float>(markers.size());
-      const int key_cols = key_row_fits ? 6 : 3;
-      const float band_h = estimate_key_strip_height(0.0F, label_h, 0.0F, entry_w, key_width) - pad;
-      const float strip_top = h - bottom_axis_reserve - band_h - pad;
-      const float legend_w = labels_->side_bar_legend[side] ? static_cast<float>(labels_->side_bar_legend[side]->w) : 0.0F;
-      const float legend_h = labels_->side_bar_legend[side] ? static_cast<float>(labels_->side_bar_legend[side]->h) : 0.0F;
-      if (labels_->side_bar_legend[side]) {
-        const float legend_y = cr_axis_band;
-        float legend_x = pane_x + pane_w - pad - side_w - legend_w - 4.0F;
-        if (legend_x < pane_x + pad) {
-          legend_x = pane_x + pad;
-        }
-        if (!label_overlaps_plot(legend_x, legend_y, legend_w, legend_h, dst, plot_bottom) && label_fits_drawable(legend_y, legend_h, h, bottom_axis_reserve)) {
-          draw_label(labels_->side_bar_legend[side], legend_x, legend_y);
-        } else if (!label_overlaps_plot(pane_left + pad, strip_top, legend_w, legend_h, dst, plot_bottom) &&
-                   label_fits_drawable(strip_top, legend_h, h, bottom_axis_reserve)) {
-          draw_label(labels_->side_bar_legend[side], pane_left + pad, strip_top);
-        }
-      }
-      const float markers_start_x = pane_left + pad;
-      const float markers_start_y = strip_top;
-      const float usable_key_w = key_width;
-      const float ring_inset = std::max(5.0F, 4.0F * plot_uniform_scale);
+      const float footer_top = h - footer_h;
+      const float markers_y = footer_top + pad + (footer_h - pad - label_h) / 2.0F;
+      const float key_left = pane_left + pad;
+      const float key_right = pane_right - pad;
+      const float slot_w = (key_right - key_left) / static_cast<float>(markers.size());
       for (size_t i = 0; i < markers.size(); ++i) {
         if (!labels_->side_markers[side][i]) {
           continue;
         }
-        const SDL_Color color = marker_label_color(i);
         const float label_w = static_cast<float>(labels_->side_markers[side][i]->w);
-        const int col = static_cast<int>(i) % key_cols;
-        const int row = static_cast<int>(i) / key_cols;
-        const float slot = usable_key_w / static_cast<float>(key_cols);
-        const float slot_x = markers_start_x + static_cast<float>(col) * slot + std::max(0.0F, (slot - entry_w) / 2.0F);
-        const float slot_y = markers_start_y + static_cast<float>(row) * (label_h + key_row_gap);
-        const int px = (markers[i].cb * std::max(0, plot_geom.plot_w - 1)) / (hdr_vectorscope::kAxisBins - 1);
-        const int py = (markers[i].cr * std::max(0, plot_geom.plot_h - 1)) / (hdr_vectorscope::kAxisBins - 1);
-        const float bitmap_x = static_cast<float>(plot_geom.plot_x + px);
-        const float bitmap_y = static_cast<float>(plot_geom.plot_y + py);
-        const float mx = dst.x + (bitmap_x - source_gutter) * plot_uniform_scale;
-        const float my = dst.y + bitmap_y * plot_uniform_scale;
-        const float marker_guard = std::max(4.0F, plot_uniform_scale * 2.0F);
-        const bool swatch_over_plot = label_overlaps_plot(slot_x, slot_y, swatch, swatch, dst, plot_bottom);
-        const bool swatch_over_marker =
-            rects_overlap(slot_x, slot_y, swatch, swatch, mx - marker_guard, my - marker_guard, marker_guard * 2.0F, marker_guard * 2.0F);
-        if (!swatch_over_plot && !swatch_over_marker && label_fits_drawable(slot_y, swatch, h, bottom_axis_reserve)) {
-          const SDL_FRect swatch_rect{std::floor(slot_x), std::floor(slot_y), swatch, swatch};
-          SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, 255);
-          SDL_RenderFillRect(renderer, &swatch_rect);
-        }
-        const float label_x = slot_x + swatch + 2.0F;
-        const float label_y = slot_y;
-        const bool label_in_plot =
-            label_x + label_w > dst.x && label_x < dst.x + dst_w && label_y + label_h > dst.y && label_y < plot_bottom;
-        const bool label_over_marker =
-            rects_overlap(label_x, label_y, label_w, label_h, mx - marker_guard, my - marker_guard, marker_guard * 2.0F, marker_guard * 2.0F);
-        if (!label_in_plot && !label_over_marker && label_fits_drawable(label_y, label_h, h, bottom_axis_reserve)) {
-          draw_label(labels_->side_markers[side][i], label_x, label_y);
-        }
+        const float slot_center = key_left + (static_cast<float>(i) + 0.5F) * slot_w;
+        draw_label(labels_->side_markers[side][i], slot_center - label_w / 2.0F, markers_y);
       }
-    }
-
-    if (labels_->cb_axis) {
-      draw_label(labels_->cb_axis, pane_x + gutter, h - labels_->cb_axis->h - pad);
-    }
-    if (labels_->cr_axis) {
-      draw_label(labels_->cr_axis, pane_x + pad, pad);
-    }
-    if (labels_->sides[side] && h >= labels_->sides[side]->h + 2 * pad) {
-      draw_label(labels_->sides[side], pane_x + pane_w - pad - static_cast<float>(labels_->sides[side]->w), pad);
     }
   }
 }
