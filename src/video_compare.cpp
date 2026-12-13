@@ -875,6 +875,7 @@ bool VideoCompare::handle_pending_crop_request(const Side& active_right) {
 
   record_crop_operation(affected);
   scope_update_state_.reset();
+  native_hdr_scope_session_.reset_sample();
   invalidate_native_hdr_scope();
   return true;
 }
@@ -914,6 +915,7 @@ bool VideoCompare::undo_last_crop_operation() {
   }
   if (changed) {
     scope_update_state_.reset();
+    native_hdr_scope_session_.reset_sample();
     invalidate_native_hdr_scope();
   }
   return changed;
@@ -975,6 +977,7 @@ bool VideoCompare::handle_pending_crop_copy() {
 
   record_crop_operation(affected);
   scope_update_state_.reset();
+  native_hdr_scope_session_.reset_sample();
   invalidate_native_hdr_scope();
   return true;
 }
@@ -1006,6 +1009,7 @@ bool VideoCompare::handle_pending_crop_clear() {
 
   record_crop_operation({dest});
   scope_update_state_.reset();
+  native_hdr_scope_session_.reset_sample();
   invalidate_native_hdr_scope();
   return true;
 }
@@ -1169,7 +1173,7 @@ void VideoCompare::compare() {
             scope_update_state_.reset();
             if (config_.native_hdr) {
               // request_toggle already retained survivor previews and marked resubmit; only force cadence.
-              last_native_hdr_scope_submit_us_ = 0;
+              hdr_scope_playback::note_scope_set_changed(native_hdr_scope_session_);
             }
           }
         }
@@ -1183,6 +1187,7 @@ void VideoCompare::compare() {
       }
       if (scope_manager_->consume_refresh_request()) {
         scope_update_state_.reset();
+        native_hdr_scope_session_.reset_sample();
         if (config_.native_hdr) {
           invalidate_native_hdr_scope();
           scope_manager_->render_native_hdr_waveform_if_needed();
@@ -1211,6 +1216,7 @@ void VideoCompare::compare() {
 
         display_->update_right_video(right_video_info_[active_right].file_name, right_video_info_[active_right].metadata);
         scope_update_state_.reset();
+        native_hdr_scope_session_.reset_sample();
         if (config_.native_hdr) {
           invalidate_native_hdr_scope();
         }
@@ -1948,4 +1954,18 @@ void VideoCompare::compare() {
 
   // Quit queues for all videos (left and all right videos)
   quit_all_queues();
+}
+
+void VideoCompare::invalidate_native_hdr_scope() { hdr_scope_playback::invalidate(native_hdr_scope_session_, *scope_manager_, config_.native_hdr); }
+
+void VideoCompare::sync_native_hdr_scope_view(const ScopeWindow::Roi& roi) {
+  hdr_scope_playback::sync_view(native_hdr_scope_session_, *scope_manager_, roi, display_->get_swap_left_right(), config_.native_hdr);
+}
+
+void VideoCompare::service_native_hdr_scope(const AVFrame* left_display_frame, const AVFrame* right_display_frame, const ScopeWindow::Roi& scope_window_roi, const int forward_navigate_frames,
+                                            const bool allow_new_submit) {
+  const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const bool buffer_playing = display_->get_buffer_play_loop_mode() != Display::Loop::Off;
+  hdr_scope_playback::service(native_hdr_scope_session_, *scope_manager_, left_display_frame, right_display_frame, scope_window_roi, config_.conversion_fit, config_.scopes.width / 2, config_.scopes.height,
+                              static_cast<float>(config_.sdr_white_nits), display_->get_play(), buffer_playing, display_->get_swap_left_right(), forward_navigate_frames, allow_new_submit, now_us);
 }

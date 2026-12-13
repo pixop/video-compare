@@ -171,6 +171,14 @@ void ScopeManager::native_hdr_waveform_worker_main() {
       }
       job = std::move(slot->pending_);
       slot->in_flight_ = true;
+      slot->compute_entered_ = true;
+      slot->cv_.notify_all();
+      slot->cv_.wait(lk, [&]() { return slot->stop_ || !native_hdr_compute_gate_.load(std::memory_order_relaxed); });
+      if (slot->stop_) {
+        slot->in_flight_ = false;
+        slot->compute_entered_ = false;
+        break;
+      }
     }
     if (!job) {
       continue;
@@ -187,6 +195,7 @@ void ScopeManager::native_hdr_waveform_worker_main() {
         std::lock_guard<std::mutex> lk(slot->mutex_);
         slot->stop_ = true;
         slot->in_flight_ = false;
+        slot->compute_entered_ = false;
       }
       slot->cv_.notify_all();
       break;
@@ -220,16 +229,57 @@ void ScopeManager::native_hdr_waveform_worker_main() {
     {
       std::lock_guard<std::mutex> lk(slot->mutex_);
       slot->in_flight_ = false;
+      slot->compute_entered_ = false;
       const uint64_t live_epoch = native_hdr_epoch_.load(std::memory_order_relaxed);
       if (hdr_scope_job::should_publish_native_hdr_result(job_epoch, live_epoch, any_ok)) {
         slot->completed_ = std::move(result);
         slot->completed_ready_ = true;
       }
-      if (slot->pending_ != nullptr) {
-        slot->cv_.notify_all();
-      }
+      slot->cv_.notify_all();
     }
   }
+}
+
+void ScopeManager::set_native_hdr_compute_gate(const bool armed) {
+  if (native_hdr_slot_ == nullptr) {
+    native_hdr_compute_gate_.store(armed, std::memory_order_relaxed);
+    return;
+  }
+  std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
+  native_hdr_compute_gate_.store(armed, std::memory_order_relaxed);
+  native_hdr_slot_->cv_.notify_all();
+}
+
+bool ScopeManager::native_hdr_compute_entered() {
+  if (native_hdr_slot_ == nullptr) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
+  return native_hdr_slot_->compute_entered_;
+}
+
+bool ScopeManager::native_hdr_result_pending() {
+  if (native_hdr_slot_ == nullptr) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
+  return native_hdr_slot_->completed_ready_;
+}
+
+bool ScopeManager::native_hdr_scope_busy() {
+  if (native_hdr_slot_ == nullptr) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
+  return native_hdr_slot_->scope_busy_locked();
+}
+
+void ScopeManager::wait_native_hdr_idle() {
+  if (native_hdr_slot_ == nullptr) {
+    return;
+  }
+  std::unique_lock<std::mutex> lk(native_hdr_slot_->mutex_);
+  native_hdr_slot_->cv_.wait(lk, [&]() { return native_hdr_slot_->stop_ || !native_hdr_slot_->scope_busy_locked(); });
 }
 
 bool ScopeManager::submit_native_hdr_waveform_async(const AVFrame* left, const AVFrame* right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w,

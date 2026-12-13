@@ -156,6 +156,7 @@ void ScopeManager::wait_all() {
       worker->cv_.wait(lk, [&]() { return worker->done_seq_ >= target_seq || worker->stop_; });
     }
   }
+  wait_native_hdr_idle();
 }
 
 void ScopeManager::render_all() {

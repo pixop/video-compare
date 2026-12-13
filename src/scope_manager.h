@@ -58,6 +58,12 @@ class ScopeManager {
   bool native_hdr_scope_resubmit_due_pending() const;
   void clear_native_hdr_scope_resubmit_due();
   bool native_hdr_scope_preview_retained(ScopeWindow::Type type) const;
+  void set_native_hdr_compute_gate(bool armed);
+  bool native_hdr_compute_entered();
+  bool native_hdr_result_pending();
+  bool native_hdr_scope_busy();
+  uint64_t native_hdr_submit_count() const { return native_hdr_submit_seq_.load(std::memory_order_relaxed); }
+  void wait_native_hdr_idle();
 
   // Fatal error handling for scope worker threads (e.g. bad filter options causing avfilter parse/config failures)
   bool has_fatal_error() const { return fatal_error_.load(std::memory_order_relaxed); }
@@ -104,12 +110,14 @@ class ScopeManager {
     bool completed_ready_{false};
     bool stop_{false};
     bool in_flight_{false};
+    bool compute_entered_{false};
     std::thread thread_;
     bool scope_busy_locked() const;
   };
 
   std::atomic<uint64_t> native_hdr_epoch_{1};
   std::atomic<uint64_t> native_hdr_submit_seq_{0};
+  std::atomic<bool> native_hdr_compute_gate_{false};
   uint64_t native_hdr_last_applied_seq_{0};
   std::unique_ptr<NativeHdrWaveformSlot> native_hdr_slot_;
   bool native_hdr_scope_resubmit_due_{false};

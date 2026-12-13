@@ -17,6 +17,7 @@
 #include "frame_metadata.h"
 #include "keyframe_navigation.h"
 #include "queue.h"
+#include "hdr_scope_playback.h"
 #include "scope_manager.h"
 #include "timer.h"
 #include "video_decoder.h"
@@ -165,7 +166,6 @@ class VideoCompare {
 
   void invalidate_native_hdr_scope();
   void sync_native_hdr_scope_view(const ScopeWindow::Roi& roi);
-  void sync_native_hdr_roi_invalid(const ScopeWindow::Roi& roi);
   void service_native_hdr_scope(const AVFrame* left_display_frame, const AVFrame* right_display_frame, const ScopeWindow::Roi& scope_window_roi, int forward_navigate_frames, bool allow_new_submit);
 
   void compare();
@@ -251,12 +251,7 @@ class VideoCompare {
 
   std::unique_ptr<ScopeManager> scope_manager_;
   ScopeUpdateState scope_update_state_;
-  int64_t last_native_hdr_scope_submit_us_{0};
-  bool last_scope_roi_valid_{true};
-  bool last_scope_swap_left_right_{false};
-  bool last_native_hdr_scope_playing_{false};
-  ScopeWindow::Roi last_native_hdr_scope_roi_{0, 0, 0, 0};
-  bool last_native_hdr_scope_roi_tracked_{false};
+  hdr_scope_playback::Session native_hdr_scope_session_;
 
   std::vector<std::thread> stages_;
 

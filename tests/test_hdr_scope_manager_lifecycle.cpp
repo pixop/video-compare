@@ -1,6 +1,7 @@
 #define SDL_MAIN_HANDLED
 #include "frame_metadata.h"
 #include "hdr_scope_job.h"
+#include "hdr_scope_playback.h"
 #include "hdr_scope_waveform_result.h"
 #include "scope_manager.h"
 #include "video_frame_buffer_pool.h"
@@ -8,8 +9,10 @@
 #include <SDL3_ttf/SDL_ttf.h>
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 
 namespace {
@@ -216,6 +219,37 @@ void test_closed_scopes_refuse_submit() {
   av_frame_free(&right);
 }
 
+void wait_until(const std::function<bool()>& ready, const char* message) {
+  for (int attempt = 0; attempt < 2000; ++attempt) {
+    if (ready()) {
+      return;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  throw std::runtime_error(message);
+}
+
+void retag_frame(AVFrame* frame, const int64_t pts) {
+  frame->pts = pts;
+  FrameMetadata::set_filter_generation(frame, 0);
+  FrameMetadata::set_key(frame, FrameMetadata::make_frame_key(frame));
+}
+
+void service_playback(ScopeManager& manager, hdr_scope_playback::Session& session, AVFrame* left, AVFrame* right, const ScopeWindow::Roi& roi, const bool decoder_playing, const bool buffer_playing,
+                      const bool swapped, const int forward_frames, const bool allow_submit, const int64_t now_us) {
+  hdr_scope_playback::service(session, manager, left, right, roi, ConversionFit::Stretch, 512, 256, 100.0F, decoder_playing, buffer_playing, swapped, forward_frames, allow_submit, now_us);
+}
+
+void wait_preview(ScopeManager& manager, hdr_scope_playback::Session& session, AVFrame* left, AVFrame* right, const ScopeWindow::Roi& roi, const bool decoder_playing, const bool buffer_playing,
+                  const bool swapped, const int64_t now_us) {
+  wait_until(
+      [&]() {
+        service_playback(manager, session, left, right, roi, decoder_playing, buffer_playing, swapped, 0, true, now_us);
+        return manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope);
+      },
+      "timed out waiting for the playback path to apply F2");
+}
+
 void test_f2_close_reopen_drops_pending_result() {
   ScopesConfig config{};
   config.vectorscope = true;
@@ -225,8 +259,10 @@ void test_f2_close_reopen_drops_pending_result() {
   AVFrame* right = make_rgb48(pool, 96, 64, 41);
   const std::string left_key = FrameMetadata::require_key(left);
   const std::string right_key = FrameMetadata::require_key(right);
+  manager.set_native_hdr_compute_gate(true);
   check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 96, 64, 96, 64, {0, 0, 96, 64}, config.width / 2, config.height, left_key, right_key, 100.0F),
         "pending F2 submit");
+  wait_until([&]() { return manager.native_hdr_compute_entered(); }, "old F2 job must enter compute before close");
   int window_count = 0;
   SDL_Window** windows = SDL_GetWindows(&window_count);
   check(windows != nullptr && window_count > 0, "F2 window must exist while work is pending");
@@ -236,21 +272,138 @@ void test_f2_close_reopen_drops_pending_result() {
   check(manager.handle_event(event), "window-close event must reach the vectorscope");
   manager.reconcile();
   check(!manager.has_any(), "reconcile must destroy the closed vectorscope");
-  manager.wait_all();
-  const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  check(!manager.poll_native_hdr_waveform_ready(left_key, right_key, true, now_us), "a closed window must not accept the in-flight result");
   check(manager.request_toggle(ScopeWindow::Type::Vectorscope), "reopen vectorscope");
-  check(!manager.poll_native_hdr_waveform_ready(left_key, right_key, false, now_us), "reopen must not publish the obsolete job");
   check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "reopened vectorscope starts without the stale trace");
-  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 96, 64, 96, 64, {0, 0, 48, 64}, config.width / 2, config.height, left_key, right_key, 100.0F),
-        "fresh submit after reopen");
-  poll_until_applied(manager, left_key, right_key, false, false, true, true);
-  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "matching playing epoch must apply the fresh F2 result");
-  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 96, 64, 96, 64, {8, 0, 40, 40}, config.width / 2, config.height, "paused-left", "paused-right", 100.0F),
-        "paused-key submit");
-  std::this_thread::sleep_for(std::chrono::milliseconds(400));
-  const int64_t later_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  check(!manager.poll_native_hdr_waveform_ready(left_key, right_key, false, later_us), "paused poll must reject a result whose frame keys differ");
+  manager.set_native_hdr_compute_gate(false);
+  wait_until([&]() { return !manager.native_hdr_scope_busy(); }, "the in-flight F2 job must finish after the gate opens");
+  check(!manager.native_hdr_result_pending(), "a stale epoch must not publish after reopen");
+  const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  check(!manager.poll_native_hdr_waveform_ready(left_key, right_key, false, now_us), "reopen must not publish the obsolete job");
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "obsolete completion must not paint the reopened vectorscope");
+
+  const auto reject_paused_key = [&](const std::string& expect_left, const std::string& expect_right, const char* message) {
+    check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 96, 64, 96, 64, {0, 0, 96, 64}, config.width / 2, config.height, left_key, right_key, 100.0F), message);
+    wait_until([&]() { return manager.native_hdr_result_pending(); }, "paused F2 completion must be observed before the key check");
+    const int64_t poll_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    check(!manager.poll_native_hdr_waveform_ready(expect_left, expect_right, false, poll_us), message);
+    check(!manager.native_hdr_result_pending(), "a rejected paused result is consumed");
+    check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), message);
+  };
+  reject_paused_key("other-left", right_key, "paused poll must reject a mismatched left key");
+  reject_paused_key(left_key, "other-right", "paused poll must reject a mismatched right key");
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 96, 64, 96, 64, {0, 0, 96, 64}, config.width / 2, config.height, left_key, right_key, 100.0F),
+        "matching paused submit");
+  wait_until([&]() { return manager.native_hdr_result_pending(); }, "matching paused F2 result must complete");
+  const int64_t match_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  check(manager.poll_native_hdr_waveform_ready(left_key, right_key, false, match_us), "paused poll must accept both current frame keys");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "matching paused keys must retain the vectorscope");
+  av_frame_free(&left);
+  av_frame_free(&right);
+}
+
+void test_f2_playback_invalidation() {
+  ScopesConfig config{};
+  config.vectorscope = true;
+  ScopeManager manager(config, true, 0, true);
+  hdr_scope_playback::Session session;
+  VideoFrameBufferPool pool;
+  AVFrame* left = make_rgb48(pool, 64, 48, 1);
+  AVFrame* right = make_rgb48(pool, 64, 48, 2);
+  const ScopeWindow::Roi roi{0, 0, 64, 48};
+  constexpr int64_t kT0 = 5000000;
+
+  service_playback(manager, session, left, right, roi, true, false, false, 0, true, kT0);
+  check(manager.native_hdr_submit_count() == 1, "normal playback must submit the first F2 job");
+  service_playback(manager, session, left, right, roi, true, false, false, 0, true, kT0 + 100000);
+  check(manager.native_hdr_submit_count() == 1, "an unchanged frame inside 250 ms must not submit again");
+  retag_frame(left, 3);
+  service_playback(manager, session, left, right, roi, true, false, false, 0, true, kT0 + 100000);
+  check(manager.native_hdr_submit_count() == 1, "normal playback must not submit before 250 ms");
+  service_playback(manager, session, left, right, roi, true, false, false, 0, true, kT0 + 250000);
+  check(manager.native_hdr_submit_count() == 2, "normal playback must submit once the 250 ms interval has elapsed");
+  wait_preview(manager, session, left, right, roi, true, false, false, kT0 + 250000);
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "playing F2 result must be retained");
+
+  hdr_scope_playback::Session buffered;
+  retag_frame(left, 10);
+  retag_frame(right, 11);
+  service_playback(manager, buffered, left, right, roi, false, true, false, 0, true, kT0);
+  const uint64_t buffered_base = manager.native_hdr_submit_count();
+  retag_frame(left, 12);
+  service_playback(manager, buffered, left, right, roi, false, true, false, 0, true, kT0 + 50000);
+  check(manager.native_hdr_submit_count() == buffered_base, "buffered playback must keep the 100 ms interval");
+  service_playback(manager, buffered, left, right, roi, false, true, false, 0, true, kT0 + 100000);
+  check(manager.native_hdr_submit_count() == buffered_base + 1, "buffered playback must submit at 100 ms");
+  wait_preview(manager, buffered, left, right, roi, false, true, false, kT0 + 100000);
+
+  const uint64_t before_pause = manager.native_hdr_submit_count();
+  manager.set_native_hdr_compute_gate(true);
+  service_playback(manager, buffered, left, right, roi, false, false, false, 0, true, kT0 + 100000);
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "play-to-pause must clear the previous trace");
+  check(manager.native_hdr_submit_count() == before_pause + 1, "play-to-pause must force one new submit");
+  wait_until([&]() { return manager.native_hdr_compute_entered(); }, "play-to-pause submit must reach the worker");
+  manager.set_native_hdr_compute_gate(false);
+  wait_preview(manager, buffered, left, right, roi, false, false, false, kT0 + 200000);
+  const uint64_t paused_count = manager.native_hdr_submit_count();
+  service_playback(manager, buffered, left, right, roi, false, false, false, 0, true, kT0 + 300000);
+  check(manager.native_hdr_submit_count() == paused_count, "a paused repeat without a step must not submit");
+  service_playback(manager, buffered, left, right, roi, false, false, false, 1, true, kT0 + 300000);
+  check(manager.native_hdr_submit_count() == paused_count + 1, "a paused step must submit");
+
+  manager.set_native_hdr_compute_gate(true);
+  retag_frame(right, 20);
+  const uint64_t before_seek = manager.native_hdr_submit_count();
+  service_playback(manager, buffered, left, right, roi, true, false, false, 0, true, kT0 + 600000);
+  check(manager.native_hdr_submit_count() == before_seek + 1, "seek's new frame must submit");
+  wait_until([&]() { return manager.native_hdr_compute_entered(); }, "seek job must be in compute before invalidation");
+  hdr_scope_playback::invalidate(buffered, manager, true);
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "seek invalidation must clear the trace");
+  manager.set_native_hdr_compute_gate(false);
+  wait_until([&]() { return !manager.native_hdr_scope_busy(); }, "invalidated job must finish");
+  check(!manager.native_hdr_result_pending(), "seek must drop the in-flight completion");
+  manager.set_native_hdr_compute_gate(true);
+  retag_frame(left, 21);
+  service_playback(manager, buffered, left, right, roi, true, false, false, 0, true, kT0 + 900000);
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "the dropped seek completion must not paint");
+  manager.set_native_hdr_compute_gate(false);
+  wait_until([&]() { return !manager.native_hdr_scope_busy(); }, "post-seek job must finish");
+  service_playback(manager, buffered, left, right, roi, true, false, false, 0, true, kT0 + 900000);
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "the post-seek frame must apply on the next poll");
+
+  hdr_scope_playback::sync_view(buffered, manager, roi, true, true);
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "swap must invalidate the trace");
+  service_playback(manager, buffered, left, right, roi, true, false, true, 0, true, kT0 + 1200000);
+  wait_preview(manager, buffered, left, right, roi, true, false, true, kT0 + 1200000);
+
+  const ScopeWindow::Roi moved{4, 2, 40, 30};
+  hdr_scope_playback::sync_view(buffered, manager, moved, true, true);
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "ROI movement must invalidate the trace");
+  service_playback(manager, buffered, left, right, moved, true, false, true, 0, true, kT0 + 1500000);
+  wait_preview(manager, buffered, left, right, moved, true, false, true, kT0 + 1500000);
+
+  const ScopeWindow::Roi empty{0, 0, 0, 0};
+  hdr_scope_playback::sync_view(buffered, manager, empty, true, true);
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "an empty ROI must invalidate the trace");
+  const uint64_t before_empty = manager.native_hdr_submit_count();
+  service_playback(manager, buffered, left, right, empty, true, false, true, 0, true, kT0 + 1800000);
+  check(manager.native_hdr_submit_count() == before_empty, "an empty ROI must not submit");
+
+  hdr_scope_playback::sync_view(buffered, manager, roi, true, true);
+  wait_preview(manager, buffered, left, right, roi, true, false, true, kT0 + 2100000);
+  buffered.reset_sample();
+  hdr_scope_playback::invalidate(buffered, manager, true);
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "rendition invalidation must clear the trace");
+  const uint64_t before_rendition = manager.native_hdr_submit_count();
+  service_playback(manager, buffered, left, right, roi, true, false, true, 0, true, kT0 + 2400000);
+  check(manager.native_hdr_submit_count() == before_rendition + 1, "a rendition change must request one fresh result");
+  wait_preview(manager, buffered, left, right, roi, true, false, true, kT0 + 2400000);
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "rendition refresh must publish the new result");
+  const uint64_t before_open = manager.native_hdr_submit_count();
+  hdr_scope_playback::note_scope_set_changed(buffered);
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "changing the open set must keep the current preview until the fresh result");
+  service_playback(manager, buffered, left, right, roi, true, false, true, 0, true, kT0 + 2700000);
+  check(manager.native_hdr_submit_count() == before_open + 1, "changing the open set must request one fresh result");
+
   av_frame_free(&left);
   av_frame_free(&right);
 }
@@ -278,6 +431,7 @@ int main() {
     test_vectorscope_manager_lifecycle();
     test_closed_scopes_refuse_submit();
     test_f2_close_reopen_drops_pending_result();
+    test_f2_playback_invalidation();
     std::cout << "OK test_hdr_scope_manager_lifecycle\n";
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";
