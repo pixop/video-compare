@@ -17,10 +17,6 @@ void validate_native_hdr_cli_options(const VideoCompareConfig& config) {
   if (!config.use_10_bpc) {
     throw std::runtime_error{"--hdr requires --10-bpc (16-bit RGB processing path)"};
   }
-  if (config.scopes.vectorscope) {
-    throw std::runtime_error{"--hdr does not support vectorscope at launch (native HDR waveform and histogram only)"};
-  }
-
   const auto reject_tone_map = [&](const InputVideo& video) {
     if (video.tone_mapping_mode != ToneMapping::Off) {
       throw std::runtime_error{video.side_description + ": --hdr requires -T off"};
