@@ -76,9 +76,11 @@ void service(Session& session, ScopeManager& manager, const AVFrame* left, const
   }
   session.last_playing = playing;
   const int64_t submit_interval_us = hdr_scope_job::scope_playback_submit_interval_us(buffer_playing);
-  const bool interval_ok = !playing || session.last_submit_us == 0 || (now_us - session.last_submit_us) >= submit_interval_us;
   const Session::Sample scope_sample{left_key, right_key, roi, swapped};
   const bool scope_set_resubmit_due = manager.native_hdr_scope_resubmit_due_pending();
+  // A close leaves this flag set without waiting for the playback interval. At EOF the frames
+  // stop changing, so a later idle tick will not repaint; this eligible repaint has to submit.
+  const bool interval_ok = !playing || scope_set_resubmit_due || session.last_submit_us == 0 || (now_us - session.last_submit_us) >= submit_interval_us;
   const bool scope_state_changed = session.has_sample_changed(scope_sample) || scope_set_resubmit_due || session.refresh_pending;
   if (hdr_scope_job::native_hdr_submit_allowed(allow_new_submit, scope_state_changed, force_paused_submit, interval_ok)) {
     const int left_cw = FrameMetadata::get_original_width(left, left->width);

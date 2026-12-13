@@ -357,6 +357,53 @@ void test_refresh_pending_until_replacement_submit() {
   av_frame_free(&right);
 }
 
+void test_close_scope_resubmits_inside_playback_interval() {
+  ScopesConfig config{};
+  config.waveform = true;
+  config.vectorscope = true;
+  ScopeManager manager(config, true, 0, true);
+  hdr_scope_playback::Session session;
+  VideoFrameBufferPool pool;
+  AVFrame* left = make_rgb48(pool, 64, 48, 4);
+  AVFrame* right = make_rgb48(pool, 64, 48, 5);
+  const ScopeWindow::Roi roi{0, 0, 64, 48};
+  constexpr int64_t kT0 = 9000000;
+
+  service_playback(manager, session, left, right, roi, true, false, false, 0, true, kT0);
+  wait_for_applied_submit(manager, session, left, right, roi, true, false, false, kT0, 1, "F1+F2 job must apply before the gated resubmit");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform), "waveform preview must exist before close");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "vectorscope preview must exist before close");
+
+  manager.set_native_hdr_compute_gate(true);
+  retag_frame(left, 6);
+  service_playback(manager, session, left, right, roi, true, false, false, 0, true, kT0 + 250000);
+  check(manager.native_hdr_submit_count() == 2, "a new frame at the interval must submit the gated F1+F2 job");
+  wait_until([&]() { return manager.native_hdr_compute_entered(); }, "gated F1+F2 job must enter compute");
+  check(!manager.request_toggle(ScopeWindow::Type::Waveform), "close waveform while the joint job is in flight");
+  check(manager.native_hdr_scope_resubmit_due_pending(), "closing waveform must mark one survivor resubmit");
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform), "closed waveform must drop its preview");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "closing waveform must keep the vectorscope preview");
+
+  const uint64_t before_close_submit = manager.native_hdr_submit_count();
+  service_playback(manager, session, left, right, roi, true, false, false, 0, false, kT0 + 300000);
+  check(manager.native_hdr_submit_count() == before_close_submit, "a poll-only tick must not submit the survivor");
+  check(manager.native_hdr_scope_resubmit_due_pending(), "a poll-only tick must leave the survivor resubmit pending");
+  service_playback(manager, session, left, right, roi, true, false, false, 0, true, kT0 + 300000);
+  check(manager.native_hdr_submit_count() == before_close_submit + 1, "the next eligible repaint must submit one survivor job inside the playback interval");
+  check(!manager.native_hdr_scope_resubmit_due_pending(), "the survivor submit must consume the resubmit flag");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "the in-flight joint job must not replace the vectorscope preview");
+  service_playback(manager, session, left, right, roi, true, false, false, 0, true, kT0 + 400000);
+  check(manager.native_hdr_submit_count() == before_close_submit + 1, "unchanged frames inside the interval must not submit another survivor job");
+
+  manager.set_native_hdr_compute_gate(false);
+  wait_for_applied_submit(manager, session, left, right, roi, true, false, false, kT0 + 400000, before_close_submit + 1, "the survivor job must apply");
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "the survivor vectorscope must publish");
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform), "the closed waveform must stay closed");
+
+  av_frame_free(&left);
+  av_frame_free(&right);
+}
+
 void test_f2_playback_invalidation() {
   ScopesConfig config{};
   config.vectorscope = true;
@@ -495,6 +542,7 @@ int main() {
     test_closed_scopes_refuse_submit();
     test_f2_close_reopen_drops_pending_result();
     test_refresh_pending_until_replacement_submit();
+    test_close_scope_resubmits_inside_playback_interval();
     test_f2_playback_invalidation();
     std::cout << "OK test_hdr_scope_manager_lifecycle\n";
   } catch (const std::exception& e) {

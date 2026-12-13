@@ -1175,6 +1175,10 @@ void VideoCompare::compare() {
               // request_toggle already retained survivor previews and marked resubmit; only force cadence.
               hdr_scope_playback::note_scope_set_changed(native_hdr_scope_session_);
             }
+          } else if (config_.native_hdr) {
+            // Closing skips the open branch. Force the same cadence so the survivor resubmit
+            // is not held for the playback interval.
+            hdr_scope_playback::note_scope_set_changed(native_hdr_scope_session_);
           }
         }
       }
@@ -1182,6 +1186,10 @@ void VideoCompare::compare() {
       scope_manager_->set_roi(scope_window_roi);
       sync_native_hdr_scope_view(scope_window_roi);
       scope_manager_->reconcile();
+      if (config_.native_hdr && scope_manager_->native_hdr_scope_resubmit_due_pending()) {
+        // Window-close runs in reconcile, after the toggle loop. Same cadence reset as opening.
+        hdr_scope_playback::note_scope_set_changed(native_hdr_scope_session_);
+      }
       if (scope_manager_->has_fatal_error()) {
         throw std::runtime_error(scope_manager_->fatal_error_message());
       }
