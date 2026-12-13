@@ -61,8 +61,15 @@ constexpr long double kLdCbDivisor = 18814.0L / 10000.0L;
 constexpr long double kLdCrDivisor = 14746.0L / 10000.0L;
 constexpr long double kLdRgb48Scale = 1.0L / 65535.0L;
 
+// BT.2111-2 published codes, written here so the oracle does not import production peak constants.
+// HLG: Table 2 narrow-range 75% peak 721, black pedestal 64. PQ: Table 4 full-range ~58% peak 593, black 0.
+constexpr int kOracleHlgPeak10 = 721;
+constexpr int kOracleHlgBlack10 = 64;
+constexpr int kOraclePqPeak10 = 593;
+constexpr int kOraclePqBlack10 = 0;
+
 uint16_t oracle_nr_code_to_rgb48(const int code_10) {
-  if (code_10 <= kBt2111NrZeroCode) {
+  if (code_10 <= kOracleHlgBlack10) {
     return 0;
   }
   const long double rp = (static_cast<long double>(code_10) - 64.0L) / 876.0L;
@@ -111,7 +118,7 @@ OracleBar oracle_make_bar(const char* name, const uint16_t r, const uint16_t g, 
 }
 
 std::array<OracleBar, 7> oracle_bt2111_pq_bars() {
-  const uint16_t peak = oracle_fr_code_to_rgb48(kBt2111PqFrPeakCode);
+  const uint16_t peak = oracle_fr_code_to_rgb48(kOraclePqPeak10);
   return {{
       oracle_make_bar("gray", peak, peak, peak),
       oracle_make_bar("yellow", peak, peak, 0),
@@ -124,7 +131,7 @@ std::array<OracleBar, 7> oracle_bt2111_pq_bars() {
 }
 
 std::array<OracleBar, 7> oracle_bt2111_hlg_bars() {
-  const uint16_t peak = oracle_nr_code_to_rgb48(kBt2111HlgNrPeakCode);
+  const uint16_t peak = oracle_nr_code_to_rgb48(kOracleHlgPeak10);
   return {{
       oracle_make_bar("gray", peak, peak, peak),
       oracle_make_bar("yellow", peak, peak, 0),
@@ -375,6 +382,16 @@ int pane_plot_y(const int pane_height, const int plot_size) {
   return hdr_luminance_waveform::kPlotTopMargin + (usable_h - plot_size) / 2;
 }
 
+// Drawable position from the acceptance contract, not from the production plot helpers.
+// Cb increases right; Cr increases up, so only the drawn Y is inverted.
+int contract_plot_x(const int cb_idx, const int plot_x, const int plot_size) {
+  return plot_x + static_cast<int>(std::lround((static_cast<long double>(cb_idx) / 256.0L) * static_cast<long double>(plot_size - 1)));
+}
+
+int contract_plot_y(const int cr_idx, const int plot_y, const int plot_size) {
+  return plot_y + plot_size - 1 - static_cast<int>(std::lround((static_cast<long double>(cr_idx) / 256.0L) * static_cast<long double>(plot_size - 1)));
+}
+
 uint8_t expected_density_brightness(const uint64_t count, const uint64_t peak) {
   if (count == 0 || peak == 0) {
     return 0;
@@ -455,19 +472,27 @@ int test_bt2111_oracle_bars() {
       if (bar.cb_idx != ob.cb_idx || bar.cr_idx != ob.cr_idx) {
         return fail(std::string("reference table bin mismatch for ") + ob.name);
       }
-      const int px = plot_x_for_cb_index(ob.cb_idx, plot_x, plot_size);
-      const int py = plot_y_for_cr_index(ob.cr_idx, plot_y, plot_size);
+      if (std::fabs(static_cast<long double>(bar.cb) - ob.cb) > 1e-9L || std::fabs(static_cast<long double>(bar.cr) - ob.cr) > 1e-9L) {
+        return fail(std::string("signed Cb/Cr mismatch for ") + ob.name);
+      }
+      if (std::strcmp(ob.name, "gray") == 0 && (std::fabs(ob.cb) > 1e-9L || std::fabs(ob.cr) > 1e-9L || ob.cb_idx != kNeutralIndex || ob.cr_idx != kNeutralIndex)) {
+        return fail("neutral bar must be signed zero at the center bin");
+      }
+      const int px = contract_plot_x(ob.cb_idx, plot_x, plot_size);
+      const int py = contract_plot_y(ob.cr_idx, plot_y, plot_size);
       if (px < plot_x || py < plot_y || px >= plot_x + plot_size || py >= plot_y + plot_size) {
         return fail(std::string("plot position out of bounds for ") + ob.name);
       }
-      if (std::strcmp(ob.name, "gray") != 0) {
-        uint8_t pr = 0;
-        uint8_t pg = 0;
-        uint8_t pb = 0;
-        rgb_pixel_at(rgb, layout.out_width, px, py, pr, pg, pb);
-        if (pg < 100 || pr < 100) {
-          return fail(std::string("rendered bar mark missing at oracle position for ") + ob.name);
+      uint8_t pr = 0;
+      uint8_t pg = 0;
+      uint8_t pb = 0;
+      rgb_pixel_at(rgb, layout.out_width, px, py, pr, pg, pb);
+      if (std::strcmp(ob.name, "gray") == 0) {
+        if (pb < 180 || pg < 100 || pr > 120) {
+          return fail("neutral mark missing at the contract center");
         }
+      } else if (pg < 180 || pr < 140 || pb > 160) {
+        return fail(std::string("rendered bar mark missing at contract position for ") + ob.name);
       }
     }
   }
@@ -481,16 +506,13 @@ int test_half_bin_oracle_pixels() {
     uint16_t b;
     int expect_cb;
     int expect_cr;
-  } cases[] = {{61313, 11030, 27376, 132, 0}, {27599, 13696, 11498, 0, 155}};
+  } cases[] = {{61313, 11030, 27376, 132, 224}, {27599, 13696, 11498, 116, 155}, {63314, 65330, 0, 2, 134}, {0, 65526, 62455, 158, 1}};
   for (const auto& c : cases) {
     const OracleCbCr xy = oracle_project_rgb48_ld(c.r, c.g, c.b);
     const int cb_idx = oracle_bin_index_ld(xy.cb);
     const int cr_idx = oracle_bin_index_ld(xy.cr);
-    if (c.expect_cb != 0 && cb_idx != c.expect_cb) {
-      return fail("half-bin Cb oracle mismatch");
-    }
-    if (c.expect_cr != 0 && cr_idx != c.expect_cr) {
-      return fail("half-bin Cr oracle mismatch");
+    if (cb_idx != c.expect_cb || cr_idx != c.expect_cr) {
+      return fail("half-bin oracle mismatch");
     }
     int prod_cb = 0;
     int prod_cr = 0;
@@ -733,9 +755,9 @@ int test_unavailable_labels() {
 }
 
 int test_complete_grid_oracle() {
-  FrameHolder varied(31, 37, AVCOL_TRC_SMPTE2084);
+  FrameHolder varied(160, 37, AVCOL_TRC_SMPTE2084);
   fill_encoded_scene(varied, 7, true);
-  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(31, 37, 1, 2, 29, 33);
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(160, 37, 1, 2, 159, 33);
   hdr_vectorscope::PaneVectorscope oracle;
   oracle_accumulate_pane(*varied.frame, horizon, ConversionFit::Stretch, 31, 37, oracle);
   if (oracle.valid_total == 0 || !bins_sum_to_valid(oracle)) {
@@ -743,7 +765,7 @@ int test_complete_grid_oracle() {
   }
   for (const int workers : {1, 2, 3, 4}) {
     hdr_vectorscope::PaneVectorscope parallel;
-    hdr_vectorscope::accumulate_pane_vectorscope_with_row_workers(*varied.frame, horizon, ConversionFit::Stretch, 31, 37, parallel, workers);
+    hdr_vectorscope::accumulate_pane_vectorscope_with_row_workers(*varied.frame, horizon, ConversionFit::Stretch, 160, 37, parallel, workers);
     if (!pane_bins_equal(oracle, parallel) || !bins_sum_to_valid(parallel)) {
       return fail("complete grid must match independent oracle for workers=" + std::to_string(workers));
     }
@@ -828,7 +850,8 @@ int test_converter_hdr_native_bins() {
       {"nr_peak", AVCOL_RANGE_MPEG, 940, 512, 512, 10},
       {"nr_clip", AVCOL_RANGE_MPEG, 1023, 64, 960, 14},
       {"fr_black", AVCOL_RANGE_JPEG, 0, 512, 512, 2},
-      {"fr_peak", AVCOL_RANGE_JPEG, 940, 512, 512, 10},
+      {"fr_legal_not_peak", AVCOL_RANGE_JPEG, 940, 512, 512, 6},
+      {"fr_peak", AVCOL_RANGE_JPEG, 1023, 512, 512, 10},
   };
 
   for (const auto& strip : strips) {
@@ -839,6 +862,29 @@ int test_converter_hdr_native_bins() {
     }
     const uint16_t* row = reinterpret_cast<const uint16_t*>(rgb48->data[0] + rgb48->linesize[0]);
     const uint16_t* px = row + strip.patch_x * 3;
+    const int max_ch = std::max(px[0], std::max(px[1], px[2]));
+    const int min_ch = std::min(px[0], std::min(px[1], px[2]));
+    if (std::strcmp(strip.label, "nr_black") == 0 || std::strcmp(strip.label, "fr_black") == 0) {
+      if (max_ch > 8) {
+        av_frame_free(&rgb48);
+        return fail(std::string("black code must stay near RGB48 zero, not a second range expansion, for ") + strip.label);
+      }
+    } else if (std::strcmp(strip.label, "nr_peak") == 0 || std::strcmp(strip.label, "fr_peak") == 0) {
+      if (min_ch < 65000) {
+        av_frame_free(&rgb48);
+        return fail(std::string("published peak must reach full-range white for ") + strip.label);
+      }
+    } else if (std::strcmp(strip.label, "fr_legal_not_peak") == 0) {
+      if (max_ch > 63000 || min_ch < 56000) {
+        av_frame_free(&rgb48);
+        return fail("full-range 940 is not code 1023 and must not be expanded as narrow-range peak");
+      }
+    } else if (std::strcmp(strip.label, "nr_clip") == 0) {
+      if (max_ch == 0 || max_ch > 65535) {
+        av_frame_free(&rgb48);
+        return fail("clipped narrow-range chroma must remain in-range RGB48 and not collapse to black");
+      }
+    }
     const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kW, kH, strip.patch_x, 0, 1, kH);
     hdr_vectorscope::PaneVectorscope prod;
     hdr_vectorscope::accumulate_pane_vectorscope_optimized(*rgb48, horizon, ConversionFit::Stretch, kW, kH, prod);
@@ -855,8 +901,34 @@ int test_converter_hdr_native_bins() {
       av_frame_free(&rgb48);
       return fail(std::string("converter center column bin mismatch for ") + strip.label);
     }
+    if (std::strcmp(strip.label, "nr_black") == 0 || std::strcmp(strip.label, "fr_black") == 0 || std::strcmp(strip.label, "nr_peak") == 0 || std::strcmp(strip.label, "fr_peak") == 0 ||
+        std::strcmp(strip.label, "fr_legal_not_peak") == 0) {
+      if (expect_cb != kNeutralIndex || expect_cr != kNeutralIndex) {
+        av_frame_free(&rgb48);
+        return fail(std::string("neutral chroma must land on the center bin for ") + strip.label);
+      }
+    }
     av_frame_free(&rgb48);
   }
+
+  AVFrame* hlg = convert_yuv_strip(kW, kH, AV_PIX_FMT_YUV420P10LE, AVCOL_RANGE_MPEG, AVCOL_PRI_BT2020, AVCOL_TRC_ARIB_STD_B67, AVCOL_SPC_BT2020_NCL,
+                                  [&](AVFrame& yuv) { fill_pq_y(yuv, 940, 512, 512); });
+  if (hlg == nullptr) {
+    return fail("HLG converter allocation");
+  }
+  const uint16_t* hlg_px = reinterpret_cast<const uint16_t*>(hlg->data[0] + hlg->linesize[0]) + 10 * 3;
+  if (std::min(hlg_px[0], std::min(hlg_px[1], hlg_px[2])) < 65000) {
+    av_frame_free(&hlg);
+    return fail("HLG narrow-range 940 must reach the same full-range white as PQ");
+  }
+  const auto hlg_horizon = hdr_luminance_waveform::shared_waveform_horizon(kW, kH, 10, 0, 1, kH);
+  hdr_vectorscope::PaneVectorscope hlg_pane;
+  hdr_vectorscope::accumulate_pane_vectorscope_optimized(*hlg, hlg_horizon, ConversionFit::Stretch, kW, kH, hlg_pane);
+  if (hlg_pane.mode != hdr_vectorscope::PaneMode::NativeHlg || hlg_pane.bins[static_cast<size_t>(flat_bin_index(kNeutralIndex, kNeutralIndex))] != static_cast<uint64_t>(kH)) {
+    av_frame_free(&hlg);
+    return fail("HLG neutral peak must use the native signal path and the center bin");
+  }
+  av_frame_free(&hlg);
   return EXIT_SUCCESS;
 }
 
@@ -915,21 +987,27 @@ int test_sdr_primaries_expected_bins() {
     }
     hdr_vectorscope::PaneVectorscope naive;
     rgb48->color_trc = AVCOL_TRC_SMPTE2084;
+    rgb48->color_primaries = AVCOL_PRI_BT2020;
     hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*rgb48, horizon, ConversionFit::Stretch, kW, kH, naive);
     rgb48->color_trc = c.trc;
-    if (pane_bins_equal(sdr_prod, naive)) {
+    rgb48->color_primaries = c.primaries;
+    if (naive.mode != hdr_vectorscope::PaneMode::NativePq || pane_bins_equal(sdr_prod, naive)) {
       av_frame_free(&rgb48);
-      return fail(std::string("SDR converted bins must differ from naïve BT.2020 projection for ") + c.label);
+      return fail(std::string("SDR converted bins must differ from direct BT.2020 projection of the same codes for ") + c.label);
     }
     hdr_vectorscope::VectorscopeData mixed;
-    hdr_vectorscope::compute_vectorscope_data(*pq_ref.frame, *rgb48, ConversionFit::Stretch, kW, kH, kW, kH, 0, 0, kW, kH, mixed);
+    hdr_vectorscope::compute_vectorscope_data(*pq_ref.frame, *rgb48, ConversionFit::Stretch, kW, kH, kW, kH, 0, 0, kW, kH, mixed, hdr_color::kDefaultSdrWhiteNits);
     if (mixed.left.mode != hdr_vectorscope::PaneMode::NativePq || mixed.right.mode != hdr_vectorscope::PaneMode::SdrToPq) {
       av_frame_free(&rgb48);
       return fail(std::string("mixed PQ/SDR classification failed for ") + c.label);
     }
-    if (mixed.left.pane_label.find("PQ signal") == std::string::npos) {
+    if (!pane_bins_equal(mixed.right, sdr_oracle) || mixed.left.bins[static_cast<size_t>(flat_bin_index(kNeutralIndex, kNeutralIndex))] == 0) {
       av_frame_free(&rgb48);
-      return fail("mixed layout must keep PQ pane label");
+      return fail(std::string("mixed pane bins must keep the PQ center and the SDR conversion for ") + c.label);
+    }
+    if (mixed.right.pane_label.find("SDR") == std::string::npos || mixed.left.pane_label.find("PQ signal") == std::string::npos) {
+      av_frame_free(&rgb48);
+      return fail("mixed layout must label PQ signal and SDR conversion separately");
     }
     av_frame_free(&rgb48);
   }
@@ -1050,10 +1128,10 @@ int test_mixed_pq_hlg_panes() {
   const int plot_size = pane_plot_size(kPaneW, kPaneH);
   const int plot_x = pane_plot_x(kPaneW, plot_size);
   const int plot_y = pane_plot_y(kPaneH, plot_size);
-  const int pq_px = plot_x_for_cb_index(pq_red.cb_idx, plot_x, plot_size);
-  const int pq_py = plot_y_for_cr_index(pq_red.cr_idx, plot_y, plot_size);
-  const int hlg_px = plot_x_for_cb_index(hlg_red.cb_idx, plot_x, plot_size);
-  const int hlg_py = plot_y_for_cr_index(hlg_red.cr_idx, plot_y, plot_size);
+  const int pq_px = contract_plot_x(pq_red.cb_idx, plot_x, plot_size);
+  const int pq_py = contract_plot_y(pq_red.cr_idx, plot_y, plot_size);
+  const int hlg_px = contract_plot_x(hlg_red.cb_idx, plot_x, plot_size);
+  const int hlg_py = contract_plot_y(hlg_red.cr_idx, plot_y, plot_size);
   if (pq_px == hlg_px && pq_py == hlg_py) {
     return fail("PQ and HLG red reference targets must differ when transfers differ");
   }
@@ -1441,6 +1519,9 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
         break;
       }
       next += std::chrono::microseconds(kIntervalUs);
+      if (scope_load == ContentionScopeLoad::None) {
+        continue;
+      }
       int64_t sample = 0;
       scope_job(sample);
       vectorscope_us.push_back(sample);

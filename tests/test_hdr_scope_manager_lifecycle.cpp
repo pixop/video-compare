@@ -34,10 +34,11 @@ AVFrame* make_rgb48(VideoFrameBufferPool& pool, const int w, const int h, const 
   return frame;
 }
 
-void poll_until_applied(ScopeManager& manager, const std::string& left_key, const std::string& right_key, const bool need_waveform, const bool need_histogram, const bool need_vectorscope) {
+void poll_until_applied(ScopeManager& manager, const std::string& left_key, const std::string& right_key, const bool need_waveform, const bool need_histogram, const bool need_vectorscope,
+                       const bool playing = false) {
   for (int attempt = 0; attempt < 200; ++attempt) {
     const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    manager.poll_native_hdr_waveform_ready(left_key, right_key, false, now_us);
+    manager.poll_native_hdr_waveform_ready(left_key, right_key, playing, now_us);
     manager.render_native_hdr_waveform_if_needed();
      const bool waveform = !need_waveform || manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform);
     const bool histogram = !need_histogram || manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram);
@@ -201,6 +202,58 @@ void test_vectorscope_manager_lifecycle() {
   av_frame_free(&left);
   av_frame_free(&right);
 }
+
+void test_closed_scopes_refuse_submit() {
+  ScopesConfig config{};
+  ScopeManager manager(config, true, 0, true);
+  VideoFrameBufferPool pool;
+  AVFrame* left = make_rgb48(pool, 32, 32, 1);
+  AVFrame* right = make_rgb48(pool, 32, 32, 1);
+  check(!manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 32, 32, 32, 32, {0, 0, 32, 32}, config.width / 2, config.height, "L", "R", 100.0F),
+        "submit with every scope closed must be refused");
+  check(!manager.native_hdr_waveform_worker_running(), "refused submit must not start the native worker");
+  av_frame_free(&left);
+  av_frame_free(&right);
+}
+
+void test_f2_close_reopen_drops_pending_result() {
+  ScopesConfig config{};
+  config.vectorscope = true;
+  ScopeManager manager(config, true, 0, true);
+  VideoFrameBufferPool pool;
+  AVFrame* left = make_rgb48(pool, 96, 64, 40);
+  AVFrame* right = make_rgb48(pool, 96, 64, 41);
+  const std::string left_key = FrameMetadata::require_key(left);
+  const std::string right_key = FrameMetadata::require_key(right);
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 96, 64, 96, 64, {0, 0, 96, 64}, config.width / 2, config.height, left_key, right_key, 100.0F),
+        "pending F2 submit");
+  int window_count = 0;
+  SDL_Window** windows = SDL_GetWindows(&window_count);
+  check(windows != nullptr && window_count > 0, "F2 window must exist while work is pending");
+  SDL_Event event{};
+  event.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+  event.window.windowID = SDL_GetWindowID(windows[0]);
+  check(manager.handle_event(event), "window-close event must reach the vectorscope");
+  manager.reconcile();
+  check(!manager.has_any(), "reconcile must destroy the closed vectorscope");
+  manager.wait_all();
+  const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  check(!manager.poll_native_hdr_waveform_ready(left_key, right_key, true, now_us), "a closed window must not accept the in-flight result");
+  check(manager.request_toggle(ScopeWindow::Type::Vectorscope), "reopen vectorscope");
+  check(!manager.poll_native_hdr_waveform_ready(left_key, right_key, false, now_us), "reopen must not publish the obsolete job");
+  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "reopened vectorscope starts without the stale trace");
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 96, 64, 96, 64, {0, 0, 48, 64}, config.width / 2, config.height, left_key, right_key, 100.0F),
+        "fresh submit after reopen");
+  poll_until_applied(manager, left_key, right_key, false, false, true, true);
+  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Vectorscope), "matching playing epoch must apply the fresh F2 result");
+  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 96, 64, 96, 64, {8, 0, 40, 40}, config.width / 2, config.height, "paused-left", "paused-right", 100.0F),
+        "paused-key submit");
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  const int64_t later_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  check(!manager.poll_native_hdr_waveform_ready(left_key, right_key, false, later_us), "paused poll must reject a result whose frame keys differ");
+  av_frame_free(&left);
+  av_frame_free(&right);
+}
 }  // namespace
 
 int main() {
@@ -223,6 +276,8 @@ int main() {
     test_triple_scope_job_includes_vectorscope();
     test_open_vectorscope_preserves_f1_f3_preview();
     test_vectorscope_manager_lifecycle();
+    test_closed_scopes_refuse_submit();
+    test_f2_close_reopen_drops_pending_result();
     std::cout << "OK test_hdr_scope_manager_lifecycle\n";
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

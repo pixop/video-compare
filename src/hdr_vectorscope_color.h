@@ -7,8 +7,13 @@
 namespace hdr_vectorscope_color {
 
 // BT.2100 Table 6 non-constant-luminance R'G'B' to Cb/Cr (signal chroma, no EOTF/OOTF).
-constexpr float kCbDivisor = 1.8814F;
-constexpr float kCrDivisor = 1.4746F;
+// Decimal BT.2100 Table 6 coefficients. Keep these as double so bin edges are not
+// the widened value of an already-rounded float (1.8814f is not 1.8814).
+constexpr double kKr = 0.2627;
+constexpr double kKg = 0.6780;
+constexpr double kKb = 0.0593;
+constexpr double kCbDivisor = 1.8814;
+constexpr double kCrDivisor = 1.4746;
 constexpr float kAxisMin = -0.5F;
 constexpr float kAxisMax = 0.5F;
 constexpr int kGridSize = 257;
@@ -22,8 +27,8 @@ constexpr int kBt2111PqFrPeakCode = 593;   // Table 4 full-range ~58%
 constexpr int kBt2111NrZeroCode = 64;      // narrow-range black pedestal → signal zero in RGB48
 
 struct Bt2020CbCr {
-  float cb{0.0F};
-  float cr{0.0F};
+  double cb{0.0};
+  double cr{0.0};
 };
 
 inline int signal_to_bin_index_double(double signal) {
@@ -36,19 +41,19 @@ inline void project_rgb48_to_bin_indices(uint16_t r, uint16_t g, uint16_t b, int
   const double rp = static_cast<double>(r) / 65535.0;
   const double gp = static_cast<double>(g) / 65535.0;
   const double bp = static_cast<double>(b) / 65535.0;
-  const double y = 0.2627 * rp + 0.6780 * gp + 0.0593 * bp;
-  const double cb = (bp - y) / static_cast<double>(kCbDivisor);
-  const double cr = (rp - y) / static_cast<double>(kCrDivisor);
+  const double y = kKr * rp + kKg * gp + kKb * bp;
+  const double cb = (bp - y) / kCbDivisor;
+  const double cr = (rp - y) / kCrDivisor;
   cb_idx = signal_to_bin_index_double(cb);
   cr_idx = signal_to_bin_index_double(cr);
 }
 
 // Float projection for display/reference coordinates (bins use project_rgb48_to_bin_indices).
 inline Bt2020CbCr project_rgb48_signal(uint16_t r, uint16_t g, uint16_t b) {
-  const float rp = static_cast<float>(r) / 65535.0F;
-  const float gp = static_cast<float>(g) / 65535.0F;
-  const float bp = static_cast<float>(b) / 65535.0F;
-  const float y = 0.2627F * rp + 0.6780F * gp + 0.0593F * bp;
+  const double rp = static_cast<double>(r) / 65535.0;
+  const double gp = static_cast<double>(g) / 65535.0;
+  const double bp = static_cast<double>(b) / 65535.0;
+  const double y = kKr * rp + kKg * gp + kKb * bp;
   return {(bp - y) / kCbDivisor, (rp - y) / kCrDivisor};
 }
 
@@ -72,8 +77,8 @@ struct ReferenceBar {
   uint16_t r;
   uint16_t g;
   uint16_t b;
-  float cb;
-  float cr;
+  double cb;
+  double cr;
   int cb_idx;
   int cr_idx;
 };

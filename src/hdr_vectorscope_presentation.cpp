@@ -127,7 +127,8 @@ SDL_Texture* HdrVectorscopePresentation::texture_for_present(SDL_Renderer* rende
       out_h = texture_height_ > 0 ? texture_height_ : 240;
     }
     const int pane_w = std::max(1, out_w / 2);
-    const bool need_raster = !raster_cache_valid_ || cached_pane_w_ != pane_w || cached_height_ != out_h || !hdr_vectorscope::vectorscope_data_equal(cached_raster_data_, vectorscope_data_);
+    // apply() already drops raster_cache_valid_ when the retained grids change.
+    const bool need_raster = !raster_cache_valid_ || cached_pane_w_ != pane_w || cached_height_ != out_h;
     if (need_raster) {
       HstackLayout layout;
       std::string ignored_title;
@@ -138,7 +139,6 @@ SDL_Texture* HdrVectorscopePresentation::texture_for_present(SDL_Renderer* rende
       cached_width_ = layout.out_width;
       cached_height_ = layout.out_height;
       cached_pane_w_ = pane_w;
-      cached_raster_data_ = vectorscope_data_;
       raster_cache_valid_ = true;
       texture_upload_pending_ = true;
     }

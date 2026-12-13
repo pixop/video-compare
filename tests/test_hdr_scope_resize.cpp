@@ -144,29 +144,51 @@ void test_histogram_percent_tick_labels() {
   }
 }
 
-int max_vectorscope_trace_green(SDL_Surface* surface) {
-  int max_green = 0;
-  const int x0 = surface->w / 8;
-  const int x1 = surface->w / 2 - surface->w / 16;
-  const int y0 = surface->h / 4;
-  const int y1 = surface->h - surface->h / 6;
-  for (int y = y0; y < y1; ++y) {
-    for (int x = x0; x < x1; ++x) {
-      Uint8 r = 0, g = 0, b = 0;
-      if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr)) {
-        continue;
-      }
-      if (g > r && g > b) {
-        max_green = std::max(max_green, static_cast<int>(g));
-      }
-    }
+bool is_density_trace_pixel(const Uint8 r, const Uint8 g, const Uint8 b) {
+  return r > 40 && r == g && b >= r;
+}
+
+int trace_luma_at(SDL_Surface* surface, const int x, const int y) {
+  if (x < 0 || y < 0 || x >= surface->w || y >= surface->h) {
+    return 0;
   }
-  return max_green;
+  Uint8 r = 0, g = 0, b = 0;
+  if (!SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, nullptr) || !is_density_trace_pixel(r, g, b)) {
+    return 0;
+  }
+  return static_cast<int>(r);
+}
+
+struct TraceProbe {
+  int left_x{0};
+  int left_y{0};
+  int right_x{0};
+  int right_y{0};
+};
+
+TraceProbe trace_probe_for_surface(const int surface_w, const int surface_h) {
+  const int pane_w = std::max(1, surface_w / 2);
+  const int margin = hdr_luminance_waveform::kDefaultAxisLabelMargin;
+  const int usable_w = std::max(1, pane_w - margin - 4);
+  const int usable_h = std::max(1, surface_h - hdr_luminance_waveform::kPlotBottomLegend - hdr_luminance_waveform::kPlotTopMargin);
+  const int plot_size = std::max(1, std::min(usable_w, usable_h));
+  const int plot_x = margin + (usable_w - plot_size) / 2;
+  const int plot_y = hdr_luminance_waveform::kPlotTopMargin + (usable_h - plot_size) / 2;
+  const auto place = [&](const int cb, const int cr, const int origin_x) {
+    const int x = origin_x + plot_x + static_cast<int>(std::lround((static_cast<double>(cb) / 256.0) * static_cast<double>(plot_size - 1)));
+    const int y = plot_y + plot_size - 1 - static_cast<int>(std::lround((static_cast<double>(cr) / 256.0) * static_cast<double>(plot_size - 1)));
+    return std::pair<int, int>{x, y};
+  };
+  // Bins away from the BT.2111 marks and from each other. Equal counts, unequal pane peaks.
+  const auto left = place(40, 200, 0);
+  const auto right = place(210, 30, pane_w);
+  return {left.first, left.second, right.first, right.second};
 }
 
 hdr_scope_job::NativeHdrVectorscopeResult make_vectorscope_preview() {
-  const auto& red = hdr_vectorscope_color::reference_bars(hdr_vectorscope_color::ReferenceTransfer::Pq58)[5];
-  const int flat = hdr_vectorscope_color::flat_bin_index(red.cb_idx, red.cr_idx);
+  const int left_flat = hdr_vectorscope_color::flat_bin_index(40, 200);
+  const int right_flat = hdr_vectorscope_color::flat_bin_index(210, 30);
+  const int hot_flat = hdr_vectorscope_color::flat_bin_index(20, 20);
   hdr_scope_job::NativeHdrVectorscopeResult result;
   result.ok = true;
   result.vectorscope_data_valid = true;
@@ -174,11 +196,12 @@ hdr_scope_job::NativeHdrVectorscopeResult make_vectorscope_preview() {
   result.vectorscope_data.right.mode = hdr_vectorscope::PaneMode::NativePq;
   result.vectorscope_data.left.bins.assign(hdr_vectorscope::kDensityBinCount, 0);
   result.vectorscope_data.right.bins.assign(hdr_vectorscope::kDensityBinCount, 0);
-  result.vectorscope_data.left.bins[static_cast<size_t>(flat)] = 80;
-  result.vectorscope_data.right.bins[static_cast<size_t>(flat)] = 40;
-  result.vectorscope_data.left.valid_total = 80;
+  result.vectorscope_data.left.bins[static_cast<size_t>(left_flat)] = 40;
+  result.vectorscope_data.left.bins[static_cast<size_t>(hot_flat)] = 400;
+  result.vectorscope_data.right.bins[static_cast<size_t>(right_flat)] = 40;
+  result.vectorscope_data.left.valid_total = 440;
   result.vectorscope_data.right.valid_total = 40;
-  result.vectorscope_data.shared_peak_count = 80;
+  result.vectorscope_data.shared_peak_count = 400;
   result.vectorscope_data.left.pane_label = "BT.2020 PQ signal";
   result.vectorscope_data.right.pane_label = "BT.2020 PQ signal";
   return result;
@@ -194,7 +217,11 @@ void test_vectorscope_resize_keeps_trace() {
   scope.render();
   std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> before{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(before != nullptr, "read vectorscope renderer");
-  check(max_vectorscope_trace_green(before.get()) > 120, "vectorscope trace must be visible");
+  const TraceProbe before_probe = trace_probe_for_surface(before->w, before->h);
+  const int left_luma = trace_luma_at(before.get(), before_probe.left_x, before_probe.left_y);
+  const int right_luma = trace_luma_at(before.get(), before_probe.right_x, before_probe.right_y);
+  check(left_luma > 40 && right_luma > 40, "density trace must be visible away from reference marks");
+  check(left_luma == right_luma, "equal counts must share one brightness scale across panes");
 
   for (const auto type : {SDL_EVENT_WINDOW_RESIZED, SDL_EVENT_WINDOW_EXPOSED, SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED}) {
     SDL_Event event{};
@@ -211,7 +238,10 @@ void test_vectorscope_resize_keeps_trace() {
     scope.render();
     std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> after{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
     check(after != nullptr, "read resized vectorscope");
-    check(max_vectorscope_trace_green(after.get()) > 120, "resize must redraw vectorscope trace without rescanning");
+    const TraceProbe after_probe = trace_probe_for_surface(after->w, after->h);
+    const int after_left = trace_luma_at(after.get(), after_probe.left_x, after_probe.left_y);
+    const int after_right = trace_luma_at(after.get(), after_probe.right_x, after_probe.right_y);
+    check(after_left > 40 && after_left == after_right, "resize must redraw the density trace on the shared scale");
   }
 
   scope.clear_native_hdr_preview();
@@ -219,7 +249,8 @@ void test_vectorscope_resize_keeps_trace() {
   scope.render();
   std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> cleared{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(cleared != nullptr, "read cleared vectorscope");
-  check(max_vectorscope_trace_green(cleared.get()) < 40, "clearing the preview must remove the trace");
+  const TraceProbe cleared_probe = trace_probe_for_surface(cleared->w, cleared->h);
+  check(trace_luma_at(cleared.get(), cleared_probe.left_x, cleared_probe.left_y) == 0, "clearing the preview must remove the trace");
 }
 
 void test_histogram_resize_keeps_counts() {

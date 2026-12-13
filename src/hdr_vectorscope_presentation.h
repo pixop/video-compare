@@ -42,7 +42,6 @@ class HdrVectorscopePresentation {
   int cached_width_{0};
   int cached_height_{0};
   int cached_pane_w_{0};
-  hdr_vectorscope::VectorscopeData cached_raster_data_{};
   bool raster_cache_valid_{false};
   bool texture_upload_pending_{false};
   hdr_vectorscope::VectorscopeData vectorscope_data_{};

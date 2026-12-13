@@ -76,13 +76,14 @@ void draw_reference_marks(std::vector<uint8_t>& rgb, int pane_width, int pane_he
   const ReferenceTransfer ref = reference_transfer_for_mode(mode);
   const auto& bars = reference_bars(ref);
   for (const ReferenceBar& bar : bars) {
-    if (std::strcmp(bar.name, "gray") == 0) {
-      continue;
-    }
     const int px = plot_x_for_cb_index(bar.cb_idx, plot.plot_x, plot.plot_size);
     const int py = plot_y_for_cr_index(bar.cr_idx, plot.plot_y, plot.plot_size);
-    draw_hline(rgb, pane_width, pane_height, px - 2, px + 2, py, 180, 220, 120);
-    draw_vline(rgb, pane_width, pane_height, px, py - 2, py + 2, 180, 220, 120);
+    // Neutral sits on the gray axis crosshair; draw it blue so the center target stays distinguishable.
+    const uint8_t mr = std::strcmp(bar.name, "gray") == 0 ? 70 : 180;
+    const uint8_t mg = std::strcmp(bar.name, "gray") == 0 ? 130 : 220;
+    const uint8_t mb = std::strcmp(bar.name, "gray") == 0 ? 230 : 120;
+    draw_hline(rgb, pane_width, pane_height, px - 2, px + 2, py, mr, mg, mb);
+    draw_vline(rgb, pane_width, pane_height, px, py - 2, py + 2, mr, mg, mb);
   }
 }
 
@@ -186,40 +187,41 @@ struct ScanContext {
   AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};
 };
 
-constexpr float kRgb48ToUnit = 1.0F / 65535.0F;
+constexpr double kRgb48ToUnit = 1.0 / 65535.0;
 
-// Regular RGB-to-bin coordinate projection (vectorization target). Bin rounding stays in a separate loop.
-inline void project_batch_cb_cr_floats(const uint16_t* pixels, int count, float* cb_out, float* cr_out) {
-  alignas(32) float r[kProjectionBatchSize];
-  alignas(32) float g[kProjectionBatchSize];
-  alignas(32) float b[kProjectionBatchSize];
-  for (int i = 0; i < count; ++i, pixels += 3) {
-    r[i] = static_cast<float>(pixels[0]) * kRgb48ToUnit;
-    g[i] = static_cast<float>(pixels[1]) * kRgb48ToUnit;
-    b[i] = static_cast<float>(pixels[2]) * kRgb48ToUnit;
-  }
-  // Separated from the uint16 gathers so the BT.2020 projection can vectorize.
+inline void load_rgb48_unit_batch(const uint16_t* pixels, int count, double* r, double* g, double* b) {
   for (int i = 0; i < count; ++i) {
-    const float y = 0.2627F * r[i] + 0.6780F * g[i] + 0.0593F * b[i];
+    r[i] = static_cast<double>(pixels[i * 3 + 0]) * kRgb48ToUnit;
+    g[i] = static_cast<double>(pixels[i * 3 + 1]) * kRgb48ToUnit;
+    b[i] = static_cast<double>(pixels[i * 3 + 2]) * kRgb48ToUnit;
+  }
+}
+
+// Regular RGB-to-Cb/Cr projection. Its outputs are the only inputs to bin rounding.
+inline void project_bt2020_cb_cr_batch(const double* __restrict r, const double* __restrict g, const double* __restrict b, int count, double* __restrict cb_out, double* __restrict cr_out) {
+  for (int i = 0; i < count; ++i) {
+    const double y = kKr * r[i] + kKg * g[i] + kKb * b[i];
     cb_out[i] = (b[i] - y) / kCbDivisor;
     cr_out[i] = (r[i] - y) / kCrDivisor;
   }
 }
 
-inline void round_batch_cb_cr_to_indices(const float* cb_in, const float* cr_in, int count, int* cb_indices, int* cr_indices) {
+inline void round_batch_cb_cr_to_indices(const double* cb_in, const double* cr_in, int count, int* cb_indices, int* cr_indices) {
   for (int i = 0; i < count; ++i) {
-    signal_to_bin_indices(cb_in[i], cr_in[i], cb_indices[i], cr_indices[i]);
+    cb_indices[i] = signal_to_bin_index_double(cb_in[i]);
+    cr_indices[i] = signal_to_bin_index_double(cr_in[i]);
   }
 }
 
 inline void project_batch_cb_cr_indices(const uint16_t* pixels, int count, int* cb_indices, int* cr_indices) {
-  alignas(32) float cb[kProjectionBatchSize];
-  alignas(32) float cr[kProjectionBatchSize];
-  project_batch_cb_cr_floats(pixels, count, cb, cr);
-  for (int i = 0; i < count; ++i) {
-    const uint16_t* p = pixels + i * 3;
-    project_rgb48_to_bin_indices(p[0], p[1], p[2], cb_indices[i], cr_indices[i]);
-  }
+  alignas(32) double r[kProjectionBatchSize];
+  alignas(32) double g[kProjectionBatchSize];
+  alignas(32) double b[kProjectionBatchSize];
+  alignas(32) double cb[kProjectionBatchSize];
+  alignas(32) double cr[kProjectionBatchSize];
+  load_rgb48_unit_batch(pixels, count, r, g, b);
+  project_bt2020_cb_cr_batch(r, g, b, count, cb, cr);
+  round_batch_cb_cr_to_indices(cb, cr, count, cb_indices, cr_indices);
 }
 
 inline void project_batch_sdr_to_pq_cb_cr(const uint16_t* pixels, int count, AVColorTransferCharacteristic trc, AVColorPrimaries primaries, float sdr_white_nits, int* cb_indices,
