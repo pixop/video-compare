@@ -4,6 +4,7 @@
 #include "hdr_vectorscope.h"
 #include "hdr_scope_job.h"
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -47,10 +48,7 @@ struct NativeHdrVectorscopeResult {
   int64_t completed_at_us{0};
   std::string left_key;
   std::string right_key;
-  int width{0};
-  int height{0};
-  hdr_vectorscope::VectorscopeData vectorscope_data{};
-  bool vectorscope_data_valid{false};
+  std::unique_ptr<hdr_vectorscope::VectorscopeData> vectorscope_data;
   std::string title_suffix;
 };
 

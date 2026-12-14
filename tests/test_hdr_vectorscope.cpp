@@ -8,11 +8,13 @@
 #include "row_workers.h"
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <iostream>
+#include <mutex>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -226,13 +228,51 @@ void test_rgb_endpoints() {
   check(cb > 0.45F && cr < 0.0F, "full blue Cb/Cr signs");
 }
 
-void test_bt2111_bars_match_projection() {
-  const auto& bars = hdr_vectorscope::bt2111_chromatic_bar_targets_pq();
-  for (const auto& bar : bars) {
-    const int idx = hdr_vectorscope::flat_index_from_rgb48(bar.r, bar.g, bar.b);
-    const int expected = hdr_vectorscope::cb_cr_bins_to_flat_index(hdr_vectorscope::quantize_cb_cr_axis_to_bin(bar.cb), hdr_vectorscope::quantize_cb_cr_axis_to_bin(bar.cr));
-    if (idx != expected) {
-      throw std::runtime_error(std::string("BT.2111 bar ") + bar.name);
+size_t expected_bin(const int cb_bin, const int cr_bin) {
+  return static_cast<size_t>(cb_bin + cr_bin * hdr_vectorscope::kGridSize);
+}
+
+void check_solid_pane(const hdr_vectorscope::PaneVectorscope& pane, const int cb_bin, const int cr_bin, const uint64_t count, const char* message) {
+  const size_t bin = expected_bin(cb_bin, cr_bin);
+  check(pane.status == hdr_vectorscope::PaneStatus::Ok && pane.valid_total == count && bin < pane.bins.size() && pane.bins[bin] == count, message);
+}
+
+void test_bt2111_main_bars() {
+  // Independently calculated from the BT.2111-2 (2020) main R′G′B′ triplets and
+  // BT.2100 Table 6 (Kr=.2627, Kb=.0593). Round coordinates to a 257-bin axis.
+  struct ExpectedBar {
+    const char* name;
+    std::array<bool, 3> high;
+    double cb_hlg, cr_hlg;
+    int cb_bin_hlg, cr_bin_hlg;
+    double cb_pq, cr_pq;
+    int cb_bin_pq, cr_bin_pq;
+  };
+  constexpr ExpectedBar expected[] = {
+      {"R", {true, false, false}, -.104722547, +.375000000, 101, 224, -.080939030, +.289833822, 107, 202},
+      {"G", {false, true, false}, -.270277453, -.344839278, 59, 40, -.208894793, -.266522896, 75, 60},
+      {"B", {false, false, true}, +.375000000, -.030160722, 224, 120, +.289833822, -.023310926, 202, 122},
+      {"C", {false, true, true}, +.104722547, -.375000000, 155, 32, +.080939030, -.289833822, 149, 54},
+      {"M", {true, false, true}, +.270277453, +.344839278, 197, 216, +.208894793, +.266522896, 181, 196},
+      {"Y", {true, true, false}, -.375000000, +.030160722, 32, 136, -.289833822, +.023310926, 54, 134},
+  };
+  for (const bool hlg : {false, true}) {
+    const auto& targets = hlg ? hdr_vectorscope::bt2111_chromatic_bar_targets_hlg() : hdr_vectorscope::bt2111_chromatic_bar_targets_pq();
+    const uint16_t high_rgb48 = hlg ? 49151 : 37989;
+    FrameHolder frame(4, 4, hlg ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084);
+    for (size_t i = 0; i < targets.size(); ++i) {
+      const auto& bar = expected[i];
+      const auto& target = targets[i];
+      const uint16_t r = bar.high[0] ? high_rgb48 : 0, g = bar.high[1] ? high_rgb48 : 0, b = bar.high[2] ? high_rgb48 : 0;
+      const double cb = hlg ? bar.cb_hlg : bar.cb_pq, cr = hlg ? bar.cr_hlg : bar.cr_pq;
+      const int cb_bin = hlg ? bar.cb_bin_hlg : bar.cb_bin_pq, cr_bin = hlg ? bar.cr_bin_hlg : bar.cr_bin_pq;
+      const std::string label = std::string(hlg ? "BT.2111-2 HLG 75% " : "BT.2111-2 PQ 58% ") + bar.name;
+      check(std::string(target.name) == bar.name && target.r == r && target.g == g && target.b == b, (label + " normalized RGB48").c_str());
+      check(std::fabs(target.cb - cb) < 1e-6 && std::fabs(target.cr - cr) < 1e-6, (label + " chroma coordinates").c_str());
+      frame.fill_rgb(r, g, b);
+      hdr_vectorscope::PaneVectorscope pane;
+      hdr_vectorscope::accumulate_pane_vectorscope_optimized(*frame.frame, full_horizon(*frame.frame), ConversionFit::Stretch, 4, 4, pane);
+      check_solid_pane(pane, cb_bin, cr_bin, 16, (label + " native bin").c_str());
     }
   }
 }
@@ -250,24 +290,94 @@ void test_pq_hlg_identical_bins_for_same_rgb() {
   check(pq_pane.bins == hlg_pane.bins, "identical native RGB codes give identical PQ/HLG bins");
 }
 
-void test_worker_identity() {
-  FrameHolder pq(97, 53, AVCOL_TRC_SMPTE2084);
-  for (int y = 0; y < pq.frame->height; ++y) {
-    uint16_t* row = reinterpret_cast<uint16_t*>(pq.frame->data[0] + y * pq.frame->linesize[0]);
-    for (int x = 0; x < pq.frame->width; ++x) {
-      row[x * 3 + 0] = static_cast<uint16_t>((x * 701 + y * 997) % 65536);
-      row[x * 3 + 1] = static_cast<uint16_t>((x * 409 + y * 311) % 65536);
-      row[x * 3 + 2] = static_cast<uint16_t>((x * 173 + y * 821) % 65536);
+int reference_rgb48_bin(const uint16_t r, const uint16_t g, const uint16_t b) {
+  // Independent BT.2100 reference with exact, nonnegative integer division.
+  const int64_t y = 2627LL * r + 6780LL * g + 593LL * b;
+  const auto rounded = [y](const uint16_t channel, const int64_t scale) {
+    const int64_t d = scale * 65535;
+    return (257 * d + 512 * (10000LL * channel - y)) / (2 * d);
+  };
+  return static_cast<int>(rounded(b, 18814) + 257 * rounded(r, 14746));
+}
+
+struct BoundaryPixel {
+  std::array<uint16_t, 3> rgb;
+  int cb;
+  int cr;
+};
+
+// These are the closest possible rational distances to a rounding boundary,
+// from below and above on each axis. The old GCC -Ofast float path put the
+// first pixel into Cb 97 instead of 96.
+constexpr std::array<BoundaryPixel, 4> kBoundaryPixels{{
+    {{62235, 0, 1252}, 96, 249},
+    {{58792, 45771, 0}, 32, 161},
+    {{51028, 56883, 0}, 20, 125},
+    {{57452, 61085, 0}, 11, 131},
+}};
+
+void test_exact_rgb48_boundaries() {
+  for (const uint16_t r : {0, 65535}) {
+    for (const uint16_t g : {0, 65535}) {
+      for (const uint16_t b : {0, 65535}) {
+        check(hdr_vectorscope::flat_index_from_rgb48(r, g, b) == reference_rgb48_bin(r, g, b), "RGB cube corner matches exact reference");
+      }
     }
   }
-  const auto horizon = full_horizon(*pq.frame);
-  hdr_vectorscope::PaneVectorscope ref;
-  hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*pq.frame, horizon, ConversionFit::Stretch, pq.frame->width, pq.frame->height, ref);
-  for (int workers : {1, 2, 3, 4}) {
+  check(hdr_vectorscope::flat_index_from_rgb48(65535, 0, 0) == 92 + 257 * 256, "full red reaches positive Cr endpoint");
+  check(hdr_vectorscope::flat_index_from_rgb48(0, 0, 65535) == 256 + 257 * 118, "full blue reaches positive Cb endpoint");
+  for (const BoundaryPixel& pixel : kBoundaryPixels) {
+    const auto& rgb = pixel.rgb;
+    const int expected = pixel.cb + 257 * pixel.cr;
+    check(reference_rgb48_bin(rgb[0], rgb[1], rgb[2]) == expected, "rational boundary fixture");
+    check(hdr_vectorscope::flat_index_from_rgb48(rgb[0], rgb[1], rgb[2]) == expected, "RGB48 exact nearest boundary");
+  }
+}
+
+void test_worker_identity() {
+  constexpr int kWidth = 163;
+  constexpr int kHeight = 47;
+  constexpr int kContentWidth = 153;
+  constexpr int kContentHeight = 38;
+  // Requested ROI [-5,150) x [7,56) intersects the canvas and the centered
+  // native content [5,158) x [4,42) in [5,150) x [7,42) (145 x 35).
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kWidth, kHeight, -5, 7, 155, 49);
+  for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67}) {
+    FrameHolder frame(kWidth, kHeight, trc);
+    std::mt19937 random(0x485244);
+    hdr_vectorscope::PaneVectorscope expected;
+    for (int y = 0; y < kHeight; ++y) {
+      uint16_t* row = reinterpret_cast<uint16_t*>(frame.frame->data[0] + y * frame.frame->linesize[0]);
+      for (int i = 0; i < 3 * kWidth; ++i) {
+        row[i] = static_cast<uint16_t>(random());
+      }
+      // Exercise each boundary case in the packed loop and rotate through
+      // them in the last (scalar tail) pixel of successive rows.
+      for (size_t i = 0; i < kBoundaryPixels.size(); ++i) {
+        const auto& rgb = kBoundaryPixels[i].rgb;
+        std::copy(rgb.begin(), rgb.end(), row + 3 * (5 + i));
+      }
+      const auto& tail_rgb = kBoundaryPixels[static_cast<size_t>(y) % kBoundaryPixels.size()].rgb;
+      std::copy(tail_rgb.begin(), tail_rgb.end(), row + 3 * 149);
+      if (y >= 7 && y < 42) {
+        for (int x = 5; x < 150; ++x) {
+          const uint16_t* pixel = row + 3 * x;
+          ++expected.bins[static_cast<size_t>(reference_rgb48_bin(pixel[0], pixel[1], pixel[2]))];
+          ++expected.valid_total;
+        }
+      }
+    }
+    check(expected.valid_total == 145 * 35, "clipped ROI reference pixel count");
     hdr_vectorscope::PaneVectorscope got;
-    hdr_vectorscope::accumulate_pane_vectorscope_with_row_workers(*pq.frame, horizon, ConversionFit::Stretch, pq.frame->width, pq.frame->height, got, workers);
-    check(got.bins == ref.bins, "worker bins match scalar reference");
-    check(got.valid_total == ref.valid_total, "worker valid_total matches scalar reference");
+    hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*frame.frame, horizon, ConversionFit::Native, kContentWidth, kContentHeight, got);
+    check(pane_vectorscopes_equal(got, expected), "scalar clipped ROI matches exact RGB48 reference");
+    for (int workers : {1, 2, 3, 4}) {
+      hdr_vectorscope::accumulate_pane_vectorscope_with_row_workers(*frame.frame, horizon, ConversionFit::Native, kContentWidth, kContentHeight, got, workers);
+      check(dispatch_slots_are(workers == 1 ? 0 : workers), "clipped ROI uses requested worker count");
+      if (!pane_vectorscopes_equal(got, expected)) {
+        throw std::runtime_error("clipped ROI differs from exact RGB48 reference with " + std::to_string(workers) + " workers");
+      }
+    }
   }
 }
 
@@ -280,18 +390,22 @@ void test_boundary_clamp() {
 void test_high_collision_neutral() {
   FrameHolder pq(64, 64, AVCOL_TRC_SMPTE2084);
   pq.fill_rgb(30000, 30000, 30000);
-  const auto horizon = full_horizon(*pq.frame);
+  const auto one_row = hdr_luminance_waveform::shared_waveform_horizon(64, 64, -2, 63, 13, 3);
+  const auto off_canvas = hdr_luminance_waveform::shared_waveform_horizon(64, 64, 64, 0, 3, 5);
+  const auto full = full_horizon(*pq.frame);
   hdr_vectorscope::PaneVectorscope pane;
-  hdr_vectorscope::accumulate_pane_vectorscope_optimized(*pq.frame, horizon, ConversionFit::Stretch, pq.frame->width, pq.frame->height, pane);
-  const int neutral = hdr_vectorscope::kNeutralBin + hdr_vectorscope::kNeutralBin * hdr_vectorscope::kGridSize;
-  uint64_t non_neutral = 0;
-  for (size_t i = 0; i < pane.bins.size(); ++i) {
-    if (static_cast<int>(i) != neutral) {
-      non_neutral += pane.bins[i];
+  const auto neutral = expected_bin(128, 128);
+  for (int workers : {1, 2, 3, 4}) {
+    // Alternate dense and sparse jobs to catch stale partials from slots that
+    // do not run on the next job (e.g. there is only one intersecting row).
+    for (const auto& fixture : {std::make_pair(full, 4096), std::make_pair(one_row, 11), std::make_pair(off_canvas, 0), std::make_pair(full, 4096)}) {
+      hdr_vectorscope::accumulate_pane_vectorscope_with_row_workers(*pq.frame, fixture.first, ConversionFit::Stretch, 64, 64, pane, workers);
+      check(pane.valid_total == static_cast<uint64_t>(fixture.second), "collision job has exactly the valid pixels");
+      for (size_t i = 0; i < pane.bins.size(); ++i) {
+        check(pane.bins[i] == (i == neutral ? static_cast<uint64_t>(fixture.second) : 0), "collision bins must not leak between jobs");
+      }
     }
   }
-  check(non_neutral == 0, "neutral collision frame uses one bin");
-  check(pane.bins[static_cast<size_t>(neutral)] == pane.valid_total, "collision bin holds all samples");
 }
 
 void test_shared_density_scale() {
@@ -308,21 +422,80 @@ void test_shared_density_scale() {
   check(hdr_vectorscope::shared_density_scale_max(data) == 100, "empty peer does not suppress valid pane scale");
 }
 
-void test_sdr_derived_not_raw() {
-  FrameHolder sdr(8, 8, AVCOL_TRC_BT709, AVCOL_PRI_BT709);
-  sdr.fill_rgb(65535, 0, 0);
-  hdr_vectorscope::PaneVectorscope derived;
-  hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*sdr.frame, full_horizon(*sdr.frame), ConversionFit::Stretch, sdr.frame->width, sdr.frame->height, derived);
-  check(derived.plot_transfer == hdr_vectorscope::PanePlotTransfer::SdrDerivedPq, "SDR pane uses derived PQ path");
-  const int raw_idx = hdr_vectorscope::flat_index_from_rgb48(65535, 0, 0);
-  check(derived.bins[static_cast<size_t>(raw_idx)] != derived.valid_total, "SDR does not plot raw BT.709 codes as BT.2020");
+void test_sdr_derived_probes() {
+  // Bin pairs independently calculated with D65 RGB→XYZ matrices from the H.273
+  // primaries, the BT.1886/sRGB/2.8 curves, ST 2084, and BT.2100 Table 6.
+  struct Probe {
+    AVColorTransferCharacteristic trc;
+    AVColorPrimaries primaries;
+    AVColorSpace matrix;
+    std::array<uint16_t, 3> rgb;
+    const char* label;
+    int cb_100, cr_100, cb_203, cr_203;
+  };
+  constexpr Probe probes[] = {
+      {AVCOL_TRC_BT709, AVCOL_PRI_BT709, AVCOL_SPC_BT709, {32768, 12000, 3000}, "BT.709 SDR", 112, 143, 110, 144},
+      // sRGB's full-range YCbCr JPEG matrix is not a BT.601 gamut.
+      {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_BT709, AVCOL_SPC_BT470BG, {1024, 512, 0}, "sRGB", 123, 130, 122, 130},
+      {AVCOL_TRC_BT709, AVCOL_PRI_BT470BG, AVCOL_SPC_BT470BG, {50000, 32768, 10000}, "BT.601 625-line SDR", 109, 137, 107, 137},
+      {AVCOL_TRC_SMPTE170M, AVCOL_PRI_SMPTE170M, AVCOL_SPC_SMPTE170M, {28000, 9000, 50000}, "BT.601 525-line SDR", 153, 137, 155, 138},
+      {AVCOL_TRC_GAMMA28, AVCOL_PRI_BT470BG, AVCOL_SPC_BT470BG, {50000, 32768, 10000}, "BT.601 625-line SDR (gamma 2.8)", 108, 138, 106, 139},
+  };
+  for (const auto& probe : probes) {
+    FrameHolder frame(8, 8, probe.trc, probe.primaries);
+    frame.frame->colorspace = probe.matrix;
+    frame.fill_rgb(probe.rgb[0], probe.rgb[1], probe.rgb[2]);
+    const auto horizon = full_horizon(*frame.frame);
+    for (const bool is_203 : {false, true}) {
+      hdr_vectorscope::PaneVectorscope serial, parallel;
+      const float white = is_203 ? 203.0F : 100.0F;
+      const int cb = is_203 ? probe.cb_203 : probe.cb_100, cr = is_203 ? probe.cr_203 : probe.cr_100;
+      hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*frame.frame, horizon, ConversionFit::Stretch, 8, 8, serial, white);
+      hdr_vectorscope::accumulate_pane_vectorscope_with_row_workers(*frame.frame, horizon, ConversionFit::Stretch, 8, 8, parallel, 3, white);
+      check_solid_pane(serial, cb, cr, 64, probe.label);
+      check(pane_vectorscopes_equal(serial, parallel), "SDR row workers match scalar bins");
+      check(parallel.plot_transfer == hdr_vectorscope::PanePlotTransfer::SdrDerivedPq && parallel.source_trc == probe.trc && parallel.source_primaries == probe.primaries &&
+                parallel.pane_label == std::string(probe.label) + " → BT.2020 PQ (derived)",
+            "SDR qualification preserves source tags and identifies derived PQ");
+    }
+  }
 }
 
-void test_bt601_unavailable() {
-  FrameHolder pane(4, 4, AVCOL_TRC_BT709, AVCOL_PRI_BT470BG);
-  hdr_vectorscope::PaneVectorscope qual;
-  hdr_vectorscope::qualify_pane(*pane.frame, qual);
-  check(qual.status == hdr_vectorscope::PaneStatus::Unavailable, "BT.601 unavailable");
+void test_sdr_mixed_panes_and_unavailable_peer() {
+  FrameHolder sdr(8, 8, AVCOL_TRC_BT709, AVCOL_PRI_BT470BG);
+  sdr.frame->colorspace = AVCOL_SPC_BT470BG;
+  sdr.fill_rgb(50000, 32768, 10000);
+  FrameHolder hlg(8, 8, AVCOL_TRC_ARIB_STD_B67);
+  hlg.fill_rgb(49151, 0, 0);  // Main HLG red: bin (101, 224).
+  hdr_vectorscope::VectorscopeData data;
+  const auto compute = [&](const AVFrame& left, const AVFrame& right, const float white) {
+    hdr_vectorscope::compute_vectorscope_data(left, right, ConversionFit::Stretch, 8, 8, 8, 8, 0, 0, 8, 8, data, white);
+  };
+  compute(*sdr.frame, *hlg.frame, 100.0F);
+  check_solid_pane(data.left, 109, 137, 64, "BT.601 paired with native HLG");
+  check_solid_pane(data.right, 101, 224, 64, "HLG remains signal-domain alongside derived SDR");
+  compute(*hlg.frame, *sdr.frame, 100.0F);
+  check_solid_pane(data.left, 101, 224, 64, "native HLG follows swapped input");
+  check_solid_pane(data.right, 109, 137, 64, "derived SDR follows swapped input");
+  compute(*hlg.frame, *sdr.frame, 203.0F);
+  check_solid_pane(data.left, 101, 224, 64, "SDR white does not affect HLG");
+  check_solid_pane(data.right, 107, 137, 64, "SDR white affects derived PQ bins");
+
+  FrameHolder unsupported(8, 8, AVCOL_TRC_BT709, AVCOL_PRI_UNSPECIFIED);
+  unsupported.frame->colorspace = AVCOL_SPC_SMPTE170M;  // A BT.601 matrix alone does not identify a gamut.
+  unsupported.fill_rgb(65535, 0, 0);
+  compute(*unsupported.frame, *sdr.frame, 203.0F);
+  check(data.left.status == hdr_vectorscope::PaneStatus::Unavailable && data.left.valid_total == 0 && data.left.pane_label == "unsupported color metadata",
+        "ambiguous BT.601 gamut is unavailable");
+  check_solid_pane(data.right, 107, 137, 64, "unavailable peer leaves supported SDR untouched");
+  check(hdr_vectorscope::shared_density_scale_max(data) == 64, "unavailable peer does not influence density scale");
+
+  // A nonempty, known metadata combination also must satisfy native comparison rules.
+  unsupported.frame->color_primaries = AVCOL_PRI_SMPTE170M;
+  unsupported.frame->color_trc = AVCOL_TRC_IEC61966_2_1;
+  compute(*sdr.frame, *unsupported.frame, 100.0F);
+  check(data.right.status == hdr_vectorscope::PaneStatus::Unavailable && data.right.valid_total == 0 && bins_sum_to_valid(data.right), "sRGB with BT.601 primaries is unavailable");
+  check_solid_pane(data.left, 109, 137, 64, "supported SDR is independent of mismatched peer metadata");
 }
 
 void test_scope_job_mask() {
@@ -347,7 +520,7 @@ void test_scope_job_mask() {
   hdr_scope_job::NativeHdrScopeCompleted completed;
   hdr_scope_job::compute_native_hdr_scope_job(job, completed);
   check(completed.vectorscope.ok, "vectorscope job ok");
-  check(completed.vectorscope.vectorscope_data_valid, "vectorscope data valid");
+  check(completed.vectorscope.vectorscope_data != nullptr, "vectorscope data valid");
   check(!completed.waveform.ok && !completed.histogram.ok, "F2-only skips F1/F3");
 }
 
@@ -391,283 +564,334 @@ void test_production_policy_at_cutoff() {
   check(dispatch_slots_are(expect), "production policy dispatches at cutoff");
 }
 
+using BenchmarkClock = std::chrono::steady_clock;
+constexpr int kBenchmarkWidth = 3840;
+constexpr int kBenchmarkHeight = 2160;
+constexpr size_t kNeutralFlatIndex = hdr_vectorscope::kNeutralBin * (hdr_vectorscope::kGridSize + 1);
+
+struct BenchmarkCase {
+  const char* label;
+  AVColorTransferCharacteristic right_trc;
+  AVColorPrimaries right_primaries;
+  bool neutral;
+};
+
+constexpr BenchmarkCase kBenchmarkCases[]{
+    {"PQ/SDR", AVCOL_TRC_BT709, AVCOL_PRI_BT709, false},
+    {"PQ/HLG", AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020, false},
+    {"PQ/PQ-neutral", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020, true},
+};
+
+struct BenchmarkPair {
+  FrameHolder left{kBenchmarkWidth, kBenchmarkHeight, AVCOL_TRC_SMPTE2084};
+  FrameHolder right;
+
+  explicit BenchmarkPair(const BenchmarkCase& fixture) : right(kBenchmarkWidth, kBenchmarkHeight, fixture.right_trc, fixture.right_primaries) {
+    if (fixture.neutral) {
+      left.fill_rgb(30000, 30000, 30000);
+      right.fill_rgb(48000, 48000, 48000);
+    } else {
+      fill_encoded_scene(left, 1);
+      fill_encoded_scene(right, 2);
+    }
+  }
+};
+
+void scan_benchmark_f2(const AVFrame& frame, const int force_workers, hdr_vectorscope::PaneVectorscope& out) {
+  const auto horizon = full_horizon(frame);
+  if (force_workers == 0) {
+    hdr_vectorscope::accumulate_pane_vectorscope_optimized(frame, horizon, ConversionFit::Stretch, frame.width, frame.height, out);
+  } else {
+    hdr_vectorscope::accumulate_pane_vectorscope_with_row_workers(frame, horizon, ConversionFit::Stretch, frame.width, frame.height, out, force_workers);
+  }
+}
+
+void scan_benchmark_f2_pair(const BenchmarkPair& frames, const int force_workers, hdr_vectorscope::VectorscopeData& out) {
+  scan_benchmark_f2(*frames.left.frame, force_workers, out.left);
+  scan_benchmark_f2(*frames.right.frame, force_workers, out.right);
+}
+
+void reference_benchmark_bins(const AVFrame& frame, hdr_vectorscope::PaneVectorscope& out) {
+  // Full-frame Stretch oracle: independent traversal and exact BT.2100 projection.
+  const bool sdr = frame.color_trc == AVCOL_TRC_BT709;
+  for (int y = 0; y < frame.height; ++y) {
+    const auto* row = reinterpret_cast<const uint16_t*>(frame.data[0] + static_cast<ptrdiff_t>(y) * frame.linesize[0]);
+    for (int x = 0; x < frame.width; ++x) {
+      const auto* pixel = row + 3 * x;
+      std::array<uint16_t, 3> rgb{{pixel[0], pixel[1], pixel[2]}};
+      if (sdr) {
+        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(rgb[0], rgb[1], rgb[2], frame.color_trc, hdr_color::kHlgReferencePeakNits, hdr_color::kDefaultSdrWhiteNits,
+                                                                          frame.color_primaries);
+        rgb = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
+      }
+      ++out.bins[static_cast<size_t>(reference_rgb48_bin(rgb[0], rgb[1], rgb[2]))];
+      ++out.valid_total;
+    }
+  }
+}
+
+struct BenchmarkVerification {
+  int shipping_workers{0};
+  uint64_t neutral_count_left{0};
+  uint64_t neutral_count_right{0};
+};
+
+bool verify_benchmark_pair(const BenchmarkPair& frames, const bool neutral, const bool try_two_workers, BenchmarkVerification& verified) {
+  const AVFrame* panes[]{frames.left.frame, frames.right.frame};
+  for (int i = 0; i < 2; ++i) {
+    hdr_vectorscope::PaneVectorscope expected;
+    hdr_vectorscope::PaneVectorscope actual;
+    reference_benchmark_bins(*panes[i], expected);
+    if (neutral) {
+      const uint64_t count = expected.bins[kNeutralFlatIndex];
+      if (count != expected.valid_total) {
+        return false;
+      }
+      (i == 0 ? verified.neutral_count_left : verified.neutral_count_right) = count;
+    }
+    // Test shipping first so that an optional two-worker check is only done if distinct.
+    for (const int force_workers : {0, 1, 2}) {
+      if (force_workers == 2 && (!try_two_workers || verified.shipping_workers <= 2)) {
+        break;
+      }
+      scan_benchmark_f2(*panes[i], force_workers, actual);
+      const auto& slots = hdr_vectorscope::last_vectorscope_dispatch_slots();
+      const int workers = std::max(1, static_cast<int>(std::count(slots.begin(), slots.end(), 1)));
+      if (force_workers == 0 && i == 0) {
+        verified.shipping_workers = workers;
+      }
+      if (workers != (force_workers == 0 ? verified.shipping_workers : force_workers) || actual.status != hdr_vectorscope::PaneStatus::Ok ||
+          !pane_vectorscopes_equal(expected, actual)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+void print_benchmark_fixture(const BenchmarkCase& fixture, const BenchmarkVerification& verified) {
+  std::cout << fixture.label << " bins_verified=true shipping_f2_workers=" << verified.shipping_workers;
+  if (fixture.neutral) {
+    std::cout << " neutral_flat_bin_index=" << kNeutralFlatIndex << " neutral_bin_count_left=" << verified.neutral_count_left
+              << " neutral_bin_count_right=" << verified.neutral_count_right;
+  }
+  std::cout << std::endl;
+}
+
 int run_benchmark() {
   hdr_color::ensure_pq_rgb48_lut_initialized();
   hdr_color::ensure_hlg_rgb48_lut_initialized();
-  struct Case {
-    const char* label;
-    AVColorTransferCharacteristic trc;
-    AVColorPrimaries primaries;
-  };
-  const Case cases[]{{"PQ", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020}, {"HLG", AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020}, {"SDR", AVCOL_TRC_BT709, AVCOL_PRI_BT709}};
-  const int sizes[][2]{{1920, 1080}, {3840, 2160}};
-  constexpr int kWarmup = 2;
-  constexpr int kTimed = 5;
-  std::cout << "HDR vectorscope CPU benchmark (both panes, full-frame ROI)\n";
+  constexpr int kTimed = 6;
+  std::cout << "HDR vectorscope CPU benchmark (two 3840x2160 panes, full-frame ROI)\n";
   std::cout << "compiler=" << __VERSION__ << " hc=" << std::thread::hardware_concurrency() << "\n";
-  std::cout << "baseline=accumulate_pane_vectorscope_scalar_baseline candidate=accumulate_pane_vectorscope_optimized\n";
-  for (const auto& size : sizes) {
-    for (const auto& c : cases) {
-      FrameHolder left(size[0], size[1], c.trc, c.primaries);
-      FrameHolder right(size[0], size[1], c.trc, c.primaries);
-      fill_encoded_scene(left, 1);
-      fill_encoded_scene(right, 2);
-      const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(size[0], size[1], 0, 0, size[0], size[1]);
-      hdr_vectorscope::PaneVectorscope base_left;
-      hdr_vectorscope::PaneVectorscope base_right;
-      hdr_vectorscope::PaneVectorscope cand_left;
-      hdr_vectorscope::PaneVectorscope cand_right;
-      const float sdr_white = hdr_color::kDefaultSdrWhiteNits;
-      for (int i = 0; i < kWarmup; ++i) {
-        hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], base_left, sdr_white);
-        hdr_vectorscope::accumulate_pane_vectorscope_optimized(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], cand_right, sdr_white);
-      }
-      std::vector<int64_t> base_us;
-      std::vector<int64_t> cand_us;
-      for (int i = 0; i < kTimed; ++i) {
-        const auto t0 = std::chrono::steady_clock::now();
-        hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], base_left, sdr_white);
-        hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], base_right, sdr_white);
-        base_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
-        const auto u0 = std::chrono::steady_clock::now();
-        hdr_vectorscope::accumulate_pane_vectorscope_optimized(*left.frame, horizon, ConversionFit::Stretch, size[0], size[1], cand_left, sdr_white);
-        hdr_vectorscope::accumulate_pane_vectorscope_optimized(*right.frame, horizon, ConversionFit::Stretch, size[0], size[1], cand_right, sdr_white);
-        cand_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - u0).count());
-      }
-      if (!pane_vectorscopes_equal(base_left, cand_left) || !pane_vectorscopes_equal(base_right, cand_right) || base_left.valid_total == 0) {
-        return fail("benchmark paths disagree on bins");
-      }
-      const int64_t base_median = median_us(base_us);
-      const int64_t cand_median = median_us(cand_us);
-      std::cout << size[0] << "x" << size[1] << " " << c.label << " serial_median_us=" << base_median << " serial_spread_us=" << spread_us(base_us) << " parallel_median_us=" << cand_median
-                << " parallel_spread_us=" << spread_us(cand_us) << " speedup_x=";
-      if (cand_median > 0) {
-        std::cout << (static_cast<double>(base_median) / static_cast<double>(cand_median));
-      } else {
-        std::cout << "n/a";
-      }
-      std::cout << "\n";
+  for (const auto& fixture : kBenchmarkCases) {
+    const BenchmarkPair frames(fixture);
+    BenchmarkVerification verified;
+    if (!verify_benchmark_pair(frames, fixture.neutral, false, verified)) {
+      return fail(std::string("before-timing benchmark equality failed for ") + fixture.label);
     }
-  }
-  FrameHolder neutral(3840, 2160, AVCOL_TRC_SMPTE2084);
-  neutral.fill_rgb(30000, 30000, 30000);
-  const auto neutral_horizon = full_horizon(*neutral.frame);
-  hdr_vectorscope::PaneVectorscope serial_neutral;
-  hdr_vectorscope::PaneVectorscope parallel_neutral;
-  std::vector<int64_t> serial_us;
-  std::vector<int64_t> parallel_us;
-  for (int i = 0; i < kWarmup + kTimed; ++i) {
-    const auto t0 = std::chrono::steady_clock::now();
-    hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*neutral.frame, neutral_horizon, ConversionFit::Stretch, 3840, 2160, serial_neutral);
-    if (i >= kWarmup) {
-      serial_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+    print_benchmark_fixture(fixture, verified);
+    hdr_vectorscope::VectorscopeData out;
+    scan_benchmark_f2_pair(frames, 1, out);
+    scan_benchmark_f2_pair(frames, 0, out);
+    std::array<std::vector<int64_t>, 2> samples;
+    for (int repeat = 0; repeat < kTimed; ++repeat) {
+      for (const int force_workers : {1 - repeat % 2, repeat % 2}) {
+        const auto start = BenchmarkClock::now();
+        scan_benchmark_f2_pair(frames, force_workers, out);
+        samples[force_workers].push_back(std::chrono::duration_cast<std::chrono::microseconds>(BenchmarkClock::now() - start).count());
+      }
     }
-    const auto u0 = std::chrono::steady_clock::now();
-    hdr_vectorscope::accumulate_pane_vectorscope_optimized(*neutral.frame, neutral_horizon, ConversionFit::Stretch, 3840, 2160, parallel_neutral);
-    if (i >= kWarmup) {
-      parallel_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - u0).count());
-    }
+    const auto one_median = median_us(samples[1]);
+    const auto shipping_median = median_us(samples[0]);
+    std::cout << fixture.label << " one_f2_workers=1 one_median_us=" << one_median << " one_spread_us=" << spread_us(samples[1])
+              << " shipping_f2_workers=" << verified.shipping_workers << " shipping_median_us=" << shipping_median << " shipping_spread_us=" << spread_us(samples[0])
+              << " speedup_x=" << static_cast<double>(one_median) / shipping_median << std::endl;
   }
-  const int neutral_idx = hdr_vectorscope::kNeutralBin + hdr_vectorscope::kNeutralBin * hdr_vectorscope::kGridSize;
-  if (serial_neutral.bins[static_cast<size_t>(neutral_idx)] != serial_neutral.valid_total || !pane_vectorscopes_equal(serial_neutral, parallel_neutral)) {
-    return fail("neutral collision benchmark mismatch");
-  }
-  std::cout << "3840x2160 PQ neutral_collision serial_median_us=" << median_us(serial_us) << " parallel_median_us=" << median_us(parallel_us) << " single_bin=" << neutral_idx << "\n";
   return EXIT_SUCCESS;
 }
 
-struct ContentionWindow {
-  int64_t elapsed_us{0};
-  int64_t staging_pairs{0};
-  int64_t staging_p95_us{0};
-  int scope_jobs{0};
-  int64_t vectorscope_median_us{0};
-  int64_t vectorscope_spread_us{0};
+constexpr auto kScopeInterval = std::chrono::milliseconds(250);
+constexpr int kScopeIntervals = 8;
+
+struct ContentionMode {
+  const char* scopes;
+  bool f1_f3;
+  int force_f2_workers;  // -1 = F2 disabled, 0 = shipping worker policy.
 };
 
-ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right, const AVColorTransferCharacteristic trc, const bool serial, const bool with_vectorscope, const bool with_histogram,
-                                           const bool with_waveform, RowWorkers& upload_pool, hdr_native_fp16_upload::StagingBuffer& staging, hdr_color::SdrUploadLut& sdr_lut) {
-  constexpr int kWidth = 3840;
-  constexpr int kHeight = 2160;
-  constexpr int kPaneW = 512;
-  constexpr int kPaneH = 256;
-  constexpr int kWindowMs = 3000;
-  constexpr int64_t kIntervalUs = 250000;
-  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kWidth, kHeight, 0, 0, kWidth, kHeight);
+struct ContentionWindow {
+  size_t staging_pairs{0};
+  int64_t staging_p95_us{0};
+  int completed_scope_jobs{0};
+  int64_t vectorscope_median_us{0};
+  int64_t vectorscope_spread_us{0};
+  bool scope_ok{true};
+};
+
+ContentionWindow measure_contention_window(const BenchmarkPair& frames, const ContentionMode& mode, RowWorkers& upload_pool, hdr_native_fp16_upload::StagingBuffer& staging,
+                                           hdr_color::SdrUploadLut& sdr_lut) {
   hdr_native_fp16_upload::UploadContext ctx;
   ctx.scrgb_content_white_nits = hdr_color::platform_scrgb_content_white_nits();
   ctx.sdr_white_nits = hdr_color::kDefaultSdrWhiteNits;
   ctx.sdr_lut = &sdr_lut;
   ctx.row_workers = &upload_pool;
-  const SDL_Rect roi{0, 0, kWidth, kHeight};
-  std::atomic<uint64_t> sink{0};
-  struct StageSample {
-    int64_t elapsed_us{0};
-    std::chrono::steady_clock::time_point begin{};
-    std::chrono::steady_clock::time_point end{};
-  };
+  const SDL_Rect roi{0, 0, kBenchmarkWidth, kBenchmarkHeight};
   const auto stage_pair = [&]() {
-    StageSample sample;
-    sample.begin = std::chrono::steady_clock::now();
-    const auto left_view = hdr_native_fp16_upload::stage_region(staging, kWidth, kHeight, *left.frame, roi, false, ctx);
-    const auto right_view = hdr_native_fp16_upload::stage_region(staging, kWidth, kHeight, *right.frame, roi, false, ctx);
-    if (left_view.upload_pixels != nullptr) {
-      sink.fetch_add(left_view.upload_pixels[0], std::memory_order_relaxed);
-    }
-    if (right_view.upload_pixels != nullptr) {
-      sink.fetch_add(right_view.upload_pixels[0], std::memory_order_relaxed);
-    }
-    sample.end = std::chrono::steady_clock::now();
-    sample.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(sample.end - sample.begin).count();
-    return sample;
-  };
-  const auto scope_job = [&](int64_t& vectorscope_us) {
-    std::vector<uint8_t> rgb;
-    hdr_luminance_waveform::HstackLayout layout;
-    std::string title;
-    if (with_waveform) {
-      hdr_luminance_waveform::build_hstack_waveform_bitmap(*left.frame, *right.frame, ConversionFit::Stretch, kWidth, kHeight, kWidth, kHeight, 0, 0, kWidth, kHeight, kPaneW, kPaneH, rgb, layout, title);
-      if (!rgb.empty()) {
-        sink.fetch_add(rgb.back(), std::memory_order_relaxed);
-      }
-    }
-    if (with_histogram) {
-      hdr_luminance_histogram::PaneHistogram ha;
-      hdr_luminance_histogram::PaneHistogram hb;
-      if (serial) {
-        hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, trc, ha);
-        hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, trc, hb);
-      } else {
-        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, trc, ha);
-        hdr_luminance_histogram::accumulate_pane_histogram_optimized(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, trc, hb);
-      }
-      sink.fetch_add(ha.valid_total + hb.valid_total, std::memory_order_relaxed);
-    }
-    if (with_vectorscope) {
-      hdr_vectorscope::PaneVectorscope va;
-      hdr_vectorscope::PaneVectorscope vb;
-      const auto t0 = std::chrono::steady_clock::now();
-      if (serial) {
-        hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, va);
-        hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, vb);
-      } else {
-        hdr_vectorscope::accumulate_pane_vectorscope_optimized(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, va);
-        hdr_vectorscope::accumulate_pane_vectorscope_optimized(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, vb);
-      }
-      vectorscope_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
-      sink.fetch_add(va.valid_total + vb.valid_total, std::memory_order_relaxed);
-    }
+    hdr_native_fp16_upload::stage_region(staging, roi.w, roi.h, *frames.left.frame, roi, false, ctx);
+    hdr_native_fp16_upload::stage_region(staging, roi.w, roi.h, *frames.right.frame, roi, false, ctx);
   };
   stage_pair();
-  int64_t warmup_us = 0;
-  scope_job(warmup_us);
-  std::atomic<bool> run{true};
+
+  ContentionWindow window;
+  const bool with_f2 = mode.force_f2_workers >= 0;
+  hdr_scope_job::NativeHdrWaveformJob scope_inputs;
+  if (mode.f1_f3) {
+    scope_inputs.roi_w = scope_inputs.left_content_w = scope_inputs.right_content_w = roi.w;
+    scope_inputs.roi_h = scope_inputs.left_content_h = scope_inputs.right_content_h = roi.h;
+    scope_inputs.fit = ConversionFit::Stretch;
+    scope_inputs.pane_width = 512;
+    scope_inputs.pane_height = 256;
+    if (!hdr_scope_job::fill_frame_refs(scope_inputs, frames.left.frame, frames.right.frame)) {
+      window.scope_ok = false;
+      return window;
+    }
+  }
+
   std::vector<int64_t> pair_us;
   std::vector<int64_t> vectorscope_us;
-  std::chrono::steady_clock::time_point staging_begin{};
-  std::chrono::steady_clock::time_point staging_end{};
-  std::thread staging_thread([&]() {
-    while (run.load(std::memory_order_relaxed)) {
-      const StageSample sample = stage_pair();
-      if (pair_us.empty()) {
-        staging_begin = sample.begin;
+  pair_us.reserve(2048);
+  vectorscope_us.reserve(kScopeIntervals);
+  BenchmarkClock::time_point begin;
+  std::mutex start_mutex;
+  std::condition_variable start_cv;
+  bool scope_ready = false;
+  bool started = false;
+  std::thread scope_thread;
+  if (mode.f1_f3 || with_f2) {
+    scope_thread = std::thread([&]() {
+      struct ReleasePools {
+        ~ReleasePools() {
+          hdr_vectorscope::release_vectorscope_row_workers();
+          hdr_luminance_histogram::release_histogram_row_workers();
+          hdr_luminance_waveform::release_waveform_row_workers();
+        }
+      } release_pools;
+      const auto run_job = [&](int64_t& f2_us) {
+        if (mode.f1_f3) {
+          hdr_scope_job::NativeHdrWaveformResult waveform;
+          hdr_scope_job::NativeHdrHistogramResult histogram;
+          if (!hdr_scope_job::rasterize_native_hdr_waveform(scope_inputs, waveform) || !hdr_scope_job::rasterize_native_hdr_histogram(scope_inputs, histogram)) {
+            return false;
+          }
+        }
+        if (with_f2) {
+          hdr_vectorscope::VectorscopeData data;
+          const auto start = BenchmarkClock::now();
+          scan_benchmark_f2_pair(frames, mode.force_f2_workers, data);
+          f2_us = std::chrono::duration_cast<std::chrono::microseconds>(BenchmarkClock::now() - start).count();
+          return data.left.valid_total > 0 && data.right.valid_total > 0;
+        }
+        return true;
+      };
+      int64_t f2_us = 0;
+      window.scope_ok = run_job(f2_us);  // Warm this thread's scope pools before starting the clock.
+      {
+        std::unique_lock<std::mutex> lock(start_mutex);
+        scope_ready = true;
+        start_cv.notify_one();
+        start_cv.wait(lock, [&]() { return started; });
       }
-      staging_end = sample.end;
-      pair_us.push_back(sample.elapsed_us);
-    }
-  });
-  std::thread scope_thread([&]() {
-    struct ReleasePools {
-      ~ReleasePools() {
-        hdr_vectorscope::release_vectorscope_row_workers();
-        hdr_luminance_histogram::release_histogram_row_workers();
-        hdr_luminance_waveform::release_waveform_row_workers();
-      }
-    } release_pools;
-    auto next = std::chrono::steady_clock::now();
-    while (run.load(std::memory_order_relaxed)) {
-      const auto now = std::chrono::steady_clock::now();
-      if (now < next) {
+      const auto deadline = begin + kScopeIntervals * kScopeInterval;
+      for (auto next = begin; window.scope_ok && next < deadline;) {
         std::this_thread::sleep_until(next);
+        const auto now = BenchmarkClock::now();
+        if (now >= deadline) {
+          break;
+        }
+        // Consume the newest due tick, not all the stale ticks accumulated during a slow job.
+        next += (1 + (now - next) / kScopeInterval) * kScopeInterval;
+        window.scope_ok = run_job(f2_us);
+        if (window.scope_ok && BenchmarkClock::now() <= deadline) {
+          ++window.completed_scope_jobs;
+          if (with_f2) {
+            vectorscope_us.push_back(f2_us);
+          }
+        }
       }
-      if (!run.load(std::memory_order_relaxed)) {
-        break;
-      }
-      next += std::chrono::microseconds(kIntervalUs);
-      int64_t sample = 0;
-      scope_job(sample);
-      vectorscope_us.push_back(sample);
-    }
-  });
-  std::this_thread::sleep_for(std::chrono::milliseconds(kWindowMs));
-  run.store(false, std::memory_order_relaxed);
-  staging_thread.join();
-  scope_thread.join();
-  ContentionWindow window;
-  if (!pair_us.empty()) {
-    window.elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(staging_end - staging_begin).count();
+    });
   }
-  window.staging_pairs = static_cast<int64_t>(pair_us.size());
+
+  {
+    std::unique_lock<std::mutex> lock(start_mutex);
+    if (scope_thread.joinable()) {
+      start_cv.wait(lock, [&]() { return scope_ready; });
+    }
+    begin = BenchmarkClock::now();
+    started = true;
+    start_cv.notify_one();
+  }
+  const auto deadline = begin + kScopeIntervals * kScopeInterval;
+  for (auto start = BenchmarkClock::now(); start < deadline; start = BenchmarkClock::now()) {
+    stage_pair();
+    const auto end = BenchmarkClock::now();
+    if (end <= deadline) {
+      pair_us.push_back(std::chrono::duration_cast<std::chrono::microseconds>(end - start).count());
+    }
+  }
+  if (scope_thread.joinable()) {
+    scope_thread.join();
+  }
+  window.staging_pairs = pair_us.size();
   window.staging_p95_us = percentile_us(pair_us, 0.95);
-  window.scope_jobs = static_cast<int>(vectorscope_us.size());
   window.vectorscope_median_us = median_us(vectorscope_us);
   window.vectorscope_spread_us = spread_us(vectorscope_us);
-  (void)sink;
   return window;
 }
 
 int run_contention() {
   hdr_color::ensure_pq_rgb48_lut_initialized();
   hdr_color::ensure_hlg_rgb48_lut_initialized();
-  constexpr int kWidth = 3840;
-  constexpr int kHeight = 2160;
-  struct Case {
-    const char* label;
-    AVColorTransferCharacteristic trc;
-    AVColorPrimaries primaries;
-  };
-  const Case cases[]{{"PQ", AVCOL_TRC_SMPTE2084, AVCOL_PRI_BT2020}, {"HLG", AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020}, {"SDR", AVCOL_TRC_BT709, AVCOL_PRI_BT709}};
-  const struct Mode {
-    const char* label;
-    bool vectorscope;
-    bool histogram;
-    bool waveform;
-  } modes[]{{"F2", true, false, false}, {"F1+F3", false, true, true}, {"F2+F1+F3", true, true, true}};
+  const char* two_workers = std::getenv("HDR_VECTORSCOPE_BENCH_TWO_WORKERS");
+  const bool try_two_workers = two_workers != nullptr && std::string(two_workers) == "1";
+  constexpr int kRepeats = 2;
+  constexpr auto kWindowMs = (kScopeIntervals * kScopeInterval).count();
   RowWorkers upload_pool;
   hdr_color::SdrUploadLut sdr_lut;
+  hdr_native_fp16_upload::StagingBuffer staging;
   std::cout << "HDR vectorscope playback contention (two 3840x2160 panes)\n";
-  std::cout << "scope interval 250 ms, window 3000 ms, repeats=2 alternating serial then parallel\n";
-  std::cout << "compiler=" << __VERSION__ << " hc=" << std::thread::hardware_concurrency() << "\n";
-  for (const auto& c : cases) {
-    FrameHolder left(kWidth, kHeight, c.trc, c.primaries);
-    FrameHolder right(kWidth, kHeight, c.trc, c.primaries);
-    fill_encoded_scene(left, 1);
-    fill_encoded_scene(right, 2);
-    sdr_lut.select(c.trc, c.primaries, hdr_color::platform_scrgb_content_white_nits(), hdr_color::kDefaultSdrWhiteNits);
-    const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kWidth, kHeight, 0, 0, kWidth, kHeight);
-    hdr_vectorscope::PaneVectorscope serial_left;
-    hdr_vectorscope::PaneVectorscope serial_right;
-    hdr_vectorscope::PaneVectorscope parallel_left;
-    hdr_vectorscope::PaneVectorscope parallel_right;
-    hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, serial_left);
-    hdr_vectorscope::accumulate_pane_vectorscope_scalar_baseline(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, serial_right);
-    hdr_vectorscope::accumulate_pane_vectorscope_optimized(*left.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, parallel_left);
-    hdr_vectorscope::accumulate_pane_vectorscope_optimized(*right.frame, horizon, ConversionFit::Stretch, kWidth, kHeight, parallel_right);
-    if (!pane_vectorscopes_equal(serial_left, parallel_left) || !pane_vectorscopes_equal(serial_right, parallel_right)) {
-      return fail(std::string("contention paths disagree before timing for ") + c.label);
+  std::cout << "interval_ms=" << kScopeInterval.count() << " window_ms=" << kWindowMs << " repeats=" << kRepeats << " order=forward,reverse\n";
+  std::cout << "compiler=" << __VERSION__ << " hc=" << std::thread::hardware_concurrency() << " staging_workers=" << upload_pool.size() << "\n";
+  for (const auto& fixture : kBenchmarkCases) {
+    const BenchmarkPair frames(fixture);
+    BenchmarkVerification verified;
+    if (!verify_benchmark_pair(frames, fixture.neutral, try_two_workers, verified)) {
+      return fail(std::string("before-timing contention equality failed for ") + fixture.label);
     }
-    hdr_native_fp16_upload::StagingBuffer staging;
-    for (const auto& mode : modes) {
-      for (int repeat = 0; repeat < 2; ++repeat) {
-        for (const bool serial : {true, false}) {
-          const ContentionWindow window = measure_contention_window(left, right, c.trc, serial, mode.vectorscope, mode.histogram, mode.waveform, upload_pool, staging, sdr_lut);
-          const double seconds = static_cast<double>(window.elapsed_us) / 1000000.0;
-          const double pairs_per_s = seconds > 0.0 ? static_cast<double>(window.staging_pairs) / seconds : 0.0;
-          std::cout << c.label << " " << mode.label << " repeat=" << repeat << " vectorscope=" << (serial ? "serial" : "parallel") << " elapsed_us=" << window.elapsed_us
-                    << " staging_pairs=" << window.staging_pairs << " pairs_per_s=" << pairs_per_s << " staging_p95_us=" << window.staging_p95_us << " scope_jobs=" << window.scope_jobs
-                    << " vectorscope_median_us=" << window.vectorscope_median_us << " vectorscope_spread_us=" << window.vectorscope_spread_us << "\n";
+    print_benchmark_fixture(fixture, verified);
+    std::vector<ContentionMode> modes{{"none", false, -1}, {"F2", false, 1}, {"F2", false, 0}, {"F1+F3", true, -1}, {"F1+F2+F3", true, 1}, {"F1+F2+F3", true, 0}};
+    if (try_two_workers && verified.shipping_workers > 2) {
+      modes.push_back({"F2", false, 2});
+      modes.push_back({"F1+F2+F3", true, 2});
+    }
+    for (int repeat = 1; repeat <= kRepeats; ++repeat) {
+      for (const auto& mode : modes) {
+        const ContentionWindow window = measure_contention_window(frames, mode, upload_pool, staging, sdr_lut);
+        if (!window.scope_ok || window.staging_pairs == 0) {
+          return fail(std::string("invalid contention window for ") + fixture.label + " " + mode.scopes);
         }
+        const int effective_workers = mode.force_f2_workers == 0 ? verified.shipping_workers : std::max(0, mode.force_f2_workers);
+        const char* f2_policy = mode.force_f2_workers < 0 ? "off" : mode.force_f2_workers == 0 ? "shipping" : mode.force_f2_workers == 1 ? "one" : "two";
+        std::cout << fixture.label << " " << mode.scopes << " repeat=" << repeat << " f2_policy=" << f2_policy << " f2_workers=" << effective_workers
+                  << " staging_pairs=" << window.staging_pairs << " pairs_per_s=" << window.staging_pairs * 1000.0 / kWindowMs << " staging_p95_us=" << window.staging_p95_us
+                  << " completed_scope_jobs=" << window.completed_scope_jobs << " intervals=" << kScopeIntervals
+                  << " completed_jobs_per_interval=" << static_cast<double>(window.completed_scope_jobs) / kScopeIntervals;
+        if (mode.force_f2_workers >= 0 && window.completed_scope_jobs > 0) {
+          std::cout << " f2_median_us=" << window.vectorscope_median_us << " f2_spread_us=" << window.vectorscope_spread_us;
+        }
+        std::cout << std::endl;
       }
+      std::reverse(modes.begin(), modes.end());
     }
   }
   return EXIT_SUCCESS;
@@ -676,14 +900,15 @@ int run_contention() {
 int run_tests() {
   test_neutral_centers();
   test_rgb_endpoints();
-  test_bt2111_bars_match_projection();
+  test_bt2111_main_bars();
   test_pq_hlg_identical_bins_for_same_rgb();
+  test_exact_rgb48_boundaries();
   test_worker_identity();
   test_boundary_clamp();
   test_high_collision_neutral();
   test_shared_density_scale();
-  test_sdr_derived_not_raw();
-  test_bt601_unavailable();
+  test_sdr_derived_probes();
+  test_sdr_mixed_panes_and_unavailable_peer();
   test_scope_job_mask();
   test_all_scope_mask();
   test_production_policy_at_cutoff();

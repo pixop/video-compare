@@ -231,7 +231,9 @@ tagged cutouts and a side-by-side PNG without overlays. If their color tags diff
 uses BT.2020 PQ and the same SDR reference white as playback. Matching inputs are joined without
 conversion. Export requires an FFmpeg PNG encoder that can write the color tags.
 
-In native HDR, **F1** toggles a side-by-side **luminance histogram** (percent of pixels per PQ-code bin, 0–10,000 nits), **F2** toggles a **BT.2020 Cb/Cr signal vectorscope** (BT.2100 Table 6 from full-range nonlinear RGB48; no transfer decode on native PQ/HLG), and **F3** toggles the matching **luminance waveform**. F1/F2/F3 share one lazy asynchronous worker with an output mask; closed scopes cause no computation. Legacy FFmpeg scope color modes remain unavailable in `--hdr`. Equal signal coordinates do not imply equal displayed colors across mixed PQ/HLG panes.
+In native HDR, **F1** toggles a side-by-side **luminance histogram** (percent of pixels per PQ-code bin, 0–10,000 nits), **F2** toggles a **BT.2020 Cb/Cr signal vectorscope**, and **F3** toggles the matching **luminance waveform**. F1/F2/F3 share one lazy asynchronous worker with an output mask; closed scopes cause no computation. Legacy FFmpeg scope color modes remain unavailable in `--hdr`.
+
+F2 plots native PQ and HLG directly from full-range nonlinear RGB48 using BT.2100 Table 6. Gold markers are the BT.2111-2 (2020) main bars: **HLG 75% (narrow)** or **PQ 58% (full)**, according to the plotted transfer. Supported BT.709, sRGB, and tagged BT.601 SDR use their own transfer and gamut, then plot as **derived BT.2020 PQ** at the configured `--sdr-white-nits`. Unsupported color metadata makes only that pane unavailable. Equal signal coordinates do not imply equal displayed colors across mixed PQ/HLG panes.
 
 ## Configuration file
 

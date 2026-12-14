@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 
 namespace hdr_vectorscope {
@@ -19,39 +20,35 @@ namespace {
 using namespace hdr_luminance_waveform;
 using SampleBounds = hdr_luminance_scope_row::SampleBounds;
 
-constexpr float kInv65535 = 1.0F / 65535.0F;
 constexpr int kMaxVectorscopeRowWorkers = 4;
 constexpr int kMinVectorscopeRowsForParallel = 128;
 constexpr int kMinVectorscopePixelsForParallel = 512 * 512;
 constexpr int kProjectionBatchSize = 128;
 
-uint16_t bt2111_10bit_to_rgb48(const int value_10bit) {
-  return static_cast<uint16_t>((std::max(0, std::min(1023, value_10bit)) * 65535 + 511) / 1023);
-}
-
-std::array<Bt2111BarTarget, 6> build_bt2111_bar_targets() {
-  // ITU-R BT.2111 Table 2 (2020): 10-bit full-range BT.2020 100% bars (Y,Cb,Cr → RGB).
-  static constexpr std::array<std::tuple<const char*, int, int, int>, 6> kBars{{
-      {"R", 940, 64, 64},
-      {"G", 64, 940, 64},
-      {"B", 64, 64, 940},
-      {"C", 64, 940, 940},
-      {"M", 940, 64, 940},
-      {"Y", 940, 940, 64},
+std::array<Bt2111BarTarget, 6> build_bt2111_bar_targets(const int high_code, const int black_code, const int code_span) {
+  struct Bar {
+    const char* name;
+    bool r, g, b;
+  };
+  static constexpr std::array<Bar, 6> kBars{{
+      {"R", true, false, false},
+      {"G", false, true, false},
+      {"B", false, false, true},
+      {"C", false, true, true},
+      {"M", true, false, true},
+      {"Y", true, true, false},
   }};
+  const float high = static_cast<float>(high_code - black_code) / code_span;
+  const auto high_rgb48 = static_cast<uint16_t>(std::lround(high * 65535.0F));
   std::array<Bt2111BarTarget, 6> out{};
   for (size_t i = 0; i < kBars.size(); ++i) {
-    const auto& bar = kBars[i];
-    Bt2111BarTarget target;
-    target.name = std::get<0>(bar);
-    target.r = bt2111_10bit_to_rgb48(std::get<1>(bar));
-    target.g = bt2111_10bit_to_rgb48(std::get<2>(bar));
-    target.b = bt2111_10bit_to_rgb48(std::get<3>(bar));
-    const float rf = target.r * kInv65535;
-    const float gf = target.g * kInv65535;
-    const float bf = target.b * kInv65535;
-    bt2020_rgb_unit_to_cb_cr(rf, gf, bf, target.cb, target.cr);
-    out[i] = target;
+    const Bar& bar = kBars[i];
+    Bt2111BarTarget& target = out[i];
+    target.name = bar.name;
+    target.r = bar.r ? high_rgb48 : 0;
+    target.g = bar.g ? high_rgb48 : 0;
+    target.b = bar.b ? high_rgb48 : 0;
+    bt2020_rgb_unit_to_cb_cr(bar.r ? high : 0.0F, bar.g ? high : 0.0F, bar.b ? high : 0.0F, target.cb, target.cr);
   }
   return out;
 }
@@ -90,14 +87,11 @@ struct PanePlot {
 };
 
 void init_square_pane_plot(const int pane_width, const int pane_height, PanePlot& plot) {
-  const int margin = kDefaultAxisLabelMargin;
-  const int usable_w = std::max(1, pane_width - margin - 4);
-  const int usable_h = std::max(1, pane_height - kPlotBottomLegend - kPlotTopMargin);
-  const int side = std::min(usable_w, usable_h);
-  plot.plot_w = side;
-  plot.plot_h = side;
-  plot.plot_x = margin + (usable_w - side) / 2;
-  plot.plot_y = kPlotTopMargin + (usable_h - side) / 2;
+  // Leave room for the axis ticks and center neutral on a whole pixel.
+  const int half_extent = std::max(0, (std::min(pane_width, pane_height) - 2 * kAxisTickWidth - 1) / 2);
+  plot.plot_w = plot.plot_h = 2 * half_extent + 1;
+  plot.plot_x = (pane_width - plot.plot_w) / 2;
+  plot.plot_y = (pane_height - plot.plot_h) / 2;
 }
 
 int axis_value_to_plot_x(const float axis_value, const PanePlot& plot) {
@@ -175,7 +169,13 @@ void raster_vectorscope_pane(const PaneVectorscope& pane, const int pane_width, 
       const float cr_val = kAxisMin + (static_cast<float>(cr_bin) / static_cast<float>(kGridSize - 1)) * (kAxisMax - kAxisMin);
       const int x = axis_value_to_plot_x(cb_val, plot);
       const int y = axis_value_to_plot_y_display(cr_val, plot);
-      set_pixel(rgb, pane_width, pane_height, x, y, 0, static_cast<uint8_t>(std::min(255, v + 40)), static_cast<uint8_t>(std::min(255, v + 80)));
+      const uint8_t green = static_cast<uint8_t>(std::min(255, v + 40));
+      const size_t pixel = (static_cast<size_t>(y) * pane_width + x) * 3;
+      // Only trace pixels have zero red and positive green. Keep the brightest
+      // bin mapped to each pixel, independently of bin traversal order.
+      if (rgb[pixel] != 0 || rgb[pixel + 1] < green) {
+        set_pixel(rgb, pane_width, pane_height, x, y, 0, green, static_cast<uint8_t>(std::min(255, v + 80)));
+      }
     }
   }
 }
@@ -195,36 +195,6 @@ PaneAccumMode pane_accum_mode(const PaneVectorscope& pane) {
   return PaneAccumMode::NativeDirect;
 }
 
-// Portable RGB→bin projection (vectorization target). No heap, no atomics.
-inline int lroundf_half_away_zero(const float value) {
-  if (value >= 0.0F) {
-    return static_cast<int>(__builtin_floorf(value + 0.5F));
-  }
-  return static_cast<int>(__builtin_ceilf(value - 0.5F));
-}
-
-inline int quantize_cb_cr_axis_to_bin_local(const float axis_value) {
-  const float t = (axis_value - kAxisMin) / (kAxisMax - kAxisMin) * static_cast<float>(kGridSize - 1);
-  int bin = lroundf_half_away_zero(t);
-  if (bin < 0) {
-    bin = 0;
-  } else if (bin >= kGridSize) {
-    bin = kGridSize - 1;
-  }
-  return bin;
-}
-
-static inline int project_rgb_unit_to_flat_index_value(const float rf, const float gf, const float bf) {
-  const float y = hdr_color::kBt2020LumaCoeffR * rf + hdr_color::kBt2020LumaCoeffG * gf + hdr_color::kBt2020LumaCoeffB * bf;
-  const float cb = (bf - y) / kCbScale;
-  const float cr = (rf - y) / kCrScale;
-  return quantize_cb_cr_axis_to_bin_local(cb) + quantize_cb_cr_axis_to_bin_local(cr) * kGridSize;
-}
-
-inline void project_rgb_unit_to_flat_index(const float rf, const float gf, const float bf, int& index_out) {
-  index_out = project_rgb_unit_to_flat_index_value(rf, gf, bf);
-}
-
 inline void project_rgb48_native(const uint16_t r, const uint16_t g, const uint16_t b, int& index_out) {
   index_out = projection::rgb48_native_flat_index(r, g, b);
 }
@@ -241,12 +211,16 @@ void increment_bins_scalar(PaneVectorscope& out, const int index) {
   ++out.valid_total;
 }
 
-void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const PaneVectorscope& qual, const float sdr_white_nits, const SampleBounds& bounds,
-                              PaneVectorscope& out) {
-  if (!bounds.valid || frame.format != AV_PIX_FMT_RGB48LE || frame.data[0] == nullptr || qual.status != PaneStatus::Ok) {
+void clear_counts(PaneVectorscope& pane) {
+  std::fill(pane.bins.begin(), pane.bins.end(), 0);
+  pane.valid_total = 0;
+}
+
+void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const float sdr_white_nits, const SampleBounds& bounds, PaneVectorscope& out) {
+  if (!bounds.valid || frame.data[0] == nullptr || out.status != PaneStatus::Ok) {
     return;
   }
-  const PaneAccumMode mode = pane_accum_mode(qual);
+  const PaneAccumMode mode = pane_accum_mode(out);
   for (int sy = bounds.y0; sy < bounds.y1; ++sy) {
     const uint16_t* row = reinterpret_cast<const uint16_t*>(frame.data[0] + static_cast<ptrdiff_t>(sy) * frame.linesize[0]);
     for (int x = bounds.x0; x < bounds.x1; ++x) {
@@ -258,7 +232,7 @@ void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, con
       if (mode == PaneAccumMode::SdrDerivedPq) {
         project_rgb48_sdr_derived(pixel[0], pixel[1], pixel[2], frame.color_trc, sdr_white_nits, frame.color_primaries, index);
       } else {
-        projection::rgb48_native_indices_batch(pixel, 1, &index);
+        project_rgb48_native(pixel[0], pixel[1], pixel[2], index);
       }
       increment_bins_scalar(out, index);
     }
@@ -279,7 +253,6 @@ struct RowAccumContext {
   AVColorTransferCharacteristic trc{AVCOL_TRC_UNSPECIFIED};
   AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
-  int worker_slot{0};
 };
 
 void accumulate_row_range(const RowAccumContext& ctx, const int sy0, const int sy1, PaneVectorscope& out) {
@@ -376,10 +349,16 @@ std::string pane_display_label(const PaneVectorscope& pane) {
     return pane.unavailable_reason;
   }
   if (pane.plot_transfer == PanePlotTransfer::SdrDerivedPq) {
-  const char* src = hdr_color::native_hdr_transfer_label(pane.source_trc);
-    char buf[96];
-    std::snprintf(buf, sizeof(buf), "%s SDR → BT.2020 PQ signal", src);
-    return buf;
+    const char* source = "BT.709 SDR";
+    if (pane.source_trc == AVCOL_TRC_IEC61966_2_1) {
+      source = "sRGB";
+    } else if (pane.source_primaries == AVCOL_PRI_BT470BG) {
+      source = "BT.601 625-line SDR";
+    } else if (pane.source_primaries == AVCOL_PRI_SMPTE170M) {
+      source = "BT.601 525-line SDR";
+    }
+    const char* gamma = pane.source_trc == AVCOL_TRC_GAMMA28 ? " (gamma 2.8)" : "";
+    return std::string(source) + gamma + " → BT.2020 PQ (derived)";
   }
   if (pane.plot_transfer == PanePlotTransfer::NativeHlg) {
     return "BT.2020 HLG signal";
@@ -396,14 +375,8 @@ void bt2020_rgb_unit_to_cb_cr(const float r_unit, const float g_unit, const floa
 }
 
 int quantize_cb_cr_axis_to_bin(const float axis_value) {
-  const float t = (axis_value - kAxisMin) / (kAxisMax - kAxisMin) * static_cast<float>(kGridSize - 1);
-  int bin = lroundf_half_away_zero(t);
-  if (bin < 0) {
-    bin = 0;
-  } else if (bin >= kGridSize) {
-    bin = kGridSize - 1;
-  }
-  return bin;
+  const double clamped = std::max<double>(kAxisMin, std::min<double>(kAxisMax, axis_value));
+  return static_cast<int>((clamped - kAxisMin) * (kGridSize - 1) + 0.5);
 }
 
 int cb_cr_bins_to_flat_index(const int cb_bin, const int cr_bin) { return cb_bin + cr_bin * kGridSize; }
@@ -413,13 +386,16 @@ int flat_index_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b) 
 }
 
 const std::array<Bt2111BarTarget, 6>& bt2111_chromatic_bar_targets_pq() {
-  static const std::array<Bt2111BarTarget, 6> targets = build_bt2111_bar_targets();
+  // ITU-R BT.2111-2 (2020), main PQ 58% bars: full-range 10-bit R′G′B′.
+  static const std::array<Bt2111BarTarget, 6> targets = build_bt2111_bar_targets(593, 0, 1023);
   return targets;
 }
 
 const std::array<Bt2111BarTarget, 6>& bt2111_chromatic_bar_targets_hlg() {
-  // Same BT.2111 Table 2 RGB codes; pane label distinguishes plotted transfer.
-  return bt2111_chromatic_bar_targets_pq();
+  // ITU-R BT.2111-2 (2020), main HLG 75% bars: narrow-range 10-bit R′G′B′.
+  // The pane projects full-range RGB48, so expand 64–940 to 0–1 first.
+  static const std::array<Bt2111BarTarget, 6> targets = build_bt2111_bar_targets(721, 64, 876);
+  return targets;
 }
 
 uint64_t shared_density_scale_max(const VectorscopeData& data) {
@@ -436,33 +412,39 @@ uint64_t shared_density_scale_max(const VectorscopeData& data) {
 }
 
 void qualify_pane(const AVFrame& frame, PaneVectorscope& pane_out) {
-  pane_out = PaneVectorscope{};
+  clear_counts(pane_out);
+  pane_out.plot_transfer = PanePlotTransfer::NativePq;
+  pane_out.unavailable_reason.clear();
   pane_out.source_trc = frame.color_trc;
   pane_out.source_primaries = frame.color_primaries;
-  if (frame.color_trc == AVCOL_TRC_SMPTE2084) {
-    pane_out.status = PaneStatus::Ok;
-    pane_out.plot_transfer = PanePlotTransfer::NativePq;
-  } else if (frame.color_trc == AVCOL_TRC_ARIB_STD_B67) {
-    pane_out.status = PaneStatus::Ok;
-    pane_out.plot_transfer = PanePlotTransfer::NativeHlg;
-  } else if (hdr_color::is_sdr_comparison_transfer(frame.color_trc) && hdr_color::is_bt601_primaries(frame.color_primaries)) {
-    pane_out.status = PaneStatus::Unavailable;
-    pane_out.unavailable_reason = "BT.601 primaries unsupported";
-  } else if (hdr_color::is_sdr_comparison_transfer(frame.color_trc)) {
-    pane_out.status = PaneStatus::Ok;
-    pane_out.plot_transfer = PanePlotTransfer::SdrDerivedPq;
-  } else {
+  try {
+    // The converter preserves the effective source tags on full-range RGB48.
+    // Do not infer a gamut here: in particular, an untagged BT.601 matrix is ambiguous.
+    hdr_metadata::validate_hdr_converted_frame("vectorscope", frame);
+    hdr_metadata::validate_effective_native_hdr_tags(
+        "vectorscope", {frame.color_primaries, frame.color_trc, frame.colorspace, frame.color_range, static_cast<AVPixelFormat>(frame.format)});
+  } catch (const std::runtime_error&) {
     pane_out.status = PaneStatus::Unavailable;
     pane_out.unavailable_reason = "unsupported color metadata";
+    pane_out.pane_label = pane_display_label(pane_out);
+    return;
+  }
+  pane_out.status = PaneStatus::Ok;
+  if (frame.color_trc == AVCOL_TRC_SMPTE2084) {
+    pane_out.plot_transfer = PanePlotTransfer::NativePq;
+  } else if (frame.color_trc == AVCOL_TRC_ARIB_STD_B67) {
+    pane_out.plot_transfer = PanePlotTransfer::NativeHlg;
+  } else {
+    pane_out.plot_transfer = PanePlotTransfer::SdrDerivedPq;
   }
   pane_out.pane_label = pane_display_label(pane_out);
 }
 
-void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const PaneVectorscope& qual, const float sdr_white_nits,
-                                const SampleBounds& bounds, PaneVectorscope& out, const int force_row_workers) {
+void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const float sdr_white_nits, const SampleBounds& bounds, PaneVectorscope& out,
+                                const int force_row_workers) {
   std::array<uint8_t, 4>& submitter_slots = vectorscope_dispatch_slots();
   submitter_slots.fill(0);
-  if (!bounds.valid || frame.format != AV_PIX_FMT_RGB48LE || frame.data[0] == nullptr || qual.status != PaneStatus::Ok) {
+  if (!bounds.valid || frame.data[0] == nullptr || out.status != PaneStatus::Ok) {
     return;
   }
   RowAccumContext ctx;
@@ -475,64 +457,48 @@ void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, c
   ctx.frame_h = frame.height;
   ctx.content_w = content_w;
   ctx.content_h = content_h;
-  ctx.mode = pane_accum_mode(qual);
+  ctx.mode = pane_accum_mode(out);
   ctx.trc = frame.color_trc;
   ctx.primaries = frame.color_primaries;
   ctx.sdr_white_nits = sdr_white_nits;
-  ctx.worker_slot = 0;
 
   const int row_count = bounds.y1 - bounds.y0;
   const int sample_width = bounds.x1 - bounds.x0;
   const int worker_count = effective_vectorscope_row_workers(row_count, sample_width, force_row_workers);
   if (worker_count <= 1) {
-    ctx.worker_slot = 0;
     accumulate_row_range(ctx, bounds.y0, bounds.y1, out);
     return;
   }
   RowWorkers& workers = vectorscope_row_workers(worker_count);
   std::array<PaneVectorscope, kMaxVectorscopeRowWorkers>& partials = vectorscope_worker_partials();
-  for (int i = 0; i < worker_count; ++i) {
-    partials[static_cast<size_t>(i)] = PaneVectorscope{};
-    partials[static_cast<size_t>(i)].status = PaneStatus::Ok;
-    partials[static_cast<size_t>(i)].plot_transfer = qual.plot_transfer;
+  const int active_workers = std::min(worker_count, row_count);
+  for (int i = 0; i < active_workers; ++i) {
+    clear_counts(partials[static_cast<size_t>(i)]);
   }
   workers.run_static_indexed(row_count, [&](const int start_row, const int end_row, const int worker_idx) {
-    if (worker_idx < 0 || worker_idx >= worker_count) {
-      return;
-    }
     submitter_slots[static_cast<size_t>(worker_idx)] = 1;
     PaneVectorscope& local = partials[static_cast<size_t>(worker_idx)];
     const int sy0 = bounds.y0 + start_row;
     const int sy1 = bounds.y0 + end_row;
-    RowAccumContext worker_ctx = ctx;
-    worker_ctx.worker_slot = worker_idx;
-    accumulate_row_range(worker_ctx, sy0, sy1, local);
+    accumulate_row_range(ctx, sy0, sy1, local);
   });
-  for (int i = 0; i < worker_count; ++i) {
+  for (int i = 0; i < active_workers; ++i) {
     merge_pane_vectorscope(out, partials[static_cast<size_t>(i)]);
   }
 }
 
 void accumulate_pane_vectorscope_scalar_baseline(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, PaneVectorscope& out,
                                                    const float sdr_white_nits) {
-  PaneVectorscope qual;
-  qualify_pane(frame, qual);
-  out = qual;
-  out.bins = {};
-  out.valid_total = 0;
+  qualify_pane(frame, out);
   const SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
-  accumulate_bounds_scalar(frame, fit, content_w, content_h, qual, sdr_white_nits, bounds, out);
+  accumulate_bounds_scalar(frame, fit, content_w, content_h, sdr_white_nits, bounds, out);
 }
 
 void accumulate_pane_vectorscope_with_row_workers(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, PaneVectorscope& out,
                                                   const int force_row_workers, const float sdr_white_nits) {
-  PaneVectorscope qual;
-  qualify_pane(frame, qual);
-  out = qual;
-  out.bins = {};
-  out.valid_total = 0;
+  qualify_pane(frame, out);
   const SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
-  accumulate_bounds_row_scan(frame, fit, content_w, content_h, qual, sdr_white_nits, bounds, out, force_row_workers);
+  accumulate_bounds_row_scan(frame, fit, content_w, content_h, sdr_white_nits, bounds, out, force_row_workers);
 }
 
 void accumulate_pane_vectorscope_optimized(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, PaneVectorscope& out,
@@ -550,7 +516,6 @@ void release_vectorscope_row_workers() {
 
 void compute_vectorscope_data(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w, const int right_content_h,
                               const int roi_x, const int roi_y, const int roi_w, const int roi_h, VectorscopeData& out, const float sdr_white_nits) {
-  out = {};
   const WaveformHorizon horizon = shared_waveform_horizon(left.width, left.height, roi_x, roi_y, roi_w, roi_h);
   accumulate_pane_vectorscope_optimized(left, horizon, fit, left_content_w, left_content_h, out.left, sdr_white_nits);
   const WaveformHorizon right_horizon = shared_waveform_horizon(right.width, right.height, roi_x, roi_y, roi_w, roi_h);

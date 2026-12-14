@@ -64,6 +64,8 @@ class ScopeManager {
   std::string fatal_error_message() const;
 
  private:
+  friend struct ScopeManagerLifecycleTestAccess;
+
   struct WorkerState {
     std::thread thread_;
     std::mutex mutex_;

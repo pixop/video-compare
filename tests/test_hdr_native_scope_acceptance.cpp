@@ -103,6 +103,45 @@ static int test_paused_requires_exact_keys() {
   return EXIT_SUCCESS;
 }
 
+static int test_vectorscope_result_acceptance() {
+  const std::string left = "Lpause";
+  const std::string right = "Rpause";
+  hdr_scope_job::NativeHdrVectorscopeResult result;
+  result.ok = true;
+  result.epoch = 3;
+  result.submit_seq = 5;
+  result.left_key = left;
+  result.right_key = right;
+  auto acceptance = make_acceptance(false, 3, 4, left, right, 0);
+  const auto accepts = [&] { return hdr_scope_job::accept_native_hdr_vectorscope_result(result, acceptance); };
+  if (!accepts()) {
+    return fail("paused F2 must accept the live epoch with exact keys and a newer sequence");
+  }
+  result.left_key = "Lprevious";
+  if (accepts()) {
+    return fail("paused F2 must reject a stale left key");
+  }
+  result.left_key = left;
+  result.right_key = "Rprevious";
+  if (accepts()) {
+    return fail("paused F2 must reject a stale right key");
+  }
+  acceptance.playing = true;
+  if (!accepts()) {
+    return fail("playing F2 may accept stale keys in the live epoch");
+  }
+  --result.epoch;
+  if (accepts()) {
+    return fail("playing F2 must reject an old epoch even with a newer sequence");
+  }
+  ++result.epoch;
+  result.submit_seq = acceptance.last_applied_submit_seq;
+  if (accepts()) {
+    return fail("playing F2 must reject a duplicate sequence");
+  }
+  return EXIT_SUCCESS;
+}
+
 static int test_rejects_retrograde_sequence() {
   const std::string left = "L";
   const std::string right = "R";
@@ -246,6 +285,9 @@ int main() {
     return EXIT_FAILURE;
   }
   if (test_paused_requires_exact_keys() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_vectorscope_result_acceptance() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   if (test_rejects_retrograde_sequence() != EXIT_SUCCESS) {

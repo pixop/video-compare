@@ -32,7 +32,8 @@ enum class PaneStatus {
 };
 
 struct PaneVectorscope {
-  std::array<uint64_t, kGridSize * kGridSize> bins{};
+  // Keep the density grid off the stack, including in reusable worker scratch.
+  std::vector<uint64_t> bins = std::vector<uint64_t>(kGridSize * kGridSize);
   uint64_t valid_total{0};
   PaneStatus status{PaneStatus::Unavailable};
   PanePlotTransfer plot_transfer{PanePlotTransfer::NativePq};
@@ -68,7 +69,7 @@ struct Bt2111BarTarget {
   float cr;
 };
 
-// ITU-R BT.2111 Table 2 (edition 2020), 10-bit full-range BT.2020 bars → RGB48 and Table 6 chroma.
+// ITU-R BT.2111-2 main BT.2020 bars: PQ 58% full range (Table 4) and HLG 75% narrow range (Table 2).
 const std::array<Bt2111BarTarget, 6>& bt2111_chromatic_bar_targets_pq();
 const std::array<Bt2111BarTarget, 6>& bt2111_chromatic_bar_targets_hlg();
 

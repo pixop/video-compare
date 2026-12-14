@@ -81,12 +81,10 @@ bool rasterize_native_hdr_vectorscope(const NativeHdrWaveformJob& job, NativeHdr
   if (job.left.frame == nullptr || job.right.frame == nullptr || !job_roi_valid(job)) {
     return false;
   }
-  hdr_vectorscope::compute_vectorscope_data(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, job.roi_x, job.roi_y, job.roi_w,
-                                            job.roi_h, out.vectorscope_data, job.sdr_white_nits);
-  out.vectorscope_data_valid = true;
-  out.title_suffix = hdr_vectorscope::build_window_title_suffix(out.vectorscope_data);
-  out.width = job.pane_width * 2;
-  out.height = job.pane_height;
+  out.vectorscope_data = std::make_unique<hdr_vectorscope::VectorscopeData>();
+  hdr_vectorscope::compute_vectorscope_data(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, job.roi_x, job.roi_y,
+                                            job.roi_w, job.roi_h, *out.vectorscope_data, job.sdr_white_nits);
+  out.title_suffix = hdr_vectorscope::build_window_title_suffix(*out.vectorscope_data);
   out.ok = true;
   return true;
 }
