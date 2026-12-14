@@ -3,6 +3,7 @@
 #include "hdr_scope_job.h"
 #include "hdr_scope_waveform_result.h"
 #include "scope_manager.h"
+#include "video_compare.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <chrono>
@@ -17,6 +18,8 @@
 #include <thread>
 
 struct ScopeManagerLifecycleTestAccess {
+  static void test_f2_pause_between_display_repaints();
+
   static SDL_WindowID window_id(const ScopeManager& manager, const ScopeWindow::Type type) {
     return manager.windows_[ScopeWindow::index(type)]->window_id();
   }
@@ -307,6 +310,46 @@ void test_invalidation_discards_pending_and_in_flight_f2(const bool reopen) {
 }
 }  // namespace
 
+void ScopeManagerLifecycleTestAccess::test_f2_pause_between_display_repaints() {
+  const FramePair frames(70);
+  VideoCompareConfig config{};
+  config.native_hdr = true;
+  config.use_10_bpc = true;
+  config.scopes = config_for_mask(kNativeHdrOutputVectorscope);
+  ScopeManager manager(config.scopes, config.use_10_bpc, 0, config.native_hdr);
+  VideoCompare::ScopeUpdateState update;
+  VideoCompare::NativeHdrScopePlaybackState playback;
+  const auto service = [&](const bool playing, const bool repaint) {
+    VideoCompare::service_native_hdr_scope_for_playback(manager, config, update, playback, frames.left.get(), frames.right.get(), kFullRoi, playing, false, false, 0, repaint);
+  };
+  const auto submit_count = [&] { return manager.native_hdr_submit_seq_.load(std::memory_order_relaxed); };
+  const auto await_preview = [&](const bool playing) {
+    const auto deadline = Clock::now() + kTimeout;
+    while (!manager.native_hdr_scope_preview_retained(Type::Vectorscope) && Clock::now() < deadline) {
+      service(playing, false);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check_previews(manager, kNativeHdrOutputVectorscope);
+  };
+
+  service(true, true);
+  check(submit_count() == 1, "playing repaint submits the F2 sample");
+  await_preview(true);
+
+  service(false, false);
+  check(submit_count() == 1, "poll-only pause must not submit");
+  check_previews(manager, 0);
+
+  service(false, true);
+  check(submit_count() == 2, "next paused repaint must submit even with the same sample");
+  await_preview(false);
+
+  service(false, false);
+  service(false, true);
+  check(submit_count() == 2, "unchanged paused calls must not resubmit F2");
+  check_previews(manager, kNativeHdrOutputVectorscope);
+}
+
 int main() {
   SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
   SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
@@ -327,6 +370,7 @@ int main() {
     test_close_scope_keeps_survivors(Type::Histogram, kNativeHdrOutputHistogram, false);
     test_invalidation_discards_pending_and_in_flight_f2(false);
     test_invalidation_discards_pending_and_in_flight_f2(true);
+    ScopeManagerLifecycleTestAccess::test_f2_pause_between_display_repaints();
     std::cout << "OK test_hdr_scope_manager_lifecycle\n";
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";
