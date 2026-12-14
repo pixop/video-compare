@@ -171,6 +171,8 @@ class VideoCompare {
   void compare();
 
  private:
+  friend struct ScopeManagerLifecycleTestAccess;
+
   class ScopeUpdateState {
    public:
     ScopeUpdateState() { reset(); }
@@ -213,6 +215,15 @@ class VideoCompare {
     bool initialized_{false};
   };
 
+  struct NativeHdrScopePlaybackState {
+    int64_t last_submit_us{0};
+    bool was_playing{false};
+  };
+
+  static void service_native_hdr_scope_for_playback(ScopeManager& manager, const VideoCompareConfig& config, ScopeUpdateState& update, NativeHdrScopePlaybackState& playback,
+                                                     const AVFrame* left, const AVFrame* right, const ScopeWindow::Roi& roi, bool decoder_playing, bool buffer_playing, bool swapped,
+                                                     int forward_navigate_frames, bool allow_new_submit);
+
   const VideoCompareConfig& config_;
   const bool same_decoded_video_both_sides_;
 
@@ -251,10 +262,9 @@ class VideoCompare {
 
   std::unique_ptr<ScopeManager> scope_manager_;
   ScopeUpdateState scope_update_state_;
-  int64_t last_native_hdr_scope_submit_us_{0};
+  NativeHdrScopePlaybackState native_hdr_scope_playback_;
   bool last_scope_roi_valid_{true};
   bool last_scope_swap_left_right_{false};
-  bool last_native_hdr_scope_playing_{false};
   ScopeWindow::Roi last_native_hdr_scope_roi_{0, 0, 0, 0};
   bool last_native_hdr_scope_roi_tracked_{false};
 

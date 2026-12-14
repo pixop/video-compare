@@ -1,6 +1,7 @@
 #include "format_converter.h"
 #include "hdr_color.h"
 #include "hdr_metadata.h"
+#include "hdr_vectorscope.h"
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -203,6 +204,90 @@ int test_jpeg_matrix_srgb() {
   return EXIT_SUCCESS;
 }
 
+int test_bt2111_main_bars_through_converter() {
+  using namespace hdr_vectorscope;
+  // BT.2111-2 main bars R, G, B, C, M, Y, quantized independently from
+  // normalized R′G′B′ using BT.2020 NCL. HLG uses Y 64–940 / C 64–960;
+  // PQ uses full-range Y and C centered at 512.
+  constexpr uint16_t hlg_yuv[][3] = {{237, 418, 848}, {509, 270, 203}, {103, 848, 485}, {548, 606, 176}, {276, 754, 821}, {682, 176, 539}};
+  constexpr uint16_t pq_yuv[][3] = {{156, 429, 809}, {402, 298, 239}, {35, 809, 488}, {437, 595, 215}, {191, 726, 785}, {558, 216, 536}};
+  // The same PQ RGB signal as above, independently encoded with narrow Y/C ranges.
+  constexpr uint16_t pq_narrow_yuv[][3] = {{197, 439, 772}, {408, 325, 273}, {94, 772, 491}, {438, 585, 252}, {228, 699, 751}, {542, 252, 533}};
+  const struct {
+    bool hlg;
+    AVColorRange range;
+    const uint16_t (*codes)[3];
+  } fixtures[]{{true, AVCOL_RANGE_MPEG, hlg_yuv}, {false, AVCOL_RANGE_JPEG, pq_yuv}, {false, AVCOL_RANGE_MPEG, pq_narrow_yuv}};
+  const auto deleter = [](AVFrame* frame) { av_frame_free(&frame); };
+  const std::unique_ptr<AVFrame, decltype(deleter)> input(av_frame_alloc(), deleter), output(av_frame_alloc(), deleter);
+  if (!input || !output) {
+    return fail("BT.2111 fixture allocation");
+  }
+  input->width = output->width = kW;
+  input->height = output->height = kH;
+  input->format = AV_PIX_FMT_YUV444P10LE;
+  output->format = AV_PIX_FMT_RGB48LE;
+  input->color_primaries = AVCOL_PRI_BT2020;
+  input->colorspace = AVCOL_SPC_BT2020_NCL;
+  if (av_frame_get_buffer(input.get(), 32) < 0 || av_frame_get_buffer(output.get(), 32) < 0) {
+    return fail("BT.2111 fixture buffers");
+  }
+  const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kW, kH, 0, 0, kW, kH);
+  for (const auto& fixture : fixtures) {
+    const bool hlg = fixture.hlg;
+    input->color_trc = hlg ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084;
+    const AVColorRange range = fixture.range;
+    const AVColorRange wrong_range = range == AVCOL_RANGE_MPEG ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+    const auto& targets = hlg ? bt2111_chromatic_bar_targets_hlg() : bt2111_chromatic_bar_targets_pq();
+    FormatConverter converter(kW, kH, kW, kH, AV_PIX_FMT_YUV444P10LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_BT2020_NCL, range, ConversionFit::Stretch, NONE, SWS_BILINEAR, true);
+    for (size_t i = 0; i < targets.size(); ++i) {
+      for (int plane = 0; plane < 3; ++plane) {
+        for (int y = 0; y < kH; ++y) {
+          std::fill_n(reinterpret_cast<uint16_t*>(input->data[plane] + y * input->linesize[plane]), kW, fixture.codes[i][plane]);
+        }
+      }
+      input->color_range = range;
+      hdr_metadata::validate_hdr_filtered_frame("BT.2111 fixture", *input);
+      converter(input.get(), output.get());
+      hdr_metadata::validate_hdr_converted_frame("BT.2111 fixture", *output);
+      if (output->color_trc != input->color_trc || output->color_primaries != AVCOL_PRI_BT2020) {
+        return fail("BT.2111 fixture conversion must preserve transfer and primaries");
+      }
+      const auto target = targets[i];
+      const int cb_bin = quantize_cb_cr_axis_to_bin(target.cb), cr_bin = quantize_cb_cr_axis_to_bin(target.cr);
+      const auto plot = [&] {
+        PaneVectorscope pane;
+        accumulate_pane_vectorscope_optimized(*output, horizon, ConversionFit::Stretch, kW, kH, pane);
+        return pane;
+      };
+      const auto near_reference = [&](const PaneVectorscope& pane) {
+        if (pane.valid_total != kW * kH || pane.bins.empty()) {
+          return false;
+        }
+        const auto peak = std::max_element(pane.bins.begin(), pane.bins.end());
+        const int bin = static_cast<int>(peak - pane.bins.begin());
+        // Ten-bit Y′CbCr quantization and swscale RGB rounding can shift by one bin.
+        return *peak == pane.valid_total && std::abs(bin % kGridSize - cb_bin) <= 1 && std::abs(bin / kGridSize - cr_bin) <= 1;
+      };
+      const std::string label = std::string(hlg ? "BT.2111 HLG " : "BT.2111 PQ ") + target.name;
+      if (!near_reference(plot())) {
+        return fail(label + " reference bin after correctly tagged YUV conversion");
+      }
+      if ((hlg && i == 0) || (range == AVCOL_RANGE_JPEG && i == targets.size() - 1)) {
+        // Keep the samples identical and lie about the range. Conversion still
+        // emits valid RGB48, but chroma must no longer land near the reference.
+        input->color_range = wrong_range;
+        converter(input.get(), output.get());
+        const auto wrong = plot();
+        if (wrong.valid_total != kW * kH || near_reference(wrong)) {
+          return fail(label + " wrong-range control should miss the reference bin");
+        }
+      }
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
 }  // namespace
 
 int main() {
@@ -302,7 +387,7 @@ int main() {
   av_freep(&wrong->data[0]);
   av_frame_free(&wrong);
 
-  if (test_limited_bt709_display() != EXIT_SUCCESS || test_jpeg_matrix_srgb() != EXIT_SUCCESS) {
+  if (test_limited_bt709_display() != EXIT_SUCCESS || test_jpeg_matrix_srgb() != EXIT_SUCCESS || test_bt2111_main_bars_through_converter() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
 

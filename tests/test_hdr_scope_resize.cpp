@@ -2,10 +2,12 @@
 #include "scope_window.h"
 #include "hdr_histogram_presentation.h"
 #include "hdr_scope_waveform_result.h"
+#include "hdr_vectorscope.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -142,6 +144,115 @@ void test_histogram_percent_tick_labels() {
   }
 }
 
+int check_vectorscope_probes(SDL_Renderer* renderer) {
+  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> pixels{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(pixels != nullptr, "read vectorscope renderer");
+  int axis_distance = 0;
+  for (int side = 0; side < 2; ++side) {
+    // Both panes share the left pane's scale peak of 255. The right neutral
+    // count is 127; the other probes have identical counts of 15, 63 and 1.
+    const std::array<Uint8, 4> expected_green{{static_cast<Uint8>(side == 0 ? 255 : 233), 150, 205, 68}};
+    std::array<SDL_Point, 4> probes{};
+    std::array<int, 4> hits{};
+    for (int y = 0; y < pixels->h; ++y) {
+      for (int x = side * (pixels->w / 2); x < (side + 1) * (pixels->w / 2); ++x) {
+        Uint8 r = 0, g = 0, b = 0;
+        check(SDL_ReadSurfacePixel(pixels.get(), x, y, &r, &g, &b, nullptr), "read vectorscope pixel");
+        if (r != 0 || g < 40 || b < g) {
+          continue;
+        }
+        const auto match = std::find(expected_green.begin(), expected_green.end(), g);
+        check(match != expected_green.end() && b == std::min(255, g + 40), "unexpected vectorscope pixel brightness");
+        const auto probe = match - expected_green.begin();
+        probes[probe] = {x, y};
+        ++hits[probe];
+      }
+    }
+    check(hits[0] == 1, "dense neutral probe must survive its sparse collision at full brightness");
+    check(hits[1] == 1 && hits[2] == 1, "axis probes must keep their brightness in exactly one pixel");
+    check(hits[3] == 1, "isolated sparse probe must remain visible");
+    const SDL_Point neutral = probes[0];
+    check(probes[1].y == neutral.y && probes[2].x == neutral.x, "vectorscope axis probes must align with neutral");
+    const int cb_distance = probes[1].x - neutral.x;
+    const int cr_distance = neutral.y - probes[2].y;
+    check(cb_distance > 0 && cb_distance == cr_distance, "equal Cb/Cr offsets must cover equal pixel distances");
+    check(side == 0 || cb_distance == axis_distance, "vectorscope panes must use the same spatial scale");
+    axis_distance = cb_distance;
+
+    // Independent BT.2111-2 main red bar coordinates: left 58% PQ, right 75% HLG.
+    // The test probes are 0.25 units from neutral; allow for pixel rounding.
+    const double cb = side == 0 ? -0.08094 : -0.10472;
+    const double cr = side == 0 ? 0.28983 : 0.375;
+    const int red_x = neutral.x + static_cast<int>(std::lround(4 * cb_distance * cb));
+    const int red_y = neutral.y - static_cast<int>(std::lround(4 * cr_distance * cr));
+    bool gold = false;
+    for (int y = red_y - 3; y <= red_y + 3; ++y) {
+      for (int x = red_x - 3; x <= red_x + 3; ++x) {
+        Uint8 r = 0, g = 0, b = 0;
+        if (SDL_ReadSurfacePixel(pixels.get(), x, y, &r, &g, &b, nullptr) && r == 220 && g == 180 && b == 60) {
+          gold = true;
+        }
+      }
+    }
+    check(gold, "transfer-specific red bar target must remain registered to the trace axes");
+  }
+  return axis_distance;
+}
+
+void test_vectorscope_resize_repaints_retained() {
+  ScopeWindow scope{ScopeWindow::Type::Vectorscope, 140, 240, false, 0, true, ScopeColorMode::Yuv, "", true};
+  scope.set_roi({0, 0, 280, 240});
+  auto* window = SDL_GetWindowFromID(scope.window_id());
+  auto* renderer = SDL_GetRenderer(window);
+  check(renderer != nullptr, "get vectorscope renderer");
+  hdr_scope_job::NativeHdrVectorscopeResult result;
+  result.ok = true;
+  result.vectorscope_data = std::make_unique<hdr_vectorscope::VectorscopeData>();
+  auto& left = result.vectorscope_data->left;
+  left.status = hdr_vectorscope::PaneStatus::Ok;
+  left.plot_transfer = hdr_vectorscope::PanePlotTransfer::NativePq;
+  const auto set_bin = [&](const int cb_offset, const int cr_offset, const uint64_t count) {
+    const int neutral = hdr_vectorscope::kNeutralBin;
+    left.bins[hdr_vectorscope::cb_cr_bins_to_flat_index(neutral + cb_offset, neutral + cr_offset)] = count;
+    left.valid_total += count;
+  };
+  set_bin(0, 0, 255);
+  set_bin(1, 0, 1);  // Both drawable plot sizes place this later bin on the neutral pixel.
+  set_bin(64, 0, 15);
+  set_bin(0, 64, 63);
+  set_bin(-64, -64, 1);
+  auto& right = result.vectorscope_data->right;
+  right = left;
+  right.plot_transfer = hdr_vectorscope::PanePlotTransfer::NativeHlg;
+  const auto neutral_index = hdr_vectorscope::cb_cr_bins_to_flat_index(hdr_vectorscope::kNeutralBin, hdr_vectorscope::kNeutralBin);
+  right.bins[neutral_index] = 127;
+  right.valid_total -= 255 - 127;
+  scope.apply_native_hdr_vectorscope_result(std::move(result));
+  scope.render();
+  const int before = check_vectorscope_probes(renderer);
+
+  SDL_Event event{};
+  event.type = SDL_EVENT_WINDOW_RESIZED;
+  event.window.windowID = scope.window_id();
+  event.window.data1 = 481;
+  event.window.data2 = 193;
+  check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize vectorscope window");
+  SDL_PumpEvents();
+  check(scope.handle_event(event), "vectorscope resize consumed");
+  check(scope.native_hdr_should_present(), "vectorscope resize requests repaint");
+  check(!scope.consume_refresh_request(), "vectorscope resize must not invalidate async job");
+  scope.render();
+  const int after = check_vectorscope_probes(renderer);
+  check(after < before, "resize must re-rasterize retained counts to the new plot size");
+  check(!scope.native_hdr_should_present(), "vectorscope should stop repainting when clean");
+  for (const auto type : {SDL_EVENT_WINDOW_EXPOSED, SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED}) {
+    event.type = type;
+    check(scope.handle_event(event) && scope.native_hdr_should_present() && !scope.consume_refresh_request(), "expose/scale change must only request a repaint");
+    scope.render();
+    check(check_vectorscope_probes(renderer) == after, "repaint must retain the plotted counts");
+  }
+}
+
 void test_histogram_resize_keeps_counts() {
   ScopeWindow scope{ScopeWindow::Type::Histogram, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
   scope.set_roi({0, 0, 320, 240});
@@ -196,6 +307,7 @@ int main() {
     test_resize();
     test_histogram_percent_tick_labels();
     test_histogram_resize_keeps_counts();
+    test_vectorscope_resize_repaints_retained();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());

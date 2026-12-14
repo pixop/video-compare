@@ -3,132 +3,352 @@
 #include "hdr_scope_job.h"
 #include "hdr_scope_waveform_result.h"
 #include "scope_manager.h"
-#include "video_frame_buffer_pool.h"
+#include "video_compare.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <string>
 #include <thread>
 
+struct ScopeManagerLifecycleTestAccess {
+  static void test_f2_pause_between_display_repaints();
+
+  static SDL_WindowID window_id(const ScopeManager& manager, const ScopeWindow::Type type) {
+    return manager.windows_[ScopeWindow::index(type)]->window_id();
+  }
+
+  // Let the test queue its first job and drop the caller's gate reference before
+  // the real worker can dequeue it. All later submissions use the running worker.
+  static void prepare_mailbox(ScopeManager& manager) {
+    manager.native_hdr_slot_ = std::make_unique<ScopeManager::NativeHdrWaveformSlot>();
+  }
+
+  static void start_worker(ScopeManager& manager) {
+    manager.native_hdr_slot_->thread_ = std::thread([&manager] { manager.native_hdr_waveform_worker_main(); });
+  }
+
+  static bool has_completed_result(const ScopeManager& manager) {
+    std::lock_guard<std::mutex> lock(manager.native_hdr_slot_->mutex_);
+    return manager.native_hdr_slot_->completed_ready_;
+  }
+
+  static int completed_mask(const ScopeManager& manager) {
+    std::lock_guard<std::mutex> lock(manager.native_hdr_slot_->mutex_);
+    const auto& slot = *manager.native_hdr_slot_;
+    if (!slot.completed_ready_) {
+      return -1;
+    }
+    return (slot.completed_.histogram.ok ? hdr_scope_job::kNativeHdrOutputHistogram : 0) |
+           (slot.completed_.waveform.ok ? hdr_scope_job::kNativeHdrOutputWaveform : 0) |
+           (slot.completed_.vectorscope.vectorscope_data ? hdr_scope_job::kNativeHdrOutputVectorscope : 0);
+  }
+};
+
 namespace {
-void check(const bool ok, const char* message) {
+using namespace hdr_scope_job;
+using Type = ScopeWindow::Type;
+using Clock = std::chrono::steady_clock;
+constexpr auto kTimeout = std::chrono::seconds(10);
+constexpr int kFrameSize = 64;
+constexpr uint64_t kSamples = kFrameSize * kFrameSize;
+constexpr ScopeWindow::Roi kFullRoi{0, 0, kFrameSize, kFrameSize};
+constexpr uint8_t kAllOutputs = kNativeHdrOutputWaveform | kNativeHdrOutputHistogram | kNativeHdrOutputVectorscope;
+
+void check(const bool ok, const std::string& message) {
   if (!ok) {
     throw std::runtime_error(message);
   }
 }
 
-AVFrame* make_rgb48(VideoFrameBufferPool& pool, const int w, const int h, const int64_t pts) {
-  AVFrame* frame = av_frame_alloc();
-  frame->width = w;
-  frame->height = h;
+struct FrameDeleter {
+  void operator()(AVFrame* frame) const { av_frame_free(&frame); }
+};
+
+std::unique_ptr<AVFrame, FrameDeleter> make_rgb48(const int64_t pts) {
+  std::unique_ptr<AVFrame, FrameDeleter> frame(av_frame_alloc());
+  check(frame != nullptr, "allocate frame");
+  frame->width = kFrameSize;
+  frame->height = kFrameSize;
   frame->format = AV_PIX_FMT_RGB48LE;
-  pool.allocate(frame, w, h, AV_PIX_FMT_RGB48LE);
+  check(av_frame_get_buffer(frame.get(), 0) == 0, "allocate RGB48 buffer");
+  std::memset(frame->data[0], 0, static_cast<size_t>(frame->linesize[0]) * kFrameSize);
   frame->pts = pts;
   frame->color_trc = AVCOL_TRC_SMPTE2084;
   frame->color_primaries = AVCOL_PRI_BT2020;
   frame->color_range = AVCOL_RANGE_JPEG;
-  FrameMetadata::set_filter_generation(frame, 0);
-  FrameMetadata::set_key(frame, FrameMetadata::make_frame_key(frame));
+  FrameMetadata::set_filter_generation(frame.get(), 0);
+  FrameMetadata::set_key(frame.get(), FrameMetadata::make_frame_key(frame.get()));
   return frame;
 }
 
-void poll_until_applied(ScopeManager& manager, const std::string& left_key, const std::string& right_key) {
-  for (int attempt = 0; attempt < 200; ++attempt) {
-    const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    manager.poll_native_hdr_waveform_ready(left_key, right_key, false, now_us);
-    manager.render_native_hdr_waveform_if_needed();
-    const bool waveform = manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform);
-    const bool histogram = manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram);
-    if (waveform && histogram) {
+struct FramePair {
+  explicit FramePair(const int64_t pts) : left(make_rgb48(pts)), right(make_rgb48(pts + 1)) {}
+  std::unique_ptr<AVFrame, FrameDeleter> left;
+  std::unique_ptr<AVFrame, FrameDeleter> right;
+};
+
+ScopesConfig config_for_mask(const uint8_t mask) {
+  ScopesConfig config{};
+  config.waveform = (mask & kNativeHdrOutputWaveform) != 0;
+  config.histogram = (mask & kNativeHdrOutputHistogram) != 0;
+  config.vectorscope = (mask & kNativeHdrOutputVectorscope) != 0;
+  return config;
+}
+
+bool submit(ScopeManager& manager, const ScopesConfig& config, const FramePair& frames, const ScopeWindow::Roi roi = kFullRoi) {
+  return manager.submit_native_hdr_waveform_async(frames.left.get(), frames.right.get(), ConversionFit::Stretch, kFrameSize, kFrameSize, kFrameSize, kFrameSize, roi, config.width / 2, config.height,
+                                                  FrameMetadata::require_key(frames.left.get()), FrameMetadata::require_key(frames.right.get()), 100.0F);
+}
+
+void poll_until_applied(ScopeManager& manager, const FramePair& frames, const uint8_t expected_mask) {
+  const std::string left_key = FrameMetadata::require_key(frames.left.get());
+  const std::string right_key = FrameMetadata::require_key(frames.right.get());
+  const auto deadline = Clock::now() + kTimeout;
+  do {
+    const int mask = ScopeManagerLifecycleTestAccess::completed_mask(manager);
+    if (mask >= 0) {
+      check(mask == expected_mask, "worker completion must contain exactly the requested outputs");
+      check(manager.poll_native_hdr_waveform_ready(left_key, right_key, false, 0), "worker completion must match the paused frame keys");
+      manager.render_native_hdr_waveform_if_needed();
       return;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
+    if (manager.has_fatal_error()) {
+      throw std::runtime_error(manager.fatal_error_message());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  } while (Clock::now() < deadline);
   throw std::runtime_error("timed out waiting for native HDR scope result");
 }
 
-void test_dual_scope_job_produces_waveform_and_histogram() {
-  VideoFrameBufferPool pool;
-  AVFrame* left = make_rgb48(pool, 64, 64, 1);
-  AVFrame* right = make_rgb48(pool, 64, 64, 1);
-  hdr_scope_job::NativeHdrWaveformJob job;
-  job.output_mask = hdr_scope_job::kNativeHdrOutputWaveform | hdr_scope_job::kNativeHdrOutputHistogram;
-  job.roi_x = 0;
-  job.roi_y = 0;
-  job.roi_w = 64;
-  job.roi_h = 64;
-  job.fit = ConversionFit::Stretch;
-  job.left_content_w = 64;
-  job.left_content_h = 64;
-  job.right_content_w = 64;
-  job.right_content_h = 64;
-  job.pane_width = 512;
-  job.pane_height = 256;
-  check(hdr_scope_job::fill_frame_refs(job, left, right), "fill_frame_refs");
-  hdr_scope_job::NativeHdrScopeCompleted completed;
-  hdr_scope_job::compute_native_hdr_scope_job(job, completed);
-  check(completed.waveform.ok, "dual-scope job must rasterize waveform");
-  check(completed.histogram.ok, "dual-scope job must compute histogram");
-  av_frame_free(&left);
-  av_frame_free(&right);
+void check_previews(const ScopeManager& manager, const uint8_t mask) {
+  check(manager.native_hdr_scope_preview_retained(Type::Waveform) == ((mask & kNativeHdrOutputWaveform) != 0), "unexpected waveform preview state");
+  check(manager.native_hdr_scope_preview_retained(Type::Histogram) == ((mask & kNativeHdrOutputHistogram) != 0), "unexpected histogram preview state");
+  check(manager.native_hdr_scope_preview_retained(Type::Vectorscope) == ((mask & kNativeHdrOutputVectorscope) != 0), "unexpected vectorscope preview state");
+}
+
+void test_all_output_masks() {
+  const FramePair frames(1);
+  NativeHdrWaveformJob job;
+  job.roi_w = job.roi_h = kFrameSize;
+  job.left_content_w = job.left_content_h = job.right_content_w = job.right_content_h = kFrameSize;
+  job.pane_width = 256;
+  job.pane_height = 128;
+  check(fill_frame_refs(job, frames.left.get(), frames.right.get()), "fill_frame_refs");
+  NativeHdrScopeCompleted completed;
+  // Reuse the result so the F2-off cases must also discard any previous grid.
+  for (int mask = kAllOutputs; mask >= 0; --mask) {
+    job.output_mask = static_cast<uint8_t>(mask);
+    compute_native_hdr_scope_job(job, completed);
+    const std::string label = "mask " + std::to_string(mask);
+    const bool waveform = (mask & kNativeHdrOutputWaveform) != 0;
+    const bool histogram = (mask & kNativeHdrOutputHistogram) != 0;
+    const bool vectorscope = (mask & kNativeHdrOutputVectorscope) != 0;
+    const auto& raster = completed.waveform;
+    check(raster.ok == waveform && raster.rgb.empty() == !waveform, label + ": waveform raster");
+    if (waveform) {
+      check(raster.width > 0 && raster.height > 0 && raster.rgb.size() == static_cast<size_t>(raster.width) * raster.height * 3, label + ": waveform dimensions");
+    }
+    check(completed.histogram.ok == histogram && completed.histogram.histogram_data_valid == histogram, label + ": histogram payload");
+    const auto& histogram_data = completed.histogram.histogram_data;
+    const uint64_t expected_samples = histogram ? kSamples : 0;
+    check(histogram_data.left.valid_total == expected_samples && histogram_data.right.valid_total == expected_samples, label + ": histogram counts");
+    const auto& vectorscope_data = completed.vectorscope.vectorscope_data;
+    check(completed.vectorscope.ok == vectorscope && (vectorscope_data != nullptr) == vectorscope, label + ": vectorscope grid must exist only when requested");
+    if (vectorscope) {
+      const auto neutral = hdr_vectorscope::cb_cr_bins_to_flat_index(hdr_vectorscope::kNeutralBin, hdr_vectorscope::kNeutralBin);
+      check(vectorscope_data->left.valid_total == kSamples && vectorscope_data->right.valid_total == kSamples &&
+                vectorscope_data->left.bins[neutral] == kSamples && vectorscope_data->right.bins[neutral] == kSamples,
+            label + ": vectorscope counts");
+    }
+  }
 }
 
 void test_no_worker_until_valid_submit() {
-  ScopesConfig config{};
-  config.waveform = true;
-  ScopeManager manager(config, true, 0, true);
-  check(!manager.native_hdr_waveform_worker_running(), "native HDR waveform worker must not start at construction");
+  const FramePair frames(10);
+  const auto disabled = config_for_mask(0);
+  ScopeManager no_scopes(disabled, true, 0, true);
+  check(!submit(no_scopes, disabled, frames), "no scopes must reject a valid submit");
+  check(!no_scopes.native_hdr_waveform_worker_running(), "no scopes must not start the worker");
 
-  VideoFrameBufferPool pool;
-  AVFrame* left = make_rgb48(pool, 64, 64, 1);
-  AVFrame* right = make_rgb48(pool, 64, 64, 1);
-  const bool rejected = manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 64, 64, 64, 64, {0, 0, 0, 0}, config.width / 2, config.height, "L", "R", 100.0F);
-  check(!rejected, "invalid ROI submit should return false");
+  const auto config = config_for_mask(kNativeHdrOutputVectorscope);
+  ScopeManager manager(config, true, 0, true);
+  check(!manager.native_hdr_waveform_worker_running(), "F2 must not start the worker at construction");
+  check(!submit(manager, config, frames, {0, 0, 0, 0}), "invalid ROI submit should fail");
   check(!manager.native_hdr_waveform_worker_running(), "invalid ROI must not start the worker");
-
-  const bool accepted = manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 64, 64, 64, 64, {0, 0, 32, 32}, config.width / 2, config.height, "L", "R", 100.0F);
-  check(accepted, "valid submit should succeed");
-  check(manager.native_hdr_waveform_worker_running(), "first valid submit must start the worker");
-
-  manager.wait_all();
-  av_frame_free(&left);
-  av_frame_free(&right);
+  check(submit(manager, config, frames), "valid F2 submit should succeed");
+  check(manager.native_hdr_waveform_worker_running(), "first valid F2 submit must start the worker");
+  poll_until_applied(manager, frames, kNativeHdrOutputVectorscope);
+  check_previews(manager, kNativeHdrOutputVectorscope);
 }
 
-void test_native_hdr_without_waveform_scope() {
-  ScopesConfig config{};
-  ScopeManager manager(config, false, 0, true);
-  check(!manager.native_hdr_waveform_worker_running(), "no scopes open must not start waveform worker");
-}
-
-void test_close_one_scope_while_paused_keeps_survivor_preview() {
-  ScopesConfig config{};
-  config.histogram = true;
-  config.waveform = true;
+void test_close_scope_keeps_survivors(const Type closed, const uint8_t closed_output, const bool close_event) {
+  const FramePair frames(20);
+  const auto config = config_for_mask(kAllOutputs);
+  const uint8_t survivors = kAllOutputs & ~closed_output;
   ScopeManager manager(config, true, 0, true);
-  VideoFrameBufferPool pool;
-  AVFrame* left = make_rgb48(pool, 64, 64, 10);
-  AVFrame* right = make_rgb48(pool, 64, 64, 10);
-  const std::string left_key = FrameMetadata::require_key(left);
-  const std::string right_key = FrameMetadata::require_key(right);
-  check(manager.submit_native_hdr_waveform_async(left, right, ConversionFit::Stretch, 64, 64, 64, 64, {0, 0, 64, 64}, config.width / 2, config.height, left_key, right_key, 100.0F),
-        "initial dual-scope submit");
-  poll_until_applied(manager, left_key, right_key);
-  manager.render_native_hdr_waveform_if_needed();
-  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform), "waveform preview must be retained after apply");
-  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram), "histogram preview must be retained after apply");
+  check(submit(manager, config, frames), "submit all scopes before closing one");
+  poll_until_applied(manager, frames, kAllOutputs);
+  check_previews(manager, kAllOutputs);
+  check(!manager.native_hdr_scope_resubmit_due_pending(), "applying the initial result must not request a resubmit");
 
-  check(!manager.request_toggle(ScopeWindow::Type::Histogram), "toggle should close histogram");
-  check(manager.native_hdr_scope_resubmit_due_pending(), "closing one scope must mark resubmit for survivor");
-  check(manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Waveform), "waveform preview must survive histogram close while paused");
-  check(!manager.native_hdr_scope_preview_retained(ScopeWindow::Type::Histogram), "closed histogram must not retain preview");
+  const auto id = ScopeManagerLifecycleTestAccess::window_id(manager, closed);
+  if (close_event) {
+    SDL_Event event{};
+    event.type = SDL_EVENT_WINDOW_CLOSE_REQUESTED;
+    event.window.windowID = id;
+    check(manager.handle_event(event), "scope window must consume its close event");
+    check(SDL_GetWindowFromID(id) != nullptr, "window close must be deferred until reconcile");
+    manager.reconcile();
+  } else {
+    check(!manager.request_toggle(closed), "toggle must close the scope");
+  }
+  check(SDL_GetWindowFromID(id) == nullptr, "closed scope window must be destroyed");
+  check(manager.native_hdr_scope_resubmit_due_pending(), "closing one scope must request a paused resubmit for survivors");
+  check_previews(manager, survivors);
+  manager.clear_native_hdr_scope_resubmit_due();
+  check(submit(manager, config, frames), "resubmit the same paused frames for the survivors");
+  poll_until_applied(manager, frames, survivors);
+  check_previews(manager, survivors);
+}
 
-  av_frame_free(&left);
-  av_frame_free(&right);
+// The job owns the last reference. FFmpeg invokes the callback when the worker
+// releases its frames, after computation but before the mailbox publish check.
+class BeforePublishGate {
+ public:
+  void attach(AVFrame& frame) {
+    frame.opaque_ref = av_buffer_create(&token_, sizeof(token_), &BeforePublishGate::on_release, this, 0);
+    check(frame.opaque_ref != nullptr, "allocate job gate");
+  }
+
+  void wait() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    check(cv_.wait_for(lock, kTimeout, [this] { return reached_; }), "timed out waiting for in-flight job to reach publish gate");
+  }
+
+  void release() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    released_ = true;
+    cv_.notify_all();
+  }
+
+ private:
+  static void on_release(void* opaque, uint8_t*) {
+    auto& gate = *static_cast<BeforePublishGate*>(opaque);
+    std::unique_lock<std::mutex> lock(gate.mutex_);
+    gate.reached_ = true;
+    gate.cv_.notify_all();
+    gate.cv_.wait(lock, [&gate] { return gate.released_; });
+  }
+
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  uint8_t token_{0};
+  bool reached_{false};
+  bool released_{false};
+};
+
+void test_invalidation_discards_pending_and_in_flight_f2(const bool reopen) {
+  BeforePublishGate old_gate;
+  BeforePublishGate fresh_gate;
+  const auto config = config_for_mask(kNativeHdrOutputVectorscope);
+  ScopeManager manager(config, true, 0, true);
+  const FramePair old_frames(30);
+  const FramePair pending_frames(40);
+  const FramePair replacement_frames(50);
+  FramePair fresh_frames(60);
+  struct ReleaseGates {
+    BeforePublishGate& old_gate;
+    BeforePublishGate& fresh_gate;
+    ~ReleaseGates() {
+      old_gate.release();
+      fresh_gate.release();
+    }
+  } release_on_failure{old_gate, fresh_gate};
+
+  auto submit_gated = [&](const FramePair& frames, BeforePublishGate& gate, const ScopeWindow::Roi roi) {
+    gate.attach(*frames.left);
+    check(submit(manager, config, frames, roi), "submit gated F2 job");
+    check(av_buffer_get_ref_count(frames.left->opaque_ref) == 2, "worker job must own a gate reference");
+    av_buffer_unref(&frames.left->opaque_ref);
+  };
+  ScopeManagerLifecycleTestAccess::prepare_mailbox(manager);
+  submit_gated(old_frames, old_gate, kFullRoi);
+  ScopeManagerLifecycleTestAccess::start_worker(manager);
+  old_gate.wait();
+
+  check(submit(manager, config, pending_frames), "queue second F2 job behind in-flight job");
+  check(av_buffer_get_ref_count(pending_frames.left->buf[0]) == 2, "pending job must retain the frame");
+  check(submit(manager, config, replacement_frames), "replace the pending F2 job");
+  check(av_buffer_get_ref_count(pending_frames.left->buf[0]) == 1, "replacing pending work must release its frame");
+  check(av_buffer_get_ref_count(replacement_frames.left->buf[0]) == 2, "replacement job must retain the frame");
+  if (reopen) {
+    check(!manager.request_toggle(Type::Vectorscope), "close in-flight F2");
+    check(manager.request_toggle(Type::Vectorscope), "reopen F2 with a fresh epoch");
+  } else {
+    // The display uses this same epoch bump for seek, swap and ROI changes.
+    manager.bump_native_hdr_waveform_epoch();
+  }
+  check(av_buffer_get_ref_count(replacement_frames.left->buf[0]) == 1, "epoch bump must immediately release pending frames");
+
+  fresh_frames.left.swap(fresh_frames.right);
+  submit_gated(fresh_frames, fresh_gate, {3, 5, 37, 29});
+  old_gate.release();
+  fresh_gate.wait();
+  check(!ScopeManagerLifecycleTestAccess::has_completed_result(manager), "old in-flight F2 must not publish after epoch bump");
+  check_previews(manager, 0);
+
+  fresh_gate.release();
+  poll_until_applied(manager, fresh_frames, kNativeHdrOutputVectorscope);
+  check_previews(manager, kNativeHdrOutputVectorscope);
 }
 }  // namespace
+
+void ScopeManagerLifecycleTestAccess::test_f2_pause_between_display_repaints() {
+  const FramePair frames(70);
+  VideoCompareConfig config{};
+  config.native_hdr = true;
+  config.use_10_bpc = true;
+  config.scopes = config_for_mask(kNativeHdrOutputVectorscope);
+  ScopeManager manager(config.scopes, config.use_10_bpc, 0, config.native_hdr);
+  VideoCompare::ScopeUpdateState update;
+  VideoCompare::NativeHdrScopePlaybackState playback;
+  const auto service = [&](const bool playing, const bool repaint) {
+    VideoCompare::service_native_hdr_scope_for_playback(manager, config, update, playback, frames.left.get(), frames.right.get(), kFullRoi, playing, false, false, 0, repaint);
+  };
+  const auto submit_count = [&] { return manager.native_hdr_submit_seq_.load(std::memory_order_relaxed); };
+  const auto await_preview = [&](const bool playing) {
+    const auto deadline = Clock::now() + kTimeout;
+    while (!manager.native_hdr_scope_preview_retained(Type::Vectorscope) && Clock::now() < deadline) {
+      service(playing, false);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    check_previews(manager, kNativeHdrOutputVectorscope);
+  };
+
+  service(true, true);
+  check(submit_count() == 1, "playing repaint submits the F2 sample");
+  await_preview(true);
+
+  service(false, false);
+  check(submit_count() == 1, "poll-only pause must not submit");
+  check_previews(manager, 0);
+
+  service(false, true);
+  check(submit_count() == 2, "next paused repaint must submit even with the same sample");
+  await_preview(false);
+
+  service(false, false);
+  service(false, true);
+  check(submit_count() == 2, "unchanged paused calls must not resubmit F2");
+  check_previews(manager, kNativeHdrOutputVectorscope);
+}
 
 int main() {
   SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
@@ -143,10 +363,14 @@ int main() {
     return EXIT_FAILURE;
   }
   try {
-    test_dual_scope_job_produces_waveform_and_histogram();
-    test_native_hdr_without_waveform_scope();
+    test_all_output_masks();
     test_no_worker_until_valid_submit();
-    test_close_one_scope_while_paused_keeps_survivor_preview();
+    test_close_scope_keeps_survivors(Type::Vectorscope, kNativeHdrOutputVectorscope, false);
+    test_close_scope_keeps_survivors(Type::Vectorscope, kNativeHdrOutputVectorscope, true);
+    test_close_scope_keeps_survivors(Type::Histogram, kNativeHdrOutputHistogram, false);
+    test_invalidation_discards_pending_and_in_flight_f2(false);
+    test_invalidation_discards_pending_and_in_flight_f2(true);
+    ScopeManagerLifecycleTestAccess::test_f2_pause_between_display_repaints();
     std::cout << "OK test_hdr_scope_manager_lifecycle\n";
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";
