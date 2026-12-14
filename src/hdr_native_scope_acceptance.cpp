@@ -37,4 +37,8 @@ bool accept_native_hdr_histogram_result(const NativeHdrHistogramResult& result, 
   return accept_native_hdr_scope_payload(result, acceptance);
 }
 
+bool accept_native_hdr_vectorscope_result(const NativeHdrVectorscopeResult& result, const NativeHdrResultAcceptance& acceptance) {
+  return accept_native_hdr_scope_payload(result, acceptance);
+}
+
 }  // namespace hdr_scope_job
