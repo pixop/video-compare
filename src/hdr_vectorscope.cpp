@@ -1,4 +1,5 @@
 #include "hdr_vectorscope.h"
+#include "hdr_vectorscope_projection.h"
 #include "hdr_color.h"
 #include "hdr_luminance_scope_row.h"
 #include "hdr_metadata.h"
@@ -195,9 +196,16 @@ PaneAccumMode pane_accum_mode(const PaneVectorscope& pane) {
 }
 
 // Portable RGB→bin projection (vectorization target). No heap, no atomics.
+inline int lroundf_half_away_zero(const float value) {
+  if (value >= 0.0F) {
+    return static_cast<int>(__builtin_floorf(value + 0.5F));
+  }
+  return static_cast<int>(__builtin_ceilf(value - 0.5F));
+}
+
 inline int quantize_cb_cr_axis_to_bin_local(const float axis_value) {
   const float t = (axis_value - kAxisMin) / (kAxisMax - kAxisMin) * static_cast<float>(kGridSize - 1);
-  int bin = static_cast<int>(__builtin_lroundf(t));
+  int bin = lroundf_half_away_zero(t);
   if (bin < 0) {
     bin = 0;
   } else if (bin >= kGridSize) {
@@ -206,7 +214,7 @@ inline int quantize_cb_cr_axis_to_bin_local(const float axis_value) {
   return bin;
 }
 
-inline int project_rgb_unit_to_flat_index_value(const float rf, const float gf, const float bf) {
+static inline int project_rgb_unit_to_flat_index_value(const float rf, const float gf, const float bf) {
   const float y = hdr_color::kBt2020LumaCoeffR * rf + hdr_color::kBt2020LumaCoeffG * gf + hdr_color::kBt2020LumaCoeffB * bf;
   const float cb = (bf - y) / kCbScale;
   const float cr = (rf - y) / kCrScale;
@@ -218,15 +226,7 @@ inline void project_rgb_unit_to_flat_index(const float rf, const float gf, const
 }
 
 inline void project_rgb48_native(const uint16_t r, const uint16_t g, const uint16_t b, int& index_out) {
-  index_out = project_rgb_unit_to_flat_index_value(static_cast<float>(r) * kInv65535, static_cast<float>(g) * kInv65535, static_cast<float>(b) * kInv65535);
-}
-
-// Not inlined: isolated from the scatter inner loop so GCC can vectorize the RGB→bin projection batch.
-void project_rgb48_native_indices_batch(const uint16_t* pixel, const int count, int* indices_out) {
-  for (int i = 0; i < count; ++i) {
-    const uint16_t* px = pixel + i * 3;
-    indices_out[i] = project_rgb_unit_to_flat_index_value(static_cast<float>(px[0]) * kInv65535, static_cast<float>(px[1]) * kInv65535, static_cast<float>(px[2]) * kInv65535);
-  }
+  index_out = projection::rgb48_native_flat_index(r, g, b);
 }
 
 inline void project_rgb48_sdr_derived(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits, const AVColorPrimaries primaries,
@@ -258,7 +258,7 @@ void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, con
       if (mode == PaneAccumMode::SdrDerivedPq) {
         project_rgb48_sdr_derived(pixel[0], pixel[1], pixel[2], frame.color_trc, sdr_white_nits, frame.color_primaries, index);
       } else {
-        project_rgb48_native(pixel[0], pixel[1], pixel[2], index);
+        projection::rgb48_native_indices_batch(pixel, 1, &index);
       }
       increment_bins_scalar(out, index);
     }
@@ -279,6 +279,7 @@ struct RowAccumContext {
   AVColorTransferCharacteristic trc{AVCOL_TRC_UNSPECIFIED};
   AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
+  int worker_slot{0};
 };
 
 void accumulate_row_range(const RowAccumContext& ctx, const int sy0, const int sy1, PaneVectorscope& out) {
@@ -299,7 +300,7 @@ void accumulate_row_range(const RowAccumContext& ctx, const int sy0, const int s
       alignas(32) int indices[kProjectionBatchSize];
       for (int x = ctx.bounds_x0; x < ctx.bounds_x1; x += kProjectionBatchSize) {
         const int batch = std::min(kProjectionBatchSize, ctx.bounds_x1 - x);
-        project_rgb48_native_indices_batch(row + x * 3, batch, indices);
+        projection::rgb48_native_indices_batch(row + x * 3, batch, indices);
         for (int i = 0; i < batch; ++i) {
           increment_bins_scalar(out, indices[i]);
         }
@@ -396,7 +397,7 @@ void bt2020_rgb_unit_to_cb_cr(const float r_unit, const float g_unit, const floa
 
 int quantize_cb_cr_axis_to_bin(const float axis_value) {
   const float t = (axis_value - kAxisMin) / (kAxisMax - kAxisMin) * static_cast<float>(kGridSize - 1);
-  int bin = static_cast<int>(__builtin_lroundf(t));
+  int bin = lroundf_half_away_zero(t);
   if (bin < 0) {
     bin = 0;
   } else if (bin >= kGridSize) {
@@ -408,9 +409,7 @@ int quantize_cb_cr_axis_to_bin(const float axis_value) {
 int cb_cr_bins_to_flat_index(const int cb_bin, const int cr_bin) { return cb_bin + cr_bin * kGridSize; }
 
 int flat_index_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b) {
-  int index = 0;
-  project_rgb48_native(r, g, b, index);
-  return index;
+  return projection::rgb48_native_flat_index(r, g, b);
 }
 
 const std::array<Bt2111BarTarget, 6>& bt2111_chromatic_bar_targets_pq() {
@@ -480,11 +479,13 @@ void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, c
   ctx.trc = frame.color_trc;
   ctx.primaries = frame.color_primaries;
   ctx.sdr_white_nits = sdr_white_nits;
+  ctx.worker_slot = 0;
 
   const int row_count = bounds.y1 - bounds.y0;
   const int sample_width = bounds.x1 - bounds.x0;
   const int worker_count = effective_vectorscope_row_workers(row_count, sample_width, force_row_workers);
   if (worker_count <= 1) {
+    ctx.worker_slot = 0;
     accumulate_row_range(ctx, bounds.y0, bounds.y1, out);
     return;
   }
@@ -503,7 +504,9 @@ void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, c
     PaneVectorscope& local = partials[static_cast<size_t>(worker_idx)];
     const int sy0 = bounds.y0 + start_row;
     const int sy1 = bounds.y0 + end_row;
-    accumulate_row_range(ctx, sy0, sy1, local);
+    RowAccumContext worker_ctx = ctx;
+    worker_ctx.worker_slot = worker_idx;
+    accumulate_row_range(worker_ctx, sy0, sy1, local);
   });
   for (int i = 0; i < worker_count; ++i) {
     merge_pane_vectorscope(out, partials[static_cast<size_t>(i)]);

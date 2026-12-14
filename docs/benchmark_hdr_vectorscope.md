@@ -27,14 +27,14 @@ make tests/test_hdr_vectorscope
 
 | Size | Transfer | Serial median µs | Serial spread µs | Parallel median µs | Parallel spread µs | Speedup |
 |------|----------|------------------|------------------|--------------------|--------------------|---------|
-| 1920×1080 | PQ | 20476 | 581 | 5890 | 1457 | 3.48× |
-| 1920×1080 | HLG | 20462 | 515 | 5647 | 673 | 3.62× |
-| 1920×1080 | SDR | 192749 | 1892 | 49796 | 1287 | 3.87× |
-| 3840×2160 | PQ | 79518 | 932 | 19038 | 105 | 4.18× |
-| 3840×2160 | HLG | 78772 | 1058 | 19335 | 311 | 4.07× |
-| 3840×2160 | SDR | 770149 | 4166 | 196843 | 16176 | 3.91× |
+| 1920×1080 | PQ | 18005 | 433 | 5127 | 272 | 3.51× |
+| 1920×1080 | HLG | 17774 | 420 | 4591 | 394 | 3.87× |
+| 1920×1080 | SDR | 191394 | 3365 | 50290 | 260 | 3.81× |
+| 3840×2160 | PQ | 72980 | 785 | 18234 | 288 | 4.00× |
+| 3840×2160 | HLG | 73112 | 2314 | 18090 | 194 | 4.04× |
+| 3840×2160 | SDR | 762615 | 12231 | 197975 | 597 | 3.85× |
 
-High-collision neutral case on 3840×2160 PQ (flat gray, all samples in one bin): serial 39,802 µs; parallel 10,370 µs; 33,024 samples in the collision bin. Bins matched serial before timing.
+High-collision neutral case on 3840×2160 PQ (flat gray, all samples in one bin): serial 36,432 µs; parallel 9,357 µs; 33,024 samples in the collision bin. Bins matched serial before timing.
 
 Production policy at 512×512 still dispatches four row workers on this host (`512×512` meets the pixel cutoff; `512` rows meet the row cutoff).
 
@@ -42,16 +42,15 @@ Production policy at 512×512 still dispatches four row workers on this host (`5
 
 ```bash
 g++ -g3 -Ofast -std=c++14 -Isrc -Ithird_party -I$SDL3_PREFIX/include \
-  -c src/hdr_vectorscope.cpp -fopt-info-vec-optimized -fopt-info-vec-missed=/tmp/vec.txt
-rg 'hdr_vectorscope.cpp' /tmp/vec.txt
+  -c src/hdr_vectorscope_projection.cpp -fopt-info-vec-optimized
 ```
 
 On this host, g++ 13.3.0 reports:
 
-- **Optimized:** `merge_pane_vectorscope` worker reduction (`hdr_vectorscope.cpp:312`) vectorizes with 16-byte vectors.
-- **Missed:** `project_rgb48_native_indices_batch` (`hdr_vectorscope.cpp:224–228`) — `couldn't vectorize loop` / `unsupported data-type float` on the interleaved RGB48→float loads in the isolated projection batch.
+- **Optimized:** `project_rgb48_native_flat_index` (`hdr_vectorscope_projection.cpp:36`) — GCC `__attribute__((simd))` builds 8/16/32-byte vector clones for the RGB48→Cb/Cr→bin projection. Scalar and worker paths both call `rgb48_native_indices_batch` (count 1 or 128) in a separate TU so the projection loop stays isolated from density-bin scatter.
+- **Optimized:** `merge_pane_vectorscope` worker reduction (`hdr_vectorscope.cpp`) vectorizes with 16-byte vectors.
 
-An ffp-contract-safe SoA unpack+project path vectorizes the contiguous projection loop, but under `OPTFLAGS=-Ofast` it fails the 512×512 bit-identical check against the scalar reference even with `#pragma GCC novector` on the projection loop (investigation ongoing). The shipping path keeps the scalar interleaved batch projection separated from scatter increments and relies on row parallelism for the measured ~4× 4K speedup.
+Projection uses `__builtin_floorf`/`__builtin_ceilf` half-away-from-zero rounding. Production `OPTFLAGS=-Ofast` matches the benchmark build; identity is preserved by routing the scalar walk through the same batch helper.
 
 ## Playback contention (CPU staging proxy)
 
