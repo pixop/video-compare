@@ -58,6 +58,7 @@ int cb_cr_bins_to_flat_index(int cb_bin, int cr_bin);
 
 int flat_index_from_rgb48(uint16_t r, uint16_t g, uint16_t b);
 
+
 struct Bt2111BarTarget {
   const char* name;
   uint16_t r;

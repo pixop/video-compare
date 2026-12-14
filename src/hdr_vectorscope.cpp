@@ -195,17 +195,38 @@ PaneAccumMode pane_accum_mode(const PaneVectorscope& pane) {
 }
 
 // Portable RGB→bin projection (vectorization target). No heap, no atomics.
+inline int quantize_cb_cr_axis_to_bin_local(const float axis_value) {
+  const float t = (axis_value - kAxisMin) / (kAxisMax - kAxisMin) * static_cast<float>(kGridSize - 1);
+  int bin = static_cast<int>(__builtin_lroundf(t));
+  if (bin < 0) {
+    bin = 0;
+  } else if (bin >= kGridSize) {
+    bin = kGridSize - 1;
+  }
+  return bin;
+}
+
+inline int project_rgb_unit_to_flat_index_value(const float rf, const float gf, const float bf) {
+  const float y = hdr_color::kBt2020LumaCoeffR * rf + hdr_color::kBt2020LumaCoeffG * gf + hdr_color::kBt2020LumaCoeffB * bf;
+  const float cb = (bf - y) / kCbScale;
+  const float cr = (rf - y) / kCrScale;
+  return quantize_cb_cr_axis_to_bin_local(cb) + quantize_cb_cr_axis_to_bin_local(cr) * kGridSize;
+}
+
 inline void project_rgb_unit_to_flat_index(const float rf, const float gf, const float bf, int& index_out) {
-  float cb = 0.0F;
-  float cr = 0.0F;
-  bt2020_rgb_unit_to_cb_cr(rf, gf, bf, cb, cr);
-  const int cb_bin = quantize_cb_cr_axis_to_bin(cb);
-  const int cr_bin = quantize_cb_cr_axis_to_bin(cr);
-  index_out = cb_cr_bins_to_flat_index(cb_bin, cr_bin);
+  index_out = project_rgb_unit_to_flat_index_value(rf, gf, bf);
 }
 
 inline void project_rgb48_native(const uint16_t r, const uint16_t g, const uint16_t b, int& index_out) {
-  project_rgb_unit_to_flat_index(static_cast<float>(r) * kInv65535, static_cast<float>(g) * kInv65535, static_cast<float>(b) * kInv65535, index_out);
+  index_out = project_rgb_unit_to_flat_index_value(static_cast<float>(r) * kInv65535, static_cast<float>(g) * kInv65535, static_cast<float>(b) * kInv65535);
+}
+
+// Not inlined: isolated from the scatter inner loop so GCC can vectorize the RGB→bin projection batch.
+void project_rgb48_native_indices_batch(const uint16_t* pixel, const int count, int* indices_out) {
+  for (int i = 0; i < count; ++i) {
+    const uint16_t* px = pixel + i * 3;
+    indices_out[i] = project_rgb_unit_to_flat_index_value(static_cast<float>(px[0]) * kInv65535, static_cast<float>(px[1]) * kInv65535, static_cast<float>(px[2]) * kInv65535);
+  }
 }
 
 inline void project_rgb48_sdr_derived(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits, const AVColorPrimaries primaries,
@@ -278,10 +299,7 @@ void accumulate_row_range(const RowAccumContext& ctx, const int sy0, const int s
       alignas(32) int indices[kProjectionBatchSize];
       for (int x = ctx.bounds_x0; x < ctx.bounds_x1; x += kProjectionBatchSize) {
         const int batch = std::min(kProjectionBatchSize, ctx.bounds_x1 - x);
-        const uint16_t* pixel = row + x * 3;
-        for (int i = 0; i < batch; ++i, pixel += 3) {
-          project_rgb48_native(pixel[0], pixel[1], pixel[2], indices[i]);
-        }
+        project_rgb48_native_indices_batch(row + x * 3, batch, indices);
         for (int i = 0; i < batch; ++i) {
           increment_bins_scalar(out, indices[i]);
         }
@@ -378,7 +396,7 @@ void bt2020_rgb_unit_to_cb_cr(const float r_unit, const float g_unit, const floa
 
 int quantize_cb_cr_axis_to_bin(const float axis_value) {
   const float t = (axis_value - kAxisMin) / (kAxisMax - kAxisMin) * static_cast<float>(kGridSize - 1);
-  int bin = static_cast<int>(std::lround(t));
+  int bin = static_cast<int>(__builtin_lroundf(t));
   if (bin < 0) {
     bin = 0;
   } else if (bin >= kGridSize) {
