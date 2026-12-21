@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <regex>
 #include <stdexcept>
@@ -623,6 +624,7 @@ int main(int argc, char** argv) {
          {"left-filters", {"-l", "--left-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the left video (e.g. format=gray,crop=iw:ih-240)", 1},
          {"right-filters", {"-r", "--right-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the right video (e.g. yadif,hqdn3d,pad=iw+320:ih:160:0)", 1},
          {"hdr", {"--hdr"}, "native HDR presentation for BT.601/BT.709 SDR, PQ and HLG (can be mixed; implies --10-bpc and -T off); requires HDR/EDR display", 0},
+         {"hdr-text-boost", {"--hdr-text-boost"}, "Overlay text luminance multiplier in native HDR mode (default 2, original brightness 1)", 1},
          {"sdr-white-nits", {"--sdr-white-nits"}, "SDR reference white in native HDR mode (default 100 nits)", 1},
          {"find-filters", {"--find-filters"}, "find FFmpeg video filters that match the provided search term (e.g. 'scale', 'libvmaf' or 'dnn'; use \"\" to list all)", 1},
          {"conversion-size", {"--conversion-size"}, "shared conversion canvas size: 'max' (default, axis-wise maximum of filtered destinations) or an explicit [width]x[height] (e.g. 1920x1440)", 1},
@@ -763,6 +765,17 @@ int main(int argc, char** argv) {
       config.native_hdr = args["hdr"];
       if (config.native_hdr) {
         config.use_10_bpc = true;
+      }
+      if (args["hdr-text-boost"]) {
+        if (!config.native_hdr) {
+          throw std::logic_error{"--hdr-text-boost requires --hdr"};
+        }
+        const auto& value = static_cast<const std::string&>(args["hdr-text-boost"]);
+        const double boost = std::regex_match(value, POSITIVE_NUMBER_RE) ? parse_strict_double(value) : 0.0;
+        if (boost < std::numeric_limits<float>::min() || boost > std::numeric_limits<float>::max()) {
+          throw std::logic_error{"--hdr-text-boost requires a positive number"};
+        }
+        config.hdr_text_boost = static_cast<float>(boost);
       }
       if (args["sdr-white-nits"]) {
         if (!config.native_hdr) {

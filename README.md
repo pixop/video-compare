@@ -203,6 +203,10 @@ reference display. SDR uses the BT.1886 ideal-black reference (gamma 2.4), with 
 white unless `--sdr-white-nits` is set. This is a content reference, not a display setting.
 Native HDR output still needs testing on real hardware. See [HDR status](docs/HDR_STATUS.md) for current limitations.
 
+In native HDR mode, overlay text defaults to twice its original luminance. Use
+`--hdr-text-boost 1` for the original brightness or try `--hdr-text-boost 1.5`
+for a smaller increase. The multiplier leaves video and overlay backgrounds unchanged.
+
 Compare a 203-nit SDR reference against HDR, without tone mapping:
 
     video-compare --hdr --sdr-white-nits 203 sdr_bt709.mkv hdr10.mkv

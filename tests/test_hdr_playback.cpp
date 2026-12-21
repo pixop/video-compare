@@ -8,6 +8,7 @@
 #include <vector>
 #include "hdr_native_fp16_upload.h"
 #include "hdr_output.h"
+#include "overlay_colors.h"
 #include "row_workers.h"
 
 extern "C" {
@@ -64,6 +65,28 @@ bool check_readback(SDL_Renderer* renderer) {
       if (actual[i] != pixels[i]) {
         return SDL_SetError("FP16 channel %zu expected %04x, got %04x", i, pixels[i], actual[i]);
       }
+    }
+  }
+  // A cached white sRGB glyph must exceed SDR white without scaling alpha.
+  const Texture glyph(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 1, 1), SDL_DestroyTexture);
+  const Uint8 rgba[] = {255, 255, 255, 255};
+  if (!glyph || !SDL_UpdateTexture(glyph.get(), nullptr, rgba, sizeof(rgba))) {
+    return false;
+  }
+  for (const float boost : {1.0F, 1.5F, 2.0F}) {
+    const auto colors = overlay::colors(true, boost);
+    float scale;
+    if (!colors.draw_text(renderer, glyph.get(), nullptr, nullptr) || !SDL_GetRenderColorScale(renderer, &scale) || scale != 1.0F) {
+      return SDL_SetError("Overlay failed to restore renderer scale");
+    }
+    const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> out(SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface);
+    if (!out || out->format != SDL_PIXELFORMAT_RGBA64_FLOAT) {
+      return false;
+    }
+    const auto* actual = static_cast<const uint16_t*>(out->pixels);
+    const uint16_t expected = boost == 1.0F ? 0x4000 : boost == 1.5F ? 0x4200 : 0x4400;  // 2, 3, 4
+    if (actual[0] != expected || actual[1] != expected || actual[2] != expected || actual[3] != 0x3c00) {
+      return SDL_SetError("Overlay boost %g expected %04x, got %04x", boost, expected, actual[0]);
     }
   }
   return SDL_SetRenderTarget(renderer, nullptr);
@@ -153,6 +176,11 @@ bool test_backend(const char* backend, bool timed) {
 }  // namespace
 
 int main() {
+  constexpr auto sdr = overlay::colors(false, 3.0F, {255, 165, 0, 128}, {80, 127, 255, 150});
+  constexpr auto hdr = overlay::colors(true, 1.5F, sdr.text, sdr.background);
+  static_assert(sdr.text_scale == 1.0F && sdr.background.a == 150, "SDR should ignore HDR boost");
+  static_assert(hdr.text_scale == 1.5F && hdr.text.g == 165 && hdr.text.a == 128, "Boost should preserve glyph color and opacity");
+  static_assert(hdr.background.r == 80 && hdr.background.g == 127 && hdr.background.b == 255 && hdr.background.a == 245, "HDR should preserve background tint");
   for (float white : {1.0F, 2.0F, 2.5F, 0.5F}) {
     if (hdr_output::native_video_color_scale(white) * white != 1.0F) {
       std::fprintf(stderr, "FAIL absolute scRGB white compensation at %g\n", white);
