@@ -6,7 +6,7 @@ constexpr float kDefaultHdrTextBoost = 2.0F;
 constexpr Uint8 kBackgroundAlpha = 100;
 constexpr Uint8 kPanelAlpha = 150;
 constexpr Uint8 kEmphasisAlpha = 200;
-constexpr Uint8 kHdrBackgroundAlpha = 245;
+constexpr Uint8 kHdrBackgroundAlpha = 225;
 
 struct Colors {
   SDL_Color text;

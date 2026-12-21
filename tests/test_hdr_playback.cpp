@@ -180,7 +180,7 @@ int main() {
   constexpr auto hdr = overlay::colors(true, 1.5F, sdr.text, sdr.background);
   static_assert(sdr.text_scale == 1.0F && sdr.background.a == 150, "SDR should ignore HDR boost");
   static_assert(hdr.text_scale == 1.5F && hdr.text.g == 165 && hdr.text.a == 128, "Boost should preserve glyph color and opacity");
-  static_assert(hdr.background.r == 80 && hdr.background.g == 127 && hdr.background.b == 255 && hdr.background.a == 245, "HDR should preserve background tint");
+  static_assert(hdr.background.r == 80 && hdr.background.g == 127 && hdr.background.b == 255 && hdr.background.a == 225, "HDR should preserve background tint");
   for (float white : {1.0F, 2.0F, 2.5F, 0.5F}) {
     if (hdr_output::native_video_color_scale(white) * white != 1.0F) {
       std::fprintf(stderr, "FAIL absolute scRGB white compensation at %g\n", white);
