@@ -25,8 +25,9 @@ void VideoCompare::service_native_hdr_scope(const AVFrame* left_display_frame, c
 void VideoCompare::service_native_hdr_scope_for_playback(ScopeManager& manager, const VideoCompareConfig& config, ScopeUpdateState& update, NativeHdrScopePlaybackState& playback,
                                                          const AVFrame* left_display_frame, const AVFrame* right_display_frame, const ScopeWindow::Roi& scope_window_roi,
                                                          const bool decoder_playing, const bool buffer_playing, const bool swapped, const int forward_navigate_frames, const bool allow_new_submit) {
-  const std::string left_key = FrameMetadata::require_key(left_display_frame);
-  const std::string right_key = FrameMetadata::require_key(right_display_frame);
+  const auto scope_sample = ScopeUpdateState::capture(left_display_frame, right_display_frame, scope_window_roi, swapped);
+  const auto& left_key = scope_sample.left_frame_key;
+  const auto& right_key = scope_sample.right_frame_key;
   const bool playing = hdr_scope_job::scope_playback_active(decoder_playing, buffer_playing);
   const bool paused_forward_step = !playing && forward_navigate_frames > 0;
   const bool pause_edge = !playing && playback.was_playing;
@@ -44,7 +45,6 @@ void VideoCompare::service_native_hdr_scope_for_playback(ScopeManager& manager, 
   const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
   const int64_t submit_interval_us = hdr_scope_job::scope_playback_submit_interval_us(buffer_playing);
   const bool interval_ok = !playing || playback.last_submit_us == 0 || (now_us - playback.last_submit_us) >= submit_interval_us;
-  const auto scope_sample = ScopeUpdateState::capture(left_display_frame, right_display_frame, scope_window_roi, swapped);
   const bool scope_set_resubmit_due = manager.native_hdr_scope_resubmit_due_pending();
   const bool scope_state_changed = update.has_changed(scope_sample) || scope_set_resubmit_due;
   if (hdr_scope_job::native_hdr_submit_allowed(allow_new_submit, scope_state_changed, force_paused_submit, interval_ok)) {

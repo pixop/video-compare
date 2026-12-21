@@ -1,13 +1,15 @@
 # WIP: Native HDR status (SDL 3.4.20)
 
+See the [playback review and benchmarks](benchmark_hdr_playback.md) for correctness findings, 4K timings, the direct upload path and remaining hardware checks.
+
 ## What works (software-verified)
 
-- Opt-in `--hdr` (default SDR path unchanged): BT.601/BT.709 SDR, PQ HDR10 and HLG can be mixed. The 625-line and 525-line SD gamuts are distinct. SDR uses ideal-black BT.1886 with configurable reference white (default 100 nits).
+- SDR remains the default. Opt into `--hdr` to mix BT.601/BT.709 SDR, PQ HDR10 and HLG. The 625-line and 525-line SD gamuts are distinct. SDR uses ideal-black BT.1886 with configurable reference white (default 100 nits).
 - Native PQ and HLG inputs require BT.2020 primaries and a supported matrix (`bt2020nc` for YUV). BT.2020 CL is rejected. SDR and JPEG inputs are qualified separately.
-- `FormatConverter` with `hdr_force_full_range_rgb_output`: limited-range YUV → **full-range RGB48** with preserved transfer metadata (`tests/test_hdr_yuv_fixture`).
-- Per-input presentation to absolute linear nits, then BT.2020→709 and **platform scRGB content white** (80 nits Windows nominal; 100 nits macOS nominal) for `SDL_PIXELFORMAT_RGBA64_FLOAT` upload.
+- With `hdr_force_full_range_rgb_output`, `FormatConverter` converts limited-range YUV and explicitly limited RGB to **full-range RGB48** and preserves transfer metadata (`tests/test_hdr_yuv_fixture`).
+- Each input is converted to absolute linear nits, transformed from BT.2020 to BT.709 and scaled for `SDL_PIXELFORMAT_RGBA64_FLOAT` upload. Nominal scRGB content white is 80 nits on Windows and 100 nits on macOS. Video and magnification compensate for SDL's SDR white multiplier. The HUD follows the system SDR brightness setting.
 - BT.2100 HLG per Table 5: inverse OETF per channel (65536-entry LUT), **one** OOTF gain `1000·Y_scene^0.2` on RGB with `Y_scene=0.2627R+0.678G+0.059B` scene-linear (`hdr_rgb48_pixel_to_display_linear_nits` shared by picker, renderer, metrics). Neutral 0.75 → ~203 nits; saturated (0.75,0,0) → **~40.85** Y nits (not ~53 from per-channel gamma).
-- Fail-closed runtime on Linux: native `--hdr` requires D3D11 or Metal renderer and HDR on renderer, window, and display (`hdr_native::require_viable_native_hdr_output`).
+- Native `--hdr` requires a D3D11 or Metal renderer and active HDR on the renderer, window and display (`hdr_output::require_viable_native_hdr_output`). Linux fails this startup check.
 - **M** in native HDR: **PQ luminance PSNR / SSIM** only (BT.2020 linear Y nits → shared PQ domain; luma-only, peak=1; VMAF n/a — no HDR libvmaf). Computed **on M key only** (not each playback frame), with strided subsample capped ~1920×1080 printed as `@WxH`. SDR **M** unchanged (PSNR/SSIM/VMAF on display codes).
 - **P** pixel readout in native HDR: RGB48 post-conversion samples, per-side PQ/HLG, BT.2020 photometric `Yvideo` in nits (pre-OS texture/scRGB; not panel-measured), signed `dY(L-R)` when both sides hit valid content pixels (`tests/test_hdr_pixel_readout`).
 - **F** saves the source PNGs and an on-demand readback of the composited view as tagged 16-bit BT.2020 PQ. Color conversion and PNG encoding can be tested in software. Actual HDR framebuffer readback still needs macOS and Windows testing.

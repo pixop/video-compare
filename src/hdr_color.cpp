@@ -49,9 +49,7 @@ void build_hlg_rgb48_lut() {
   }
 }
 
-}  // namespace
-
-float sdr_rgb48_sample_to_relative_linear(const uint16_t sample) {
+const float* bt1886_lut() {
   static const auto lut = [] {
     std::array<float, 65536> values{};
     for (size_t i = 0; i < values.size(); ++i) {
@@ -59,11 +57,10 @@ float sdr_rgb48_sample_to_relative_linear(const uint16_t sample) {
     }
     return values;
   }();
-  return lut[sample];
+  return lut.data();
 }
 
-namespace {
-float sdr_sample_to_linear(const uint16_t sample, const AVColorTransferCharacteristic trc) {
+const float* sdr_linearization_lut(const AVColorTransferCharacteristic trc) {
   if (trc == AVCOL_TRC_GAMMA28) {
     static const auto lut28 = [] {
       std::array<float, 65536> values{};
@@ -72,10 +69,10 @@ float sdr_sample_to_linear(const uint16_t sample, const AVColorTransferCharacter
       }
       return values;
     }();
-    return lut28[sample];
+    return lut28.data();
   }
   if (trc != AVCOL_TRC_IEC61966_2_1) {
-    return sdr_rgb48_sample_to_relative_linear(sample);
+    return bt1886_lut();
   }
   static const auto lut = [] {
     std::array<float, 65536> values{};
@@ -85,9 +82,13 @@ float sdr_sample_to_linear(const uint16_t sample, const AVColorTransferCharacter
     }
     return values;
   }();
-  return lut[sample];
+  return lut.data();
 }
 }  // namespace
+
+float sdr_rgb48_sample_to_relative_linear(const uint16_t sample) {
+  return bt1886_lut()[sample];
+}
 
 float platform_scrgb_content_white_nits() {
 #if defined(_WIN32)
@@ -173,16 +174,12 @@ float hlg_rgb48_full_range_sample_to_signal(const uint16_t sample) {
   return static_cast<float>(sample) / 65535.0F;
 }
 
-namespace {
-
 std::array<float, 3> hlg_relative_rgb_to_display_nits(const float rs, const float gs, const float bs, const float hlg_reference_peak_nits) {
   const float y_scene = kBt2020LumaCoeffR * rs + kBt2020LumaCoeffG * gs + kBt2020LumaCoeffB * bs;
   const float y_pos = std::max(y_scene, 0.0F);
   const float gain = hlg_reference_peak_nits * std::pow(y_pos, kHlgSystemGamma - 1.0F);
   return {gain * rs, gain * gs, gain * bs};
 }
-
-}  // namespace
 
 std::array<float, 3> hlg_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const float hlg_reference_peak_nits) {
   const float rs = hlg_rgb48_full_range_sample_to_relative_linear(r);
@@ -217,7 +214,8 @@ std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(const uint16_t r, co
         0.01551234F, 0.08191164F, 0.90257602F,
     }};
     const auto& matrix = primaries == AVCOL_PRI_BT470BG ? pal_to_2020 : (primaries == AVCOL_PRI_SMPTE170M ? ntsc_to_2020 : to_bt2020);
-    return mat3_mul(matrix, {sdr_sample_to_linear(r, trc) * sdr_white_nits, sdr_sample_to_linear(g, trc) * sdr_white_nits, sdr_sample_to_linear(b, trc) * sdr_white_nits});
+    const auto* lut = sdr_linearization_lut(trc);
+    return mat3_mul(matrix, {lut[r] * sdr_white_nits, lut[g] * sdr_white_nits, lut[b] * sdr_white_nits});
   }
   return {0.0F, 0.0F, 0.0F};
 }
@@ -273,7 +271,8 @@ std::array<float, 3> hdr_rgb48_full_range_pixel_to_scrgb_linear(const uint16_t r
   const float denom = std::max(scrgb_content_white_nits, 1.0F);
   if (is_sdr_comparison_transfer(trc) && !is_bt601_primaries(primaries)) {
     const float scale = sdr_white_nits / denom;
-    return {sdr_sample_to_linear(r, trc) * scale, sdr_sample_to_linear(g, trc) * scale, sdr_sample_to_linear(b, trc) * scale};
+    const auto* lut = sdr_linearization_lut(trc);
+    return {lut[r] * scale, lut[g] * scale, lut[b] * scale};
   }
   const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hlg_reference_peak_nits, sdr_white_nits, primaries);
   return mat3_mul(kBt2020ToBt709Matrix, {nits[0] / denom, nits[1] / denom, nits[2] / denom});
@@ -283,34 +282,36 @@ std::array<float, 3> pq_rgb48_full_range_pixel_to_scrgb_linear(const uint16_t r,
   return hdr_rgb48_full_range_pixel_to_scrgb_linear(r, g, b, AVCOL_TRC_SMPTE2084, scrgb_content_white_nits, kHlgReferencePeakNits);
 }
 
-uint16_t float_to_fp16(float value) {
-  if (std::isnan(value)) {
-    return 0x7e00U;
-  }
-  if (std::isinf(value)) {
-    return value < 0.0F ? 0xfc00U : 0x7c00U;
-  }
+namespace {
 
+// The upload matrix produces finite signed scRGB with |channel| < 2^16
+// even at 10,000 nits and the minimum denominator of 1. Truncate toward
+// zero as before, using constant shifts so the packing loop can vectorize.
+inline uint16_t pack_finite_fp16(float value) {
   uint32_t bits;
   std::memcpy(&bits, &value, sizeof(bits));
+  const uint32_t sign = (bits >> 16) & 0x8000U;
+  const uint32_t magnitude = bits & 0x7fffffffU;
+  // Drop 13 mantissa bits and rebias the exponent from 127 to 15.
+  const uint32_t normal = (magnitude >> 13) - ((127U - 15U) << 10);
+  // Half subnormals are integer multiples of 2^-24. Bound the unused
+  // result on normal lanes so the float-to-int conversion is always safe.
+  const int subnormal = static_cast<int>(std::min(std::abs(value), 1.0F) * 16777216.0F);
+  constexpr uint32_t min_normal = (127U - 14U) << 23;
+  return static_cast<uint16_t>(sign | (magnitude >= min_normal ? normal : subnormal));
+}
 
-  const uint32_t sign = (bits >> 16U) & 0x8000U;
-  int32_t exponent = static_cast<int32_t>((bits >> 23U) & 0xffU) - 127 + 15;
-  uint32_t mantissa = bits & 0x7fffffU;
+}  // namespace
 
-  if (exponent <= 0) {
-    if (exponent < -10) {
-      return static_cast<uint16_t>(sign);
-    }
-    mantissa |= 0x800000U;
-    const uint32_t shift = static_cast<uint32_t>(14 - exponent);
-    mantissa >>= shift;
-    return static_cast<uint16_t>(sign | mantissa);
+uint16_t float_to_fp16(float value) {
+  uint32_t bits;
+  std::memcpy(&bits, &value, sizeof(bits));
+  const uint32_t magnitude = bits & 0x7fffffffU;
+  // Inspect the bits directly so -Ofast cannot remove the NaN check.
+  if (magnitude >= ((127U + 16U) << 23)) {
+    return magnitude > 0x7f800000U ? 0x7e00U : static_cast<uint16_t>(((bits >> 16) & 0x8000U) | 0x7c00U);
   }
-  if (exponent >= 31) {
-    return static_cast<uint16_t>(sign | 0x7c00U);
-  }
-  return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exponent) << 10U) | (mantissa >> 13U));
+  return pack_finite_fp16(value);
 }
 
 namespace {
@@ -340,9 +341,9 @@ void convert_hdr_upload_row(const uint16_t* input, uint16_t* output, const int w
       out_b[i] = rgb[2];
     }
     for (int i = 0; i < count; ++i, output += 4) {
-      output[0] = float_to_fp16(out_r[i]);
-      output[1] = float_to_fp16(out_g[i]);
-      output[2] = float_to_fp16(out_b[i]);
+      output[0] = pack_finite_fp16(out_r[i]);
+      output[1] = pack_finite_fp16(out_g[i]);
+      output[2] = pack_finite_fp16(out_b[i]);
       output[3] = 0x3c00U;  // 1.0 in binary16
     }
   }
@@ -378,8 +379,9 @@ const SdrUploadLut::Table* SdrUploadLut::select(const AVColorTransferCharacteris
   auto& table = tables_[transfer == AVCOL_TRC_IEC61966_2_1 ? 1 : (transfer == AVCOL_TRC_GAMMA28 ? 2 : 0)];
   if (!table) {
     table = std::make_unique<Table>();
+    const auto* lut = sdr_linearization_lut(transfer);
     for (size_t code = 0; code < table->size(); ++code) {
-      (*table)[code] = float_to_fp16(sdr_sample_to_linear(static_cast<uint16_t>(code), transfer) * scale);
+      (*table)[code] = float_to_fp16(lut[code] * scale);
     }
   }
   return table.get();

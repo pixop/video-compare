@@ -53,7 +53,7 @@ AVFrame* Display::capture_native_hdr_screenshot() {
   return frame.release();
 }
 
-void Display::upload_native_hdr_region(const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect, const AVFrame* subtract_from) {
+void Display::upload_native_hdr_video(const AVFrame& left, const AVFrame& right, const SDL_Rect& left_roi, const SDL_Rect& right_roi, const SDL_Rect& right_destination) {
   const bool tight_roi = hdr_native_upload_staging::roi_tight_staging_enabled();
   hdr_native_fp16_upload::UploadContext ctx;
   ctx.scrgb_content_white_nits = scrgb_content_white_nits_;
@@ -62,32 +62,35 @@ void Display::upload_native_hdr_region(const AVFrame& frame, const SDL_Rect& roi
   ctx.diff_luma_only = diff_luma_only_;
   ctx.sdr_lut = &sdr_hdr_upload_lut_;
   ctx.row_workers = &row_workers_;
-  hdr_native_fp16_upload::StagingBuffer staging;
-  staging.data = std::move(hdr_upload_buffer_);
-  staging.capacity_elems = hdr_upload_buffer_capacity_;
-  const auto prepared = hdr_native_fp16_upload::prepare_texture_upload(staging, video_width_, video_height_, frame, roi, texture_rect, tight_roi, ctx, subtract_from);
-  hdr_upload_buffer_ = std::move(staging.data);
-  hdr_upload_buffer_capacity_ = staging.capacity();
-  update_texture(&prepared.sdl.destination, prepared.sdl.pixels, prepared.sdl.pitch_bytes, subtract_from ? "update (native HDR difference)" : "update (native HDR scRGB)");
-}
 
-void Display::convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer) {
-  hdr_native_fp16_upload::UploadContext ctx;
-  ctx.scrgb_content_white_nits = scrgb_content_white_nits_;
-  ctx.sdr_white_nits = sdr_white_nits_;
-  ctx.sdr_lut = &sdr_hdr_upload_lut_;
-  ctx.row_workers = &row_workers_;
-  hdr_native_fp16_upload::convert_hdr_region(frame, out_pixels, out_pitch_bytes, roi, tight_roi_buffer, ctx);
-}
+  // The pinned Metal and D3D11 backends can expose the upload buffer
+  // directly. Keep the staged path for failed locks and the tight ROI option.
+  if (!tight_roi && mode_ == Mode::Split && left_roi.w > 0 && right_roi.w > 0 && left_roi.w + right_roi.w == video_width_) {
+    const SDL_Rect full{0, 0, video_width_, video_height_};
+    const auto write = [&](uint16_t* pixels, int pitch) { hdr_native_fp16_upload::convert_split(left, right, left_roi.w, pixels, pitch, ctx, subtraction_mode_); };
+    if (!hdr_output::try_write_fp16_texture(video_texture_, full, write)) {
+      const int pitch = hdr_native_upload_staging::fp16_staging_pitch_bytes(video_width_, full, false);
+      auto* pixels = hdr_staging_.ensure(hdr_native_upload_staging::fp16_staging_element_count(video_width_, video_height_, full, false));
+      write(pixels, pitch);
+      update_texture(&full, pixels, pitch, "native HDR split");
+    }
+    return;
+  }
 
-void Display::render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer) {
-  hdr_native_fp16_upload::UploadContext ctx;
-  ctx.scrgb_content_white_nits = scrgb_content_white_nits_;
-  ctx.sdr_white_nits = sdr_white_nits_;
-  ctx.diff_mode = diff_mode_;
-  ctx.diff_luma_only = diff_luma_only_;
-  ctx.row_workers = &row_workers_;
-  hdr_native_fp16_upload::render_hdr_difference_region(left, right, output, out_pitch_bytes, roi, tight_roi_buffer, ctx);
+  const auto upload_region = [&](const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& destination, const AVFrame* subtract_from) {
+    const auto write = [&](uint16_t* pixels, int pitch) { hdr_native_fp16_upload::convert_hdr_region(frame, pixels, pitch, roi, true, ctx, subtract_from); };
+    if (!tight_roi && hdr_output::try_write_fp16_texture(video_texture_, destination, write)) {
+      return;
+    }
+    const auto prepared = hdr_native_fp16_upload::prepare_texture_upload(hdr_staging_, video_width_, video_height_, frame, roi, destination, tight_roi, ctx, subtract_from);
+    update_texture(&prepared.sdl.destination, prepared.sdl.pixels, prepared.sdl.pitch_bytes, subtract_from ? "update (native HDR difference)" : "update (native HDR scRGB)");
+  };
+  if (left_roi.w > 0) {
+    upload_region(left, left_roi, left_roi, nullptr);
+  }
+  if (right_roi.w > 0) {
+    upload_region(right, right_roi, right_destination, subtraction_mode_ ? &left : nullptr);
+  }
 }
 
 static std::string format_native_hdr_pixel(const AVFrame* frame, const int x, const int y, const float sdr_white_nits, hdr_color::HdrRgb48PixelPhotometry& photometry_out) {

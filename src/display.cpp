@@ -21,7 +21,6 @@
 #include "ffmpeg.h"
 #include "format_converter.h"
 #include "hdr_color.h"
-#include "hdr_native_fp16_upload.h"
 #include "sdr_rgb_difference.h"
 #include "hdr_output.h"
 #include "frame_metadata.h"
@@ -492,8 +491,7 @@ Display::Display(const int display_number,
 
 Display::~Display() {
   clear_hud_text_caches();
-  SDL_DestroyTexture(video_texture_linear_);
-  SDL_DestroyTexture(video_texture_nn_);
+  SDL_DestroyTexture(video_texture_);
   SDL_DestroyTexture(side_ui_[LEFT.as_simple_index()].text_texture);
   SDL_DestroyTexture(side_ui_[RIGHT.as_simple_index()].text_texture);
 
@@ -525,34 +523,29 @@ Display::~Display() {
   SDL_DestroyWindow(window_);
 }
 
-void Display::recreate_video_textures_for_current_mode() {
-  if (video_texture_linear_ != nullptr) {
-    SDL_DestroyTexture(video_texture_linear_);
-    video_texture_linear_ = nullptr;
-  }
-  if (video_texture_nn_ != nullptr) {
-    SDL_DestroyTexture(video_texture_nn_);
-    video_texture_nn_ = nullptr;
+void Display::recreate_video_texture_for_current_mode() {
+  if (video_texture_) {
+    SDL_DestroyTexture(video_texture_);
+    video_texture_ = nullptr;
   }
 
-  auto create_video_texture = [&](const std::string& scale_quality) {
-    const SDL_PropertiesID texture_properties = SDL_CreateProperties();
-    const SDL_PixelFormat texture_format = native_hdr_ ? SDL_PIXELFORMAT_RGBA64_FLOAT : (use_10_bpc_ ? SDL_PIXELFORMAT_ARGB2101010 : SDL_PIXELFORMAT_RGB24);
-    const SDL_Colorspace texture_colorspace = native_hdr_ ? SDL_COLORSPACE_SRGB_LINEAR : SDL_COLORSPACE_SRGB;
-    SDL_SetNumberProperty(texture_properties, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, texture_format);
-    SDL_SetNumberProperty(texture_properties, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, mode_ == Mode::HStack ? video_width_ * 2 : video_width_);
-    SDL_SetNumberProperty(texture_properties, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, mode_ == Mode::VStack ? video_height_ * 2 : video_height_);
-    SDL_SetNumberProperty(texture_properties, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
-    SDL_SetNumberProperty(texture_properties, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, texture_colorspace);
-    SDL_Texture* texture = check_sdl(SDL_CreateTextureWithProperties(renderer_, texture_properties), "video texture " + scale_quality);
-    SDL_DestroyProperties(texture_properties);
-    SDL_SetTextureScaleMode(texture, scale_quality == "linear" ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
-    return texture;
-  };
-
-  video_texture_linear_ = create_video_texture("linear");
-  video_texture_nn_ = create_video_texture("nearest");
-  cached_split_texture_ = nullptr;
+  const SDL_PropertiesID props = check_sdl(SDL_CreateProperties(), "video texture properties");
+  const SDL_PixelFormat format = native_hdr_ ? SDL_PIXELFORMAT_RGBA64_FLOAT : (use_10_bpc_ ? SDL_PIXELFORMAT_ARGB2101010 : SDL_PIXELFORMAT_RGB24);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, mode_ == Mode::HStack ? video_width_ * 2 : video_width_);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, mode_ == Mode::VStack ? video_height_ * 2 : video_height_);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, native_hdr_ ? SDL_COLORSPACE_SRGB_LINEAR : SDL_COLORSPACE_SRGB);
+  video_texture_ = SDL_CreateTextureWithProperties(renderer_, props);
+  SDL_DestroyProperties(props);
+  check_sdl(video_texture_, "video texture");
+  if (native_hdr_) {
+    // All FP16 video and difference pixels have alpha 1. SDL otherwise
+    // enables blending for RGBA textures, including the full 4K canvas.
+    check_sdl(SDL_SetTextureBlendMode(video_texture_, SDL_BLENDMODE_NONE), "opaque HDR video");
+  }
+  apply_video_texture_filter();
+  split_cache_active_ = false;
   split_texture_upload_cache_.reset(video_width_);
 }
 
@@ -779,15 +772,16 @@ void Display::reinitialize_video_dimensions(const unsigned width, const unsigned
   video_width_ = new_video_width;
   video_height_ = new_video_height;
 
-  recreate_video_textures_for_current_mode();
+  recreate_video_texture_for_current_mode();
 
-  if (diff_buffer_ != nullptr) {
+  // HDR differences write straight to the FP16 upload buffer.
+  if (!native_hdr_) {
     delete[] diff_buffer_;
     diff_buffer_ = nullptr;
+    diff_pitches_ = {video_width_ * 3 * (use_10_bpc_ ? sizeof(uint16_t) : sizeof(uint8_t)), 0, 0};
+    diff_buffer_ = new uint8_t[diff_pitches_[0] * video_height_];
+    diff_planes_ = {diff_buffer_, nullptr, nullptr};
   }
-  diff_buffer_ = new uint8_t[video_width_ * video_height_ * 3 * (use_10_bpc_ ? sizeof(uint16_t) : sizeof(uint8_t))];
-  diff_planes_ = {diff_buffer_, nullptr, nullptr};
-  diff_pitches_ = {video_width_ * 3 * (use_10_bpc_ ? sizeof(uint16_t) : sizeof(uint8_t)), 0, 0};
 
   if (left_buffer_ != nullptr) {
     delete[] left_buffer_;
@@ -797,13 +791,7 @@ void Display::reinitialize_video_dimensions(const unsigned width, const unsigned
     delete[] right_buffer_;
     right_buffer_ = nullptr;
   }
-  {
-    hdr_native_fp16_upload::StagingBuffer cleared;
-    cleared.data = std::move(hdr_upload_buffer_);
-    cleared.capacity_elems = hdr_upload_buffer_capacity_;
-    cleared.reset_dimensions();
-    hdr_upload_buffer_capacity_ = 0;
-  }
+  hdr_staging_.reset_dimensions();
   left_planes_ = {nullptr, nullptr, nullptr};
   right_planes_ = {nullptr, nullptr, nullptr};
 
@@ -868,7 +856,7 @@ void Display::print_verbose_info() {
   SDL_PixelFormat window_pixel_format = SDL_GetWindowPixelFormat(window_);
   std::cout << "SDL window px format:  " << stringify_format_and_bpp(window_pixel_format) << std::endl;
 
-  SDL_PropertiesID props = SDL_GetTextureProperties(video_texture_linear_);
+  SDL_PropertiesID props = SDL_GetTextureProperties(video_texture_);
   SDL_PixelFormat video_pixel_format = static_cast<SDL_PixelFormat>(SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_FORMAT_NUMBER, SDL_PIXELFORMAT_UNKNOWN));
   std::cout << "SDL video px format:   " << stringify_format_and_bpp(video_pixel_format) << std::endl;
 
@@ -1758,12 +1746,13 @@ void Display::render_progress_dots(const float position, const float progress, c
   }
 }
 
-SDL_Texture* Display::get_video_texture() const {
-  return bilinear_texture_filtering_ ? video_texture_linear_ : video_texture_nn_;
+void Display::apply_video_texture_filter() {
+  // SDL3 can switch sampling on an existing texture without losing its pixels.
+  check_sdl(SDL_SetTextureScaleMode(video_texture_, bilinear_texture_filtering_ ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST), "video texture scale mode");
 }
 
 void Display::update_texture(const SDL_Rect* rect, const void* pixels, int pitch, const std::string& message) {
-  check_sdl(SDL_UpdateTexture(get_video_texture(), rect, pixels, pitch), "video texture - " + message);
+  check_sdl(SDL_UpdateTexture(video_texture_, rect, pixels, pitch), "video texture - " + message);
 }
 
 int Display::round_and_clamp(const float value) {
@@ -2793,69 +2782,71 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   // the nearest texel border to the mouse x-position in window coordinates
   const float video_texel_clamped_mouse_x = static_cast<float>(content_window_.x) + (std::round(video_mouse_x) * zoom_rect.size.x() / static_cast<float>(video_width_) + zoom_rect.start.x()) / video_to_window_width_factor_;
 
-  // During paused split comparisons, moving the slider often exposes pixels
-  // already present in the shared texture. This applies to both RGB24 and
-  // packed 10-bpc uploads; retain the original playback, subtraction and
-  // stacked-mode paths.
-  const bool cache_split_uploads = !play_ && mode_ == Mode::Split && !subtraction_mode_;
-  if (!cache_split_uploads) {
-    if (cached_split_texture_ != nullptr) {
-      cached_split_texture_ = nullptr;
-      split_texture_upload_cache_.reset(video_width_);
-    }
-  } else {
-    SDL_Texture* texture = get_video_texture();
-    if (cached_split_texture_ != texture) {
-      cached_split_texture_ = texture;
+  // HDR can update only newly exposed columns even during playback when
+  // a redraw reuses one or both frames. Keep SDR caching limited to pause.
+  const bool cache_split_uploads = (native_hdr_ || !play_) && mode_ == Mode::Split && !subtraction_mode_;
+  if (cache_split_uploads) {
+    if (!split_cache_active_) {
       split_texture_upload_cache_.reset(video_width_);
     }
     split_texture_upload_cache_.set_frames(left_frame, left_frame_key, right_frame, right_frame_key);
+  }
+  split_cache_active_ = cache_split_uploads;
+
+  const float video_scale = native_hdr_ ? hdr_output::native_video_color_scale(sdl_sdr_white_level_) : 1.0F;
+  if (video_scale != 1.0F) {
+    check_sdl(SDL_SetRenderColorScale(renderer_, video_scale), "native HDR video color scale");
   }
 
   if (show_left_ || show_right_) {
     const int split_x = (compare_mode && mode_ == Mode::Split) ? clamp_range(std::round(video_mouse_x), 0.0F, float(video_width_)) : show_left_ ? video_width_ : 0;
 
-    // update video
-    if (show_left_ && (split_x > 0)) {
-      const SDL_Rect tex_render_quad_left = {0, 0, split_x, video_height_};
-      const SDL_FRect screen_render_quad_left = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_left, zoom_rect));
+    const int start_right = mode_ == Mode::Split ? split_x : 0;
+    const int right_x_offset = mode_ == Mode::HStack ? video_width_ : 0;
+    const int right_y_offset = mode_ == Mode::VStack ? video_height_ : 0;
+    const SDL_Rect tex_render_quad_left{0, 0, split_x, video_height_};
+    const SDL_Rect tex_render_quad_right{right_x_offset + start_right, right_y_offset, video_width_ - start_right, video_height_};
+    const bool draw_left = show_left_ && split_x > 0;
+    const bool draw_right = show_right_ && start_right < video_width_;
+    const bool need_left_upload = draw_left && (cache_split_uploads ? split_texture_upload_cache_.needs_left_upload(split_x) : input_received_ || has_updated_left_frame);
+    const bool need_right_upload =
+        draw_right && (cache_split_uploads ? split_texture_upload_cache_.needs_right_upload(start_right) : input_received_ || has_updated_right_frame || (native_hdr_ && subtraction_mode_ && has_updated_left_frame));
 
-      const bool need_left_upload = cache_split_uploads ? split_texture_upload_cache_.needs_left_upload(split_x) : (input_received_ || has_updated_left_frame);
-      if (need_left_upload) {
-        if (native_hdr_) {
-          upload_native_hdr_region(*left_frame, tex_render_quad_left, tex_render_quad_left);
-        } else if (use_10_bpc_) {
+    // Updating a texture referenced by a queued SDL draw flushes the batch.
+    // Finish both native uploads before sampling either side of the texture.
+    if (native_hdr_ && (need_left_upload || need_right_upload)) {
+      const int begin = cache_split_uploads ? split_texture_upload_cache_.left_valid_end() : 0;
+      const int end = cache_split_uploads ? split_texture_upload_cache_.right_valid_start() : video_width_;
+      const SDL_Rect left_roi{begin, 0, need_left_upload ? split_x - begin : 0, video_height_};
+      const SDL_Rect right_roi{start_right, 0, need_right_upload ? end - start_right : 0, video_height_};
+      const SDL_Rect destination{tex_render_quad_right.x, tex_render_quad_right.y, right_roi.w, right_roi.h};
+      upload_native_hdr_video(*left_frame, *right_frame, left_roi, right_roi, destination);
+    }
+
+    if (draw_left) {
+      const SDL_FRect screen_render_quad_left = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_left, zoom_rect));
+      if (need_left_upload && !native_hdr_) {
+        if (use_10_bpc_) {
           convert_to_packed_10_bpc(planes_left, pitches_left, left_planes_, pitches_left, tex_render_quad_left);
 
           update_texture(&tex_render_quad_left, left_planes_[0], pitches_left[0], "left update (10 bpc, video mode)");
         } else {
           update_texture(&tex_render_quad_left, planes_left[0], pitches_left[0], "left update (video mode)");
         }
-        if (cache_split_uploads) {
-          split_texture_upload_cache_.left_uploaded(split_x);
-        }
+      }
+      if (need_left_upload && cache_split_uploads) {
+        split_texture_upload_cache_.left_uploaded(split_x);
       }
 
       const SDL_FRect tex_render_quad_left_f = {static_cast<float>(tex_render_quad_left.x), static_cast<float>(tex_render_quad_left.y), static_cast<float>(tex_render_quad_left.w),
                                                 static_cast<float>(tex_render_quad_left.h)};
-      check_sdl(SDL_RenderTexture(renderer_, get_video_texture(), &tex_render_quad_left_f, &screen_render_quad_left), "left video texture render copy");
+      check_sdl(SDL_RenderTexture(renderer_, video_texture_, &tex_render_quad_left_f, &screen_render_quad_left), "left video texture render copy");
     }
-    if (show_right_ && ((split_x < video_width_) || mode_ != Mode::Split)) {
-      const int start_right = (mode_ == Mode::Split) ? std::max(split_x, 0) : 0;
-      const int right_x_offset = (mode_ == Mode::HStack) ? video_width_ : 0;
-      const int right_y_offset = (mode_ == Mode::VStack) ? video_height_ : 0;
-
-      const SDL_Rect tex_render_quad_right = {right_x_offset + start_right, right_y_offset, (video_width_ - start_right), video_height_};
-      const SDL_Rect roi = {start_right, 0, (video_width_ - start_right), video_height_};
+    if (draw_right) {
       const SDL_FRect screen_render_quad_right = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_right, zoom_rect));
-
-      const bool native_hdr_difference = native_hdr_ && subtraction_mode_;
-      const bool need_right_upload = cache_split_uploads ? split_texture_upload_cache_.needs_right_upload(start_right)
-                                                         : (input_received_ || has_updated_right_frame || (native_hdr_difference && has_updated_left_frame));
-      if (need_right_upload) {
-        if (native_hdr_) {
-          upload_native_hdr_region(*right_frame, roi, tex_render_quad_right, native_hdr_difference ? left_frame : nullptr);
-        } else if (subtraction_mode_) {
+      if (need_right_upload && !native_hdr_) {
+        const SDL_Rect roi{start_right, 0, video_width_ - start_right, video_height_};
+        if (subtraction_mode_) {
           update_difference(planes_left, pitches_left, planes_right, pitches_right, start_right);
 
           if (use_10_bpc_) {
@@ -2874,14 +2865,14 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
             update_texture(&tex_render_quad_right, planes_right[0] + start_right * 3, pitches_right[0], "right update (video mode)");
           }
         }
-        if (cache_split_uploads) {
-          split_texture_upload_cache_.right_uploaded(start_right);
-        }
+      }
+      if (need_right_upload && cache_split_uploads) {
+        split_texture_upload_cache_.right_uploaded(start_right);
       }
 
       const SDL_FRect tex_render_quad_right_f = {static_cast<float>(tex_render_quad_right.x), static_cast<float>(tex_render_quad_right.y), static_cast<float>(tex_render_quad_right.w),
                                                  static_cast<float>(tex_render_quad_right.h)};
-      check_sdl(SDL_RenderTexture(renderer_, get_video_texture(), &tex_render_quad_right_f, &screen_render_quad_right), "right video texture render copy");
+      check_sdl(SDL_RenderTexture(renderer_, video_texture_, &tex_render_quad_right_f, &screen_render_quad_right), "right video texture render copy");
     }
   }
 
@@ -2915,6 +2906,10 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       SDL_DestroyTexture(render_texture);
       SDL_DestroySurface(render_surface);
     }
+  }
+
+  if (video_scale != 1.0F) {
+    check_sdl(SDL_SetRenderColorScale(renderer_, 1.0F), "restore HUD color scale");
   }
 
   timer_based_update_performed_ = false;
@@ -3481,7 +3476,10 @@ void Display::handle_event(const SDL_Event& event) {
       // SDL reports that textures must be recreated. Reuse the display's
       // existing asset builders, including the persistent HUD text cache.
       clear_hud_text_caches();
-      recreate_video_textures_for_current_mode();
+      recreate_video_texture_for_current_mode();
+      if (native_hdr_) {
+        sync_native_hdr_display_output(hdr_output::probe_native_hdr_after_renderer(renderer_, window_));
+      }
       rebuild_side_ui_textures();
       rebuild_help_textures();
       for (SDL_Texture* texture : metadata_textures_) {
@@ -3512,6 +3510,9 @@ void Display::handle_event(const SDL_Event& event) {
     case SDL_EVENT_WINDOW_MAXIMIZED:
     case SDL_EVENT_WINDOW_RESTORED:
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+      if (native_hdr_ && event_.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) {
+        sync_native_hdr_display_output(hdr_output::probe_native_hdr_after_renderer(renderer_, window_));
+      }
       handle_window_resize();
 
       if (pending_verbose_print_) {
@@ -3846,6 +3847,7 @@ void Display::handle_event(const SDL_Event& event) {
           break;
         case SDLK_T:
           bilinear_texture_filtering_ = !bilinear_texture_filtering_;
+          apply_video_texture_filter();
           notify_user(string_sprintf("Video texture filter set to '%s'", bilinear_texture_filtering_ ? "BILINEAR" : "NEAREST NEIGHBOR"));
           break;
         case SDLK_S: {
@@ -3899,7 +3901,7 @@ void Display::handle_event(const SDL_Event& event) {
             const int delta = is_ctrl_down ? -1 : 1;
             mode_ = static_cast<Mode>((static_cast<int>(mode_) + delta + kModeCount) % kModeCount);
 
-            recreate_video_textures_for_current_mode();
+            recreate_video_texture_for_current_mode();
             resize_window_for_mode_switch();
 
             const std::string mode_name = mode_to_string(mode_);

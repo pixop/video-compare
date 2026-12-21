@@ -244,11 +244,6 @@ struct RowAccumContext {
   int linesize{0};
   int bounds_x0{0};
   int bounds_x1{0};
-  ConversionFit fit{ConversionFit::Stretch};
-  int frame_w{0};
-  int frame_h{0};
-  int content_w{0};
-  int content_h{0};
   PaneAccumMode mode{PaneAccumMode::NativeDirect};
   AVColorTransferCharacteristic trc{AVCOL_TRC_UNSPECIFIED};
   AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};
@@ -256,30 +251,28 @@ struct RowAccumContext {
 };
 
 void accumulate_row_range(const RowAccumContext& ctx, const int sy0, const int sy1, PaneVectorscope& out) {
+  // sample_bounds_for_horizon already excludes canvas padding.
   for (int sy = sy0; sy < sy1; ++sy) {
     const uint16_t* row = reinterpret_cast<const uint16_t*>(ctx.base + static_cast<ptrdiff_t>(sy) * ctx.linesize);
     if (ctx.mode == PaneAccumMode::SdrDerivedPq) {
       for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
-        if (!is_sampleable_canvas_pixel(ctx.fit, ctx.frame_w, ctx.frame_h, ctx.content_w, ctx.content_h, x, sy)) {
-          continue;
-        }
         const uint16_t* pixel = row + x * 3;
         int index = 0;
         project_rgb48_sdr_derived(pixel[0], pixel[1], pixel[2], ctx.trc, ctx.sdr_white_nits, ctx.primaries, index);
-        increment_bins_scalar(out, index);
+        ++out.bins[static_cast<size_t>(index)];
       }
     } else {
-      // sample_bounds_for_horizon already intersects native-fit content; inner pixels are sampleable.
       alignas(32) int indices[kProjectionBatchSize];
       for (int x = ctx.bounds_x0; x < ctx.bounds_x1; x += kProjectionBatchSize) {
         const int batch = std::min(kProjectionBatchSize, ctx.bounds_x1 - x);
         projection::rgb48_native_indices_batch(row + x * 3, batch, indices);
         for (int i = 0; i < batch; ++i) {
-          increment_bins_scalar(out, indices[i]);
+          ++out.bins[static_cast<size_t>(indices[i])];
         }
       }
     }
   }
+  out.valid_total += static_cast<uint64_t>(sy1 - sy0) * (ctx.bounds_x1 - ctx.bounds_x0);
 }
 
 void merge_pane_vectorscope(PaneVectorscope& into, const PaneVectorscope& part) {
@@ -440,8 +433,7 @@ void qualify_pane(const AVFrame& frame, PaneVectorscope& pane_out) {
   pane_out.pane_label = pane_display_label(pane_out);
 }
 
-void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const float sdr_white_nits, const SampleBounds& bounds, PaneVectorscope& out,
-                                const int force_row_workers) {
+void accumulate_bounds_row_scan(const AVFrame& frame, const float sdr_white_nits, const SampleBounds& bounds, PaneVectorscope& out, const int force_row_workers) {
   std::array<uint8_t, 4>& submitter_slots = vectorscope_dispatch_slots();
   submitter_slots.fill(0);
   if (!bounds.valid || frame.data[0] == nullptr || out.status != PaneStatus::Ok) {
@@ -452,11 +444,6 @@ void accumulate_bounds_row_scan(const AVFrame& frame, const ConversionFit fit, c
   ctx.linesize = frame.linesize[0];
   ctx.bounds_x0 = bounds.x0;
   ctx.bounds_x1 = bounds.x1;
-  ctx.fit = fit;
-  ctx.frame_w = frame.width;
-  ctx.frame_h = frame.height;
-  ctx.content_w = content_w;
-  ctx.content_h = content_h;
   ctx.mode = pane_accum_mode(out);
   ctx.trc = frame.color_trc;
   ctx.primaries = frame.color_primaries;
@@ -498,7 +485,7 @@ void accumulate_pane_vectorscope_with_row_workers(const AVFrame& frame, const Wa
                                                   const int force_row_workers, const float sdr_white_nits) {
   qualify_pane(frame, out);
   const SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
-  accumulate_bounds_row_scan(frame, fit, content_w, content_h, sdr_white_nits, bounds, out, force_row_workers);
+  accumulate_bounds_row_scan(frame, sdr_white_nits, bounds, out, force_row_workers);
 }
 
 void accumulate_pane_vectorscope_optimized(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, PaneVectorscope& out,

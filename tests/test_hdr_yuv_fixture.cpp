@@ -119,6 +119,81 @@ int sample_patch(const AVFrame* rgb48, const int label_x) {
   return EXIT_SUCCESS;
 }
 
+int test_limited_rgb48() {
+  const auto deleter = [](AVFrame* frame) { av_frame_free(&frame); };
+  const std::unique_ptr<AVFrame, decltype(deleter)> input(av_frame_alloc(), deleter), output(av_frame_alloc(), deleter);
+  if (!input || !output) {
+    return fail("limited RGB allocation");
+  }
+  input->format = output->format = AV_PIX_FMT_RGB48LE;
+  input->width = kW;
+  input->height = kH;
+  output->width = kW + 4;
+  output->height = kH + 2;
+  input->colorspace = AVCOL_SPC_RGB;
+  input->color_primaries = AVCOL_PRI_BT2020;
+  input->color_trc = AVCOL_TRC_SMPTE2084;
+  if (av_frame_get_buffer(input.get(), 32) < 0 || av_frame_get_buffer(output.get(), 32) < 0) {
+    return fail("limited RGB buffers");
+  }
+  constexpr uint16_t codes[] = {4096, 32128, 60160, 0, 65535, 18112};
+  constexpr uint16_t expanded[] = {0, 32768, 65535, 0, 65535, 16384};
+  for (int y = 0; y < kH; ++y) {
+    auto* row = reinterpret_cast<uint16_t*>(input->data[0] + y * input->linesize[0]);
+    for (int i = 0; i < kW * 3; ++i) {
+      row[i] = codes[i % 6];
+    }
+  }
+  FormatConverter converter(kW, kH, output->width, output->height, AV_PIX_FMT_RGB48LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_RGB, AVCOL_RANGE_MPEG, ConversionFit::Native, NONE, SWS_BILINEAR, true);
+  for (auto range : {AVCOL_RANGE_MPEG, AVCOL_RANGE_JPEG, AVCOL_RANGE_MPEG}) {
+    input->color_range = range;
+    converter(input.get(), output.get());
+    hdr_metadata::validate_hdr_converted_frame("RGB test", *output);
+    const auto* expected = range == AVCOL_RANGE_MPEG ? expanded : codes;
+    for (int y = 0; y < output->height; ++y) {
+      const auto* row = reinterpret_cast<const uint16_t*>(output->data[0] + y * output->linesize[0]);
+      for (int i = 0; i < output->width * 3; ++i) {
+        const bool content = y >= 1 && y <= kH && i >= 6 && i < 6 + kW * 3;
+        if (row[i] != (content ? expected[i % 6] : 0)) {
+          return fail("RGB range switch must expand limited codes once and preserve full-range samples and padding");
+        }
+      }
+    }
+  }
+
+  // Scaling a narrow-range 10-bit planar RGB source also needs expansion.
+  // Allow one input code for swscale's intermediate bit-depth conversion.
+  av_frame_unref(input.get());
+  input->format = AV_PIX_FMT_GBRP10LE;
+  input->width = kW;
+  input->height = kH;
+  input->color_range = AVCOL_RANGE_MPEG;
+  input->colorspace = AVCOL_SPC_RGB;
+  input->color_primaries = AVCOL_PRI_BT2020;
+  input->color_trc = AVCOL_TRC_ARIB_STD_B67;
+  if (av_frame_get_buffer(input.get(), 32) < 0) {
+    return fail("limited GBR buffers");
+  }
+  constexpr uint16_t gbr[] = {502, 940, 64};
+  for (int plane = 0; plane < 3; ++plane) {
+    for (int y = 0; y < kH; ++y) {
+      std::fill_n(reinterpret_cast<uint16_t*>(input->data[plane] + y * input->linesize[plane]), kW, gbr[plane]);
+    }
+  }
+  FormatConverter stretch(kW, kH, output->width, output->height, AV_PIX_FMT_GBRP10LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_RGB, AVCOL_RANGE_MPEG, ConversionFit::Stretch, NONE, SWS_BILINEAR, true);
+  stretch(input.get(), output.get());
+  hdr_metadata::validate_hdr_converted_frame("GBR test", *output);
+  for (int y = 0; y < output->height; ++y) {
+    const auto* row = reinterpret_cast<const uint16_t*>(output->data[0] + y * output->linesize[0]);
+    for (int i = 0; i < output->width * 3; ++i) {
+      if (std::abs(row[i] - expanded[i % 3]) > 75) {
+        return fail("stretched limited 10-bit GBR must cover the full RGB48 range");
+      }
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_limited_bt709_display() {
   const auto deleter = [](AVFrame* frame) { av_frame_free(&frame); };
   const std::unique_ptr<AVFrame, decltype(deleter)> input(av_frame_alloc(), deleter), output(av_frame_alloc(), deleter);
@@ -387,7 +462,7 @@ int main() {
   av_freep(&wrong->data[0]);
   av_frame_free(&wrong);
 
-  if (test_limited_bt709_display() != EXIT_SUCCESS || test_jpeg_matrix_srgb() != EXIT_SUCCESS || test_bt2111_main_bars_through_converter() != EXIT_SUCCESS) {
+  if (test_limited_rgb48() != EXIT_SUCCESS || test_limited_bt709_display() != EXIT_SUCCESS || test_jpeg_matrix_srgb() != EXIT_SUCCESS || test_bt2111_main_bars_through_converter() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
 

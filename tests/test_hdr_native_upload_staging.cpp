@@ -1,8 +1,3 @@
-#include "difference_view.h"
-#include "hdr_color.h"
-#include "hdr_native_fp16_upload.h"
-#include "hdr_native_upload_staging.h"
-#include "row_workers.h"
 #include <SDL3/SDL_rect.h>
 #include <algorithm>
 #include <chrono>
@@ -11,6 +6,12 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <vector>
+#include "difference_view.h"
+#include "hdr_color.h"
+#include "hdr_native_fp16_upload.h"
+#include "hdr_native_upload_staging.h"
+#include "row_workers.h"
+#include "split_texture_upload_cache.h"
 
 extern "C" {
 #include <libavutil/frame.h>
@@ -50,10 +51,10 @@ struct Frame {
 };
 
 struct UploadCtxHolder {
-  RowWorkers workers{1};
+  RowWorkers workers;
   hdr_color::SdrUploadLut lut;
   hdr_native_fp16_upload::UploadContext ctx;
-  UploadCtxHolder() {
+  explicit UploadCtxHolder(int threads = 1) : workers(threads) {
     ctx.diff_mode = difference_view::Mode::AbsLinear;
     ctx.diff_luma_only = true;
     ctx.sdr_lut = &lut;
@@ -173,6 +174,88 @@ void test_production_upload_fixture(const int w, const int h, const AVColorTrans
   for (const bool tight : {false, true}) {
     const auto produced = production_texture_upload_checked(owner, w, h, left.av, roi, texture_destination, tight, holder.ctx, difference ? &right.av : nullptr, false);
     verify_production_upload_view(produced, canvas_ref, w, roi, texture_destination, tight);
+  }
+}
+
+void test_split_uploads() {
+  using namespace hdr_native_fp16_upload;
+  constexpr int w = 267, h = 47;
+  Frame left(w + 3, h, AVCOL_TRC_SMPTE2084);
+  Frame right(w + 5, h, AVCOL_TRC_ARIB_STD_B67);
+  left.av.width = right.av.width = w;  // Different pitches and non-vector-aligned splits.
+  UploadCtxHolder holder(3);
+  StagingBuffer combined, reference;
+  for (int pass = 0; pass < 3; ++pass) {
+    if (pass == 1) {
+      left.av.color_trc = AVCOL_TRC_BT709;
+      right.av.color_trc = AVCOL_TRC_IEC61966_2_1;
+      left.av.color_primaries = right.av.color_primaries = AVCOL_PRI_BT709;
+    } else if (pass == 2) {
+      left.av.color_trc = AVCOL_TRC_SMPTE170M;
+      left.av.color_primaries = AVCOL_PRI_SMPTE170M;
+      right.av.color_trc = AVCOL_TRC_SMPTE2084;
+      right.av.color_primaries = AVCOL_PRI_BT2020;
+    }
+    for (bool difference : {false, true}) {
+      for (int split : {1, 127, 128, 129, w - 1}) {
+        const int pitch = w * 4 + 12;  // 16-bit lanes, including padding.
+        std::vector<uint16_t> output(pitch * h, kTestStagingSentinel);
+        convert_split(left.av, right.av, split, output.data(), pitch * sizeof(uint16_t), holder.ctx, difference);
+        const SDL_Rect full{0, 0, w, h};
+        stage_region(reference, w, h, left.av, {0, 0, split, h}, false, holder.ctx);
+        const auto ref = stage_region(reference, w, h, right.av, {split, 0, w - split, h}, false, holder.ctx, difference ? &left.av : nullptr);
+        verify_sdl_upload_rows(output.data(), pitch * sizeof(uint16_t), ref.buffer_base, w, full);
+        for (int y = 0; y < h; ++y) {
+          for (int i = w * 4; i < pitch; ++i) {
+            check(output[y * pitch + i] == kTestStagingSentinel, "HDR split overwrote row padding");
+          }
+        }
+      }
+    }
+  }
+
+  // Include one-column moves, reversals, a frame change on just one side and a swap.
+  left.av.color_trc = AVCOL_TRC_ARIB_STD_B67;
+  left.av.color_primaries = AVCOL_PRI_BT2020;
+  for (bool tight : {false, true}) {
+    SplitTextureUploadCache cache;
+    cache.reset(w);
+    std::vector<uint16_t> texture(w * h * 4, kTestStagingSentinel);
+    const AVFrame* l = &left.av;
+    const AVFrame* r = &right.av;
+    std::string left_key = "0:0";
+    for (int split : {0, 128, 129, 128, 128, 130, 131, w, 37, 0}) {
+      if (split == 130) {
+        left.pixels[0] ^= 0xffff;
+        left_key = "1:0";
+      }
+      if (split == 37) {
+        std::swap(l, r);
+      }
+      cache.set_frames(l, left_key, r, "0:0");
+      const auto copy = [&](const AVFrame& frame, int begin, int end) {
+        const SDL_Rect roi{begin, 0, end - begin, h};
+        const auto upload = prepare_texture_upload(combined, w, h, frame, roi, roi, tight, holder.ctx).sdl;
+        for (int y = 0; y < h; ++y) {
+          std::copy_n(upload.pixels + y * (upload.pitch_bytes / 2), 4 * roi.w, texture.data() + (y * w + begin) * 4);
+        }
+      };
+      if (cache.needs_left_upload(split)) {
+        copy(*l, cache.left_valid_end(), split);
+        cache.left_uploaded(split);
+      }
+      if (cache.needs_right_upload(split)) {
+        copy(*r, split, cache.right_valid_start());
+        cache.right_uploaded(split);
+      }
+      if (split > 0) {
+        stage_region(reference, w, h, *l, {0, 0, split, h}, false, holder.ctx);
+      }
+      if (split < w) {
+        stage_region(reference, w, h, *r, {split, 0, w - split, h}, false, holder.ctx);
+      }
+      check(std::equal(texture.begin(), texture.end(), reference.data.get()), "HDR strips must match full redraws");
+    }
   }
 }
 
@@ -336,6 +419,7 @@ int main() {
     hdr_color::ensure_pq_rgb48_lut_initialized();
     hdr_color::ensure_hlg_rgb48_lut_initialized();
     test_fp16_halved_offset_regression_on_fresh_buffer();
+    test_split_uploads();
     test_small_canvas_stacked_upload_boundary();
     test_pixel_equivalence();
     test_fresh_tight_right_split_capacity();

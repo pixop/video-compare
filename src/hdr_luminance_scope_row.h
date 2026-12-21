@@ -24,16 +24,12 @@ SampleBounds sample_bounds_for_horizon(const hdr_luminance_waveform::WaveformHor
 
 float hlg_scene_luminance_to_display_nits(float y_scene);
 
+// Rows and columns must come from sample_bounds_for_horizon (already clipped to valid content).
 struct RowScanContext {
   const uint8_t* base{nullptr};
   int linesize{0};
   int bounds_x0{0};
   int bounds_x1{0};
-  ConversionFit fit{ConversionFit::Stretch};
-  int frame_w{0};
-  int frame_h{0};
-  int content_w{0};
-  int content_h{0};
   AVColorTransferCharacteristic trc{AVCOL_TRC_UNSPECIFIED};
   const float* rgb_lut{nullptr};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
@@ -65,27 +61,17 @@ inline void visit_row_display_y_nits(const RowScanContext& ctx, const int row_y,
       const int count = std::min(detail::kHlgLuminanceBatchSize, ctx.bounds_x1 - x);
       detail::hlg_scene_luminance_batch(ctx.rgb_lut, row + x * 3, count, luminance);
       for (int i = 0; i < count; ++i) {
-        const int sx = x + i;
-        if (!hdr_luminance_waveform::is_sampleable_canvas_pixel(ctx.fit, ctx.frame_w, ctx.frame_h, ctx.content_w, ctx.content_h, sx, row_y)) {
-          continue;
-        }
-        visit(sx, hlg_scene_luminance_to_display_nits(luminance[i]));
+        visit(x + i, hlg_scene_luminance_to_display_nits(luminance[i]));
       }
     }
   } else if (ctx.rgb_lut) {
     const float* lut = ctx.rgb_lut;
     for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
-      if (!hdr_luminance_waveform::is_sampleable_canvas_pixel(ctx.fit, ctx.frame_w, ctx.frame_h, ctx.content_w, ctx.content_h, x, row_y)) {
-        continue;
-      }
       const uint16_t* pixel = row + x * 3;
       visit(x, hdr_color::bt2020_photometric_luminance_nits(lut[pixel[0]], lut[pixel[1]], lut[pixel[2]]));
     }
   } else {
     for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
-      if (!hdr_luminance_waveform::is_sampleable_canvas_pixel(ctx.fit, ctx.frame_w, ctx.frame_h, ctx.content_w, ctx.content_h, x, row_y)) {
-        continue;
-      }
       const uint16_t* pixel = row + x * 3;
       const auto photometry = hdr_color::hdr_rgb48_pixel_photometry(pixel[0], pixel[1], pixel[2], ctx.trc, hdr_color::kHlgReferencePeakNits, ctx.sdr_white_nits, ctx.primaries);
       visit(x, photometry.y_bt2020_nits);

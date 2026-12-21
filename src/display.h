@@ -12,11 +12,12 @@
 #include <utility>
 #include <vector>
 #include "conversion_geometry.h"
-#include "hdr_color.h"
-#include "hdr_output.h"
-#include "difference_view.h"
 #include "core_types.h"
+#include "difference_view.h"
 #include "font_selection.h"
+#include "hdr_color.h"
+#include "hdr_native_fp16_upload.h"
+#include "hdr_output.h"
 #include "hud_text_cache.h"
 #include "row_workers.h"
 #include "scope_window.h"
@@ -305,8 +306,7 @@ class Display {
   SDL_Cursor* selection_mode_cursor_;
   uint8_t* diff_buffer_{nullptr};
   uint32_t* left_buffer_{nullptr};
-  std::unique_ptr<uint16_t[]> hdr_upload_buffer_;
-  size_t hdr_upload_buffer_capacity_{0};
+  hdr_native_fp16_upload::StagingBuffer hdr_staging_;
   hdr_color::SdrUploadLut sdr_hdr_upload_lut_;
   uint32_t* right_buffer_{nullptr};
   std::array<uint8_t*, 3> diff_planes_;
@@ -337,9 +337,8 @@ class Display {
 
   SDL_Window* window_;
   SDL_Renderer* renderer_;
-  SDL_Texture* video_texture_linear_{nullptr};
-  SDL_Texture* video_texture_nn_{nullptr};
-  SDL_Texture* cached_split_texture_{nullptr};
+  SDL_Texture* video_texture_{nullptr};
+  bool split_cache_active_{false};
   SplitTextureUploadCache split_texture_upload_cache_;
   std::vector<SDL_Rect> progress_bright_rects_;
   std::vector<SDL_Rect> progress_dark_rects_;
@@ -401,12 +400,10 @@ class Display {
   void set_fullscreen(bool fullscreen);
   void resize_window_for_mode_switch();
   void handle_window_resize(bool reset_forced_size_guard = false, bool force_layout_refresh = false);
-  void recreate_video_textures_for_current_mode();
+  void recreate_video_texture_for_current_mode();
 
   void convert_to_packed_10_bpc(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, std::array<uint32_t*, 3> out_planes, std::array<size_t, 3> out_pitches, const SDL_Rect& roi);
-  void upload_native_hdr_region(const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect, const AVFrame* subtract_from = nullptr);
-  void convert_hdr_region(const AVFrame& frame, uint16_t* output, int pitch, const SDL_Rect& roi, bool tight_roi_buffer = false);
-  void render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, int pitch, const SDL_Rect& roi, bool tight_roi_buffer = false);
+  void upload_native_hdr_video(const AVFrame& left, const AVFrame& right, const SDL_Rect& left_roi, const SDL_Rect& right_roi, const SDL_Rect& right_destination);
   bool reject_native_hdr_scope(const ScopeWindow::Type type);
 
   void update_difference(std::array<uint8_t*, 3> planes_left, std::array<size_t, 3> pitches_left, std::array<uint8_t*, 3> planes_right, std::array<size_t, 3> pitches_right, int split_x);
@@ -444,7 +441,7 @@ class Display {
 
   SDL_Surface* render_text_with_fallback(const std::string& text);
 
-  SDL_Texture* get_video_texture() const;
+  void apply_video_texture_filter();
   void update_texture(const SDL_Rect* rect, const void* pixels, int pitch, const std::string& message);
 
   int round_and_clamp(const float value);

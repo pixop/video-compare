@@ -51,6 +51,7 @@ float hlg_signal_to_display_nits(float signal, float hlg_reference_peak_nits = k
 float hlg_rgb48_full_range_sample_to_signal(uint16_t sample);
 
 // BT.2100-3 Table 5: inverse OETF per channel, then one OOTF gain peak * Y_scene^(gamma-1) on RGB.
+std::array<float, 3> hlg_relative_rgb_to_display_nits(float rs, float gs, float bs, float hlg_reference_peak_nits);
 std::array<float, 3> hlg_rgb48_pixel_to_display_linear_nits(uint16_t r, uint16_t g, uint16_t b, float hlg_reference_peak_nits = kHlgReferencePeakNits);
 std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float hlg_reference_peak_nits = kHlgReferencePeakNits,
                                                                float sdr_white_nits = kDefaultSdrWhiteNits, AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED);

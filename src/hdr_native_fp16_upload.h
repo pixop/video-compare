@@ -45,18 +45,20 @@ struct TextureUpload {
   int pitch_bytes{0};
 };
 
+// Fill an entire split view, including when SDL pads the destination rows.
+void convert_split(const AVFrame& left, const AVFrame& right, int split_x, uint16_t* output, int pitch_bytes, const UploadContext& ctx, bool difference);
+
 struct PreparedTextureUpload {
   UploadView staged;
   TextureUpload sdl;
 };
 
-// Staging conversion plus SDL upload arguments (Display::upload_native_hdr_region uses this).
+// Staging conversion plus SDL upload arguments (Display::upload_native_hdr_video uses this).
 PreparedTextureUpload prepare_texture_upload(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect, bool tight_roi,
                                              const UploadContext& ctx, const AVFrame* subtract_from = nullptr);
 
-void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx);
-
-void render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx);
+// A locked rectangle starts at its first pixel, even if its pitch includes padding.
+void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx, const AVFrame* subtract_from = nullptr);
 
 // Production upload staging: grow-only buffer, conversion, SDL upload pointer/pitch.
 UploadView stage_region(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, bool tight_roi, const UploadContext& ctx,

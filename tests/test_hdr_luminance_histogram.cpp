@@ -143,8 +143,23 @@ int test_bin_boundaries() {
       return fail("interior bin mismatch at " + std::to_string(b));
     }
   }
-  if (hdr_luminance_histogram::bin_index_for_display_nits(0.0F) != 0) {
-    return fail("black bin");
+  for (float nits : {-1.0F, -0.0F, 0.0F}) {
+    if (hdr_luminance_histogram::bin_index_for_display_nits(nits) != 0) {
+      return fail("black bin");
+    }
+  }
+  // Check both ends of each coarse lookup bucket against the sorted thresholds.
+  for (int exponent = -20; exponent <= 14; ++exponent) {
+    for (int fraction = 32; fraction < 64; ++fraction) {
+      const float first = std::ldexp(static_cast<float>(fraction), exponent - 5);
+      const float last = std::nextafter(std::ldexp(static_cast<float>(fraction + 1), exponent - 5), 0.0F);
+      for (float nits : {first, last}) {
+        const int expected = static_cast<int>(std::upper_bound(mins.begin(), mins.end(), nits) - mins.begin()) - 1;
+        if (hdr_luminance_histogram::bin_index_for_display_nits(nits) != expected) {
+          return fail("lookup bucket must agree with exact threshold search");
+        }
+      }
+    }
   }
   if (hdr_luminance_histogram::bin_index_for_display_nits(10000.0F) != 255) {
     return fail("10k bin");
@@ -569,6 +584,15 @@ int test_parallel_invalid_and_padded_inputs() {
   hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*frame.frame, empty_horizon, ConversionFit::Stretch, 32, 32, AVCOL_TRC_SMPTE2084, clipped, 4);
   if (clipped.valid_total != 0 || !dispatch_slots_are(0)) {
     return fail("empty clipped intersection must yield zero valid samples without dispatch");
+  }
+  const hdr_luminance_waveform::WaveformHorizon oversized{-3, -2, 40, 35, true};
+  for (auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_BT709}) {
+    hdr_luminance_histogram::PaneHistogram expected;
+    hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*frame.frame, horizon, ConversionFit::Stretch, 32, 32, trc, expected);
+    hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*frame.frame, oversized, ConversionFit::Stretch, 32, 32, trc, clipped, 4);
+    if (clipped.valid_total != 32 * 32 || !pane_histograms_equal(expected, clipped)) {
+      return fail("clip custom horizons to the frame before row dispatch");
+    }
   }
   uint8_t* saved_plane = frame.frame->data[0];
   frame.frame->data[0] = nullptr;

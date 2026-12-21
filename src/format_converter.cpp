@@ -1,4 +1,5 @@
 #include "format_converter.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <stdexcept>
@@ -7,6 +8,7 @@
 #include "frame_metadata.h"
 extern "C" {
 #include "libavutil/imgutils.h"
+#include "libavutil/intreadwrite.h"
 #include "libavutil/mem.h"
 #include "libavutil/pixdesc.h"
 }
@@ -36,6 +38,23 @@ inline int get_sws_colorspace(const AVColorSpace color_space) {
 
 inline int get_sws_range(const AVColorRange color_range) {
   return color_range == AVCOL_RANGE_JPEG ? 1 : 0;
+}
+
+// sws_scale can copy limited RGB codes unchanged even when asked for full
+// range. Expand the nominal 16..235 interval in the RGB48 output domain,
+// before any transfer function is applied. Use unsigned math for the product.
+static void expand_limited_rgb48(AVFrame& frame, const ContentRect& content) {
+  constexpr int black = 16 << 8;
+  constexpr int white = 235 << 8;
+  constexpr unsigned span = white - black;
+  for (int y = 0; y < content.height; ++y) {
+    auto* sample = frame.data[0] + static_cast<ptrdiff_t>(content.y + y) * frame.linesize[0] + content.x * 6;
+    for (int i = 0; i < content.width * 3; ++i, sample += 2) {
+      const int code = AV_RL16(sample);
+      const unsigned offset = std::min(white, std::max(black, code)) - black;
+      AV_WL16(sample, (offset * 65535U + span / 2) / span);
+    }
+  }
 }
 
 FormatConverter::FormatConverter(const size_t src_width,
@@ -148,7 +167,11 @@ void FormatConverter::init() {
   }
 
   const int sws_color_space = get_sws_colorspace(src_color_space_);
-  const int sws_src_range = get_sws_range(src_color_range_);
+  // For limited RGB ask swscale to preserve the codes, so the explicit
+  // expansion below is applied exactly once even across FFmpeg versions.
+  const auto* desc = av_pix_fmt_desc_get(src_pixel_format_);
+  expand_limited_rgb_ = hdr_force_full_range_rgb_output_ && dest_pixel_format_ == AV_PIX_FMT_RGB48LE && src_color_range_ == AVCOL_RANGE_MPEG && desc && (desc->flags & AV_PIX_FMT_FLAG_RGB);
+  const int sws_src_range = expand_limited_rgb_ ? 1 : get_sws_range(src_color_range_);
   const int sws_dst_range = hdr_force_full_range_rgb_output_ ? 1 : sws_src_range;
   const int* yuv2rgb_coeffs = sws_getCoefficients(sws_color_space);
 
@@ -239,8 +262,14 @@ void FormatConverter::operator()(AVFrame* src, AVFrame* dst) {
 
   bool used_scratch = false;
 
+  const ContentRect content = content_rect_in_canvas(conversion_fit_, static_cast<int>(dest_width_), static_cast<int>(dest_height_), static_cast<int>(src_width_), static_cast<int>(src_height_));
+  const auto scale_into = [&](uint8_t** planes, const int* strides) {
+    const int rows = sws_scale(conversion_context_, src->data, src->linesize, 0, static_cast<int>(src_height_), planes, strides);
+    if (hdr_force_full_range_rgb_output_ && rows != content.height) {
+      throw ffmpeg::Error{"Incomplete native HDR RGB conversion"};
+    }
+  };
   if (conversion_fit_ == ConversionFit::Native) {
-    const ContentRect content = content_rect_in_canvas(conversion_fit_, static_cast<int>(dest_width_), static_cast<int>(dest_height_), static_cast<int>(src_width_), static_cast<int>(src_height_));
     const bool has_padding = (content.x != 0) || (content.y != 0) || (content.width != static_cast<int>(dest_width_)) || (content.height != static_cast<int>(dest_height_));
 
     if (has_padding) {
@@ -258,7 +287,7 @@ void FormatConverter::operator()(AVFrame* src, AVFrame* dst) {
         uint8_t* scratch_planes[4] = {native_scratch_, nullptr, nullptr, nullptr};
         int scratch_linesizes[4] = {native_scratch_linesize_, 0, 0, 0};
 
-        sws_scale(conversion_context_, src->data, src->linesize, 0, static_cast<int>(src_height_), scratch_planes, scratch_linesizes);
+        scale_into(scratch_planes, scratch_linesizes);
 
         const int row_bytes = content.width * bpp;
         for (int y = 0; y < content.height; ++y) {
@@ -277,17 +306,16 @@ void FormatConverter::operator()(AVFrame* src, AVFrame* dst) {
   }
 
   if (!used_scratch) {
-    sws_scale(conversion_context_,
-              // Source
-              src->data, src->linesize, 0, static_cast<int>(src_height_),
-              // Destination
-              dst_planes, dst_linesizes);
+    scale_into(dst_planes, dst_linesizes);
   }
 
   dst->format = dest_pixel_format();
   dst->width = static_cast<int>(dest_width());
   dst->height = static_cast<int>(dest_height());
   if (hdr_force_full_range_rgb_output_) {
+    if (expand_limited_rgb_) {
+      expand_limited_rgb48(*dst, content);
+    }
     dst->color_range = AVCOL_RANGE_JPEG;
     dst->colorspace = src->colorspace;
     dst->color_primaries = src->color_primaries;

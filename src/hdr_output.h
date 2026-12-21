@@ -1,6 +1,7 @@
 #pragma once
 
 #include <SDL3/SDL.h>
+#include <cstdint>
 #include <string>
 
 namespace hdr_output {
@@ -14,6 +15,30 @@ struct NativeHdrStatus {
 
   bool display_output_may_clip() const { return !display_hdr_enabled; }
 };
+
+// SDL multiplies the requested draw scale by the renderer SDR white point.
+// Video and magnifier pixels already carry absolute scRGB levels. HUD draws
+// use the default scale so they follow the user's SDR brightness setting.
+inline float native_video_color_scale(float sdr_white_level) {
+  return sdr_white_level > 0.0F ? 1.0F / sdr_white_level : 1.0F;
+}
+
+// SDL owns this write-only rectangle. Fill every pixel before unlocking.
+// Only the main thread calls SDL. The synchronous row jobs may write pixels.
+template <typename Write>
+bool try_write_fp16_texture(SDL_Texture* texture, const SDL_Rect& destination, Write write) {
+  void* pixels = nullptr;
+  int pitch = 0;
+  if (!SDL_LockTexture(texture, &destination, &pixels, &pitch)) {
+    return false;
+  }
+  struct Unlock {
+    SDL_Texture* texture;
+    ~Unlock() { SDL_UnlockTexture(texture); }
+  } unlock{texture};
+  write(static_cast<uint16_t*>(pixels), pitch);
+  return true;
+}
 
 constexpr const char* kNativeHdrDisplayInactiveWarning = "HDR/EDR disabled on current display; output may clip";
 

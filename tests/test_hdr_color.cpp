@@ -1,10 +1,11 @@
-#include "hdr_color.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
 #include <vector>
+#include "hdr_color.h"
 
 namespace {
 
@@ -209,6 +210,32 @@ float half_value(const uint16_t bits) {
   return bits & 0x8000U ? -magnitude : magnitude;
 }
 
+int test_half_truncation() {
+  using hdr_color::float_to_fp16;
+  for (unsigned bits = 0; bits < 0x7c00; ++bits) {
+    const float exact = half_value(bits);
+    const float upper = std::nextafter(half_value(bits + 1), 0.0F);
+    for (float value : {exact, upper}) {
+      if (float_to_fp16(value) != bits || float_to_fp16(-value) != (bits | 0x8000U)) {
+        return fail("signed binary16 truncation at " + std::to_string(bits));
+      }
+    }
+  }
+  // Clang -ffast-math can discard a literal NaN at the call site. Load
+  // binary32 payloads at runtime to exercise the actual conversion.
+  const volatile uint32_t inputs[] = {0x47800000U, 0xc7800000U, 0x7f800000U, 0xff800000U, 0x7fc00000U, 0xffc00001U};
+  const uint16_t expected[] = {0x7c00U, 0xfc00U, 0x7c00U, 0xfc00U, 0x7e00U, 0x7e00U};
+  for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
+    const uint32_t bits = inputs[i];
+    float value;
+    std::memcpy(&value, &bits, sizeof(value));
+    if (float_to_fp16(value) != expected[i]) {
+      return fail("binary16 overflow, infinity or NaN");
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_optimized_hdr_upload() {
   using namespace hdr_color;
   if (select_hdr_upload_row(AVCOL_TRC_BT709) || select_hdr_upload_row(AVCOL_TRC_IEC61966_2_1) ||
@@ -356,6 +383,7 @@ int main() {
     int (*fn)();
   } cases[] = {
       {"pq_reference", test_pq_reference_luminance},
+      {"half_truncation", test_half_truncation},
       {"optimized_hdr_upload", test_optimized_hdr_upload},
       {"sdr_upload_lut", test_sdr_upload_lut},
       {"scrgb_neutrals", test_scrgb_neutrals_windows},

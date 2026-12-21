@@ -52,6 +52,7 @@ class FormatConverter : public SideAware {
   const AVPixelFormat dest_pixel_format_;
   const ConversionFit conversion_fit_;
   const bool hdr_force_full_range_rgb_output_;
+  bool expand_limited_rgb_{false};
 
   AVColorSpace src_color_space_;
   AVColorRange src_color_range_;

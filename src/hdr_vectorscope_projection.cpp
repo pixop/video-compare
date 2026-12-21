@@ -2,7 +2,8 @@
 
 #include <algorithm>
 
-namespace hdr_vectorscope::projection {
+namespace hdr_vectorscope {
+namespace projection {
 
 namespace {
 
@@ -48,4 +49,5 @@ void rgb48_native_indices_batch(const uint16_t* pixel, const int count, int* ind
   }
 }
 
-}  // namespace hdr_vectorscope::projection
+}  // namespace projection
+}  // namespace hdr_vectorscope

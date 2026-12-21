@@ -1,5 +1,7 @@
 # SDL3 HDR review follow-up (base ff4b8f99, merged PR #177)
 
+> This audit records the earlier implementation. The [playback review](benchmark_hdr_playback.md) covers the current direct texture uploads, staging fallback and updated measurements.
+
 Worktree: orchestrator-managed on `feature/sdl3-hdr` parent `ff4b8f99e291521db5991d96c8ec51d81368e91a`.
 
 All timings below are **synthetic CPU** on Linux (g++ `-Ofast`, SDL **3.4.20** prefix) unless labeled otherwise. **Native HDR GPU/playback** on macOS Metal / Windows D3D11 is **not measured here**.

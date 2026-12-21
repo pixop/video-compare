@@ -955,6 +955,8 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
     // only consumes events with a non-zero id that matches an open scope.
     // windowID 0 is the case we need to prove is accepted.
     std::fprintf(stderr, "event-injection: first SDL window id=%u; injecting renderer reset followed by Tab with windowID=0\n", existing_window_id);
+    // Change sampling on both sides of a reset to exercise the recreated texture.
+    push_keydown(SDLK_T, SDL_SCANCODE_T, 0);
     // Simulate SDL notifying us that GPU textures have been lost. The next
     // input event must still be handled after rebuilding display resources.
     SDL_Event reset_event{};
@@ -965,6 +967,7 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
       std::fprintf(stderr, "FAIL injecting SDL_RENDER_DEVICE_RESET: %s\n", SDL_GetError());
     }
     sleep_ms(200);
+    push_keydown(SDLK_T, SDL_SCANCODE_T, 0);
     push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
     sleep_ms(300);
   } else if (scenario == Scenario::Seek) {
@@ -1599,7 +1602,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   if (scenario == Scenario::HighDpiInput) {
     std::printf("PASS high-DPI input retains unscaled SDL window mouse coordinates\n");
   } else if (scenario == Scenario::EventInjection) {
-    if (events_pushed.load() < 3) {
+    if (events_pushed.load() < 5 || output.find("Video texture filter set to 'BILINEAR'") == std::string::npos || output.find("Video texture filter set to 'NEAREST NEIGHBOR'") == std::string::npos) {
       std::fprintf(stderr, "FAIL render-reset event injection was incomplete\n");
       exit_code = EXIT_FAILURE;
     }
