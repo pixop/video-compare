@@ -52,8 +52,10 @@ static const SDL_Color TARGET_COLOR = {200, 200, 140, 0};
 static const SDL_Color ZOOM_COLOR = {255, 165, 0, 0};
 static const SDL_Color PLAYBACK_SPEED_COLOR = {0, 192, 160, 0};
 static const SDL_Color BUFFER_COLOR = {160, 225, 192, 0};
-static const int BACKGROUND_ALPHA = 100;
-// HDR highlights are much brighter than the HUD; let only about 4% through the panels.
+static constexpr Uint8 SDR_OVERLAY_BACKGROUND_ALPHA = 100;
+static constexpr Uint8 SDR_PANEL_BACKGROUND_ALPHA = 150;
+static constexpr Uint8 SDR_EMPHASIS_BACKGROUND_ALPHA = 200;
+// Let only about 4% of HDR highlights through the HUD.
 static constexpr Uint8 HDR_OVERLAY_BACKGROUND_ALPHA = 245;
 
 static const int MOUSE_WHEEL_SCROLL_STEPS_TO_DOUBLE = 12;
@@ -71,6 +73,10 @@ static const int HELP_TEXT_HORIZONTAL_MARGIN = 26;
 
 static const int MIN_WINDOW_WIDTH = 4;
 static const int MIN_WINDOW_HEIGHT = 1;
+
+static constexpr Uint8 overlay_background_alpha(bool native_hdr, Uint8 sdr_alpha = SDR_OVERLAY_BACKGROUND_ALPHA) {
+  return native_hdr ? HDR_OVERLAY_BACKGROUND_ALPHA : sdr_alpha;
+}
 
 auto frame_deleter = [](AVFrame* frame) {
   av_freep(&frame->data[0]);
@@ -1695,6 +1701,8 @@ void Display::render_text(const int x, const int y, SDL_Texture* texture, const 
 
 void Display::render_progress_dots(const float position, const float progress, const bool is_top) {
   if (duration_ > 0) {
+    const Uint8 bright_alpha = overlay_background_alpha(native_hdr_, SDR_PANEL_BACKGROUND_ALPHA);
+    const Uint8 dark_alpha = overlay_background_alpha(native_hdr_);
     const float dot_size = 2.f;
 
     const int dot_width = std::max(1, static_cast<int>(std::round(drawable_to_window_width_factor_ * dot_size)));
@@ -1709,9 +1717,9 @@ void Display::render_progress_dots(const float position, const float progress, c
       // Preserve original rasterization for degenerate or driver-rendered lines.
       for (int x = 0; x < x_position; ++x) {
         if (x % (2 * dot_width) < dot_width) {
-          SDL_SetRenderDrawColor(renderer_, POSITION_COLOR.r, POSITION_COLOR.g, POSITION_COLOR.b, BACKGROUND_ALPHA * 3 / 2);
+          SDL_SetRenderDrawColor(renderer_, POSITION_COLOR.r, POSITION_COLOR.g, POSITION_COLOR.b, bright_alpha);
         } else {
-          SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA);
+          SDL_SetRenderDrawColor(renderer_, 0, 0, 0, dark_alpha);
         }
         SDL_RenderLine(renderer_, static_cast<float>(x), static_cast<float>(y_offset), static_cast<float>(x), static_cast<float>(y_offset + dot_height - 1));
       }
@@ -1725,13 +1733,13 @@ void Display::render_progress_dots(const float position, const float progress, c
       };
       progress_dots::build_rects(x_position, drawable_width_, dot_width, dot_height, y_offset, progress_bright_rects_, progress_dark_rects_);
       if (!progress_bright_rects_.empty()) {
-        SDL_SetRenderDrawColor(renderer_, POSITION_COLOR.r, POSITION_COLOR.g, POSITION_COLOR.b, BACKGROUND_ALPHA * 3 / 2);
+        SDL_SetRenderDrawColor(renderer_, POSITION_COLOR.r, POSITION_COLOR.g, POSITION_COLOR.b, bright_alpha);
         std::vector<SDL_FRect> bright_frects;
         rects_to_frects(progress_bright_rects_, bright_frects);
         SDL_RenderFillRects(renderer_, bright_frects.data(), static_cast<int>(bright_frects.size()));
       }
       if (!progress_dark_rects_.empty()) {
-        SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA);
+        SDL_SetRenderDrawColor(renderer_, 0, 0, 0, dark_alpha);
         std::vector<SDL_FRect> dark_frects;
         rects_to_frects(progress_dark_rects_, dark_frects);
         SDL_RenderFillRects(renderer_, dark_frects.data(), static_cast<int>(dark_frects.size()));
@@ -1739,7 +1747,7 @@ void Display::render_progress_dots(const float position, const float progress, c
     }
 
     // draw current frame
-    SDL_SetRenderDrawColor(renderer_, POSITION_COLOR.r, POSITION_COLOR.g, POSITION_COLOR.b, BACKGROUND_ALPHA * 2);
+    SDL_SetRenderDrawColor(renderer_, POSITION_COLOR.r, POSITION_COLOR.g, POSITION_COLOR.b, overlay_background_alpha(native_hdr_, SDR_EMPHASIS_BACKGROUND_ALPHA));
 
     const SDL_FRect current_frame_f = {static_cast<float>(x_position), static_cast<float>(is_top ? y_offset : y_offset - dot_height), static_cast<float>(x_progress - x_position), static_cast<float>(dot_height * 2)};
     SDL_RenderRect(renderer_, &current_frame_f);
@@ -2061,7 +2069,7 @@ std::string Display::compute_psnr(const float* left_plane, const float* right_pl
 
 void Display::render_help() {
   SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
-  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, native_hdr_ ? HDR_OVERLAY_BACKGROUND_ALPHA : BACKGROUND_ALPHA * 3 / 2);
+  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, overlay_background_alpha(native_hdr_, SDR_PANEL_BACKGROUND_ALPHA));
   SDL_RenderFillRect(renderer_, nullptr);
 
   float y = static_cast<float>(help_y_offset_);
@@ -2082,7 +2090,7 @@ void Display::render_metadata_overlay() {
   ensure_metadata_textures_current();
 
   SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
-  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, native_hdr_ ? HDR_OVERLAY_BACKGROUND_ALPHA : BACKGROUND_ALPHA * 3 / 2);
+  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, overlay_background_alpha(native_hdr_, SDR_PANEL_BACKGROUND_ALPHA));
   SDL_RenderFillRect(renderer_, nullptr);
 
   const float available_width = static_cast<float>(std::max(0, drawable_width_ - HELP_TEXT_HORIZONTAL_MARGIN * 2));
@@ -2927,7 +2935,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     const float right_progress = right_position + ffmpeg::frame_duration_in_secs(right_frame);
 
     // render background rectangles and text on top
-    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA);
+    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, overlay_background_alpha(native_hdr_));
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
 
     if (show_left_) {
@@ -2991,7 +2999,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       const int target_position_text_width = target_pos_text.width();
       const int target_position_text_height = target_pos_text.height();
 
-      SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA * 2);
+      SDL_SetRenderDrawColor(renderer_, 0, 0, 0, overlay_background_alpha(native_hdr_, SDR_EMPHASIS_BACKGROUND_ALPHA));
       render_text(drawable_width_ - line1_y_ - target_position_text_width, drawable_height_ - line1_y_ - target_position_text_height, target_position_text_texture, target_position_text_width, target_position_text_height, border_extension_,
                   false);
     }
@@ -3018,7 +3026,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     const int zoom_position_text_width = zoom_text.width();
     const int zoom_position_text_height = zoom_text.height();
 
-    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA * 2);
+    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, overlay_background_alpha(native_hdr_, SDR_EMPHASIS_BACKGROUND_ALPHA));
 
     int text_x = (mode_ == Mode::VStack) ? drawable_width_ - line1_y_ - zoom_position_text_width : line1_y_;
     int text_y = (mode_ == Mode::VStack) ? line1_y_ : drawable_height_ - line1_y_ - zoom_position_text_height;
@@ -3078,11 +3086,9 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
                  current_total_browsable_text_height + double_border_extension_};
 
     SDL_Color label_color = LOOP_OFF_LABEL_COLOR;
-    int label_alpha = BACKGROUND_ALPHA;
+    Uint8 label_alpha = overlay_background_alpha(native_hdr_);
 
     if (buffer_play_loop_mode_ != Display::Loop::Off) {
-      label_alpha *= 1.0 + sin(float(SDL_GetTicks()) / 180.0) * 0.6;
-
       switch (buffer_play_loop_mode_) {
         case Display::Loop::ForwardOnly:
           label_color = LOOP_FW_LABEL_COLOR;
@@ -3094,6 +3100,16 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
           break;
       }
 
+      const double pulse = sin(float(SDL_GetTicks()) / 180.0);
+      if (native_hdr_) {
+        // Pulse the tint so the background stays dark over bright highlights.
+        const double tint = 0.7 + 0.3 * pulse;
+        label_color.r *= tint;
+        label_color.g *= tint;
+        label_color.b *= tint;
+      } else {
+        label_alpha *= 1.0 + 0.6 * pulse;
+      }
       timer_based_update_performed_ = true;
     }
 
@@ -3127,9 +3143,10 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   }
   if (message_texture_ != nullptr) {
     std::chrono::milliseconds now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
-    const float keep_alpha = std::max(sqrtf(1.0F - (now - message_shown_at_).count() / 1000.0F / 4.0F), 0.0F);
+    const float keep_alpha = sqrtf(clamp_range(1.0F - (now - message_shown_at_).count() / 4000.0F, 0.0F, 1.0F));
 
-    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA * keep_alpha);
+    SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, overlay_background_alpha(native_hdr_) * keep_alpha);
     SDL_FRect fill_rect_f = {static_cast<float>(drawable_width_ / 2 - message_width_ / 2 - 2), static_cast<float>(drawable_height_ / 2 - message_height_ / 2 - 2), static_cast<float>(message_width_ + 4), static_cast<float>(message_height_ + 4)};
     SDL_RenderFillRect(renderer_, &fill_rect_f);
 
@@ -3221,7 +3238,8 @@ void Display::render_native_hdr_display_warning() {
   }
   const hdr_output::NativeHdrInactiveWarningLayout layout =
       hdr_output::layout_inactive_display_warning(drawable_width_, warning_text.width(), warning_text.height(), WARNING_HORIZONTAL_MARGIN);
-  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, BACKGROUND_ALPHA);
+  SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, HDR_OVERLAY_BACKGROUND_ALPHA);
   const SDL_FRect fill_rect_f{layout.fill_x, layout.fill_y, layout.fill_w, layout.fill_h};
   SDL_RenderFillRect(renderer_, &fill_rect_f);
   SDL_SetTextureAlphaMod(warning_text.texture(), SDL_ALPHA_OPAQUE);
