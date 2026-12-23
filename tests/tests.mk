@@ -120,6 +120,10 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	else \
 		echo "SKIP 10-bit HEVC seek synchronization (libx265 10-bit encoder unavailable)"; \
 	fi; \
+	echo "Running pipe-seek with a non-seekable left, right and inactive right input"; \
+	$$wrap ./$(integration_bin) pipe-seek pipe:0 "$$media/seek_marked_alt.ts" < "$$media/seek_marked.ts"; \
+	$$wrap ./$(integration_bin) pipe-seek "$$media/seek_marked_alt.ts" pipe:0 < "$$media/seek_marked.ts"; \
+	$$wrap ./$(integration_bin) pipe-seek "$$media/seek_marked_alt.ts" "$$media/seek_marked.ts" pipe:0 < "$$media/seek_marked.ts"; \
 	echo "Running tests/test_playback_keyframe with indexed GOP fixture"; \
 	./tests/test_playback_keyframe "$$media/seek_right_gop25.mp4"; \
 	echo "Running tests/test_demuxer_keyframe_seekable (pipe nonseekable gate)"; \

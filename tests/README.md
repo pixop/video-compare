@@ -25,6 +25,7 @@ Integration scenarios (one fresh process each):
 - `baseline`
 - `event-injection`
 - `seek`
+- `pipe-seek` — feeds MPEG-TS through FFmpeg's `pipe:0` on the left, right and inactive right. Checks that unsupported commands leave filters and frame history intact, then steps forward and resumes playback. Linux also checks the HUD warning and that no demuxer seek was attempted.
 - `seek-sync` — CPU-only, repeated absolute and relative seeks through the real app with independently encoded 25 fps marked pictures (different GOP lengths) in MPEG-TS, MP4 and Matroska. Reads the full-frame PNGs exported by the application and checks both source picture numbers, the copied timestamp, and seek movement. Steps past a keyframe, attempts a seek beyond EOF, then checks the retained picture and its successor. Also exercises 10-bit HEVC in Matroska when the FFmpeg CLI supports 10-bit x265.
 - `still-seek`
 - `sync-mismatch`

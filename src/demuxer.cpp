@@ -80,7 +80,11 @@ Demuxer::Demuxer(const Side& side, const std::string& demuxer_name, const std::s
   video_start_time_ = stream_start_ != AV_NOPTS_VALUE ? av_rescale_q(stream_start_, time_base_, AV_R_MICROSECONDS) : container_start_time();
   duration_ = stream_duration_ != AV_NOPTS_VALUE ? av_rescale_q(stream_duration_, time_base_, AV_R_MICROSECONDS) : (format_context_->duration != AV_NOPTS_VALUE ? format_context_->duration : 0);
 
-  keyframe_navigation_seekable_ = format_context_ != nullptr && format_context_->pb != nullptr && (format_context_->pb->seekable & AVIO_SEEKABLE_NORMAL) != 0;
+  // Snapshot before the demux thread starts. Demuxers without an AVIOContext
+  // (e.g. image sequences) can implement their own seeking.
+  const AVIOContext* io = format_context_->pb;
+  unseekable_ = (format_context_->ctx_flags & AVFMTCTX_UNSEEKABLE) != 0 || (io && io->seekable == 0);
+  keyframe_navigation_seekable_ = !unseekable_ && io && (io->seekable & AVIO_SEEKABLE_NORMAL) != 0;
 }
 
 Demuxer::~Demuxer() {

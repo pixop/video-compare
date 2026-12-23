@@ -526,6 +526,7 @@ class Display {
   // - The main loop centrally pumps SDL events (single SDL_PollEvent loop).
   // - The main loop calls begin_input_frame(), then dispatches each event via handle_event().
   void begin_input_frame();
+  void reject_seek_requests();
   void handle_event(const SDL_Event& event);
 
   // Mark that *some* input/event occurred this frame (even if consumed by a scope window),

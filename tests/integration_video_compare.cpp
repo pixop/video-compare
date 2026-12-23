@@ -16,6 +16,7 @@ extern "C" {
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -33,10 +34,15 @@ extern "C" {
 
 #ifdef TEST_WRAP_SEEK
 // Capture the speed label actually sent to SDL_ttf, including after Tab.
+static std::atomic<int> seek_calls{0};
+static bool saw_seek_warning = false;
 static std::string hud_speed;
 static double max_clock_error_30fps = 0.0;
 extern "C" SDL_Surface* __real_TTF_RenderText_Blended(TTF_Font*, const char*, SDL_Color);
 extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended(TTF_Font* font, const char* text, SDL_Color color) {
+  if (std::strcmp(text, "Seeking requires seekable inputs") == 0) {
+    saw_seek_warning = true;
+  }
   if (text[0] == '@') {
     hud_speed = text;
     max_clock_error_30fps = std::max(max_clock_error_30fps, std::fabs(std::atof(text + 1) - 30.0));
@@ -49,6 +55,7 @@ static std::atomic<bool> fail_seek{false};
 static bool fail_restore = false;
 extern "C" int __real_av_seek_frame(AVFormatContext*, int, int64_t, int);
 extern "C" int __wrap_av_seek_frame(AVFormatContext* context, int stream, int64_t target, int flags) {
+  ++seek_calls;
   if (fail_seek.load()) {
     if (!fail_restore && (flags & AVSEEK_FLAG_BYTE)) {
       fail_seek.store(false);
@@ -67,6 +74,7 @@ enum class Scenario {
   HighDpiInput,
   Seek,
   SeekSync,
+  PipeSeek,
   ClipboardSeek,
   StillSeek,
   SyncMismatch,
@@ -176,6 +184,8 @@ const char* scenario_name(const Scenario scenario) {
       return "high-dpi-input";
     case Scenario::Seek:
       return "seek";
+    case Scenario::PipeSeek:
+      return "pipe-seek";
     case Scenario::SeekSync:
       return "seek-sync";
     case Scenario::ClipboardSeek:
@@ -1056,6 +1066,40 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
     sleep_ms(200);
     push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
     sleep_ms(300);
+  } else if (scenario == Scenario::PipeSeek) {
+    // Each rejected command must leave the paused picture and its neighbours intact.
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    sleep_ms(150);
+    push_copy_timestamp();
+    wait_for_copy(1);
+    push_keydown(SDLK_LEFT, SDL_SCANCODE_LEFT, 0);
+    sleep_ms(100);
+    push_keydown(SDLK_RIGHT, SDL_SCANCODE_RIGHT, 0);
+    sleep_ms(100);
+    push_keydown(SDLK_a, SDL_SCANCODE_A, 0, KMOD_SHIFT);
+    sleep_ms(100);
+    push_keydown(SDLK_d, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(KMOD_CTRL | KMOD_SHIFT));
+    sleep_ms(100);
+    push_keydown(SDLK_EQUALS, SDL_SCANCODE_EQUALS, 0);
+    sleep_ms(100);
+    interactive_crop(SDLK_b, SDL_SCANCODE_B, 40, 25, 240, 125);
+    dump_display_filters();
+    push_copy_timestamp();
+    wait_for_copy(2);
+    push_keydown(SDLK_a, SDL_SCANCODE_A, 0);
+    sleep_ms(150);
+    push_copy_timestamp();
+    wait_for_copy(3);
+    push_keydown(SDLK_d, SDL_SCANCODE_D, 0);
+    sleep_ms(150);
+    push_keydown(SDLK_d, SDL_SCANCODE_D, 0, KMOD_SHIFT);
+    sleep_ms(200);
+    push_copy_timestamp();
+    wait_for_copy(4);
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    sleep_ms(450);
+    push_copy_timestamp();
+    wait_for_copy(5);
   } else if (scenario == Scenario::Seek) {
     // Pause so the copied PTS is a stable pre-seek landing, not a moving playhead.
     // The seek transaction itself does not consult play_; pause only freezes fetch.
@@ -1689,7 +1733,9 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   }
 
   for (const std::string& file : resolved) {
-    require_readable_file(file.c_str());
+    if (scenario != Scenario::PipeSeek || file != "pipe:0") {
+      require_readable_file(file.c_str());
+    }
   }
 
   prepare_dummy_software_sdl();
@@ -1976,6 +2022,20 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       std::fprintf(stderr, "FAIL shift-across-tab expected a 40 ms shift on both rights after seeking\n");
       exit_code = EXIT_FAILURE;
     }
+  } else if (scenario == Scenario::PipeSeek) {
+    const auto times = copied_positions(output);
+    const auto filters = parse_display_filters(output);
+    if (times.size() != 5 || times[0] != times[1] || !pts_near(times[2], times[0] - 0.040) || !pts_near(times[3], times[0] + 0.040) || times[4] <= times[3] ||
+        filters.size() != 1 || filters[0].left.find("crop=") != std::string::npos || filters[0].right.find("crop=") != std::string::npos) {
+      std::fprintf(stderr, "FAIL pipe-seek expected unchanged filters, buffered navigation, a single step and resumed playback\n%s\n", output.c_str());
+      exit_code = EXIT_FAILURE;
+    }
+#ifdef TEST_WRAP_SEEK
+    if (seek_calls.load() != 0 || !saw_seek_warning) {
+      std::fprintf(stderr, "FAIL pipe-seek expected a HUD warning and no demuxer seek\n");
+      exit_code = EXIT_FAILURE;
+    }
+#endif
   } else if (scenario == Scenario::EmptyCrop) {
     std::fprintf(stderr, "FAIL empty-crop retained a frame from the previous canvas\n");
     exit_code = EXIT_FAILURE;
@@ -2934,6 +2994,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s high-dpi-input LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s still-seek LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s pipe-seek LEFT RIGHT [RIGHT2]\n", argv0);
   std::fprintf(stderr, "  %s seek-sync LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s clipboard-seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s sync-mismatch LEFT RIGHT\n", argv0);
@@ -2995,6 +3056,9 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
       }
       return run_scenario(Scenario::HighDpiInput, files);
+    }
+    if (name == "pipe-seek" && (files.size() == 2 || files.size() == 3)) {
+      return run_scenario(Scenario::PipeSeek, files);
     }
     if (name == "seek") {
       if (files.size() != 2) {

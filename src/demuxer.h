@@ -28,6 +28,7 @@ class Demuxer : public SideAware {
   AVRational sample_aspect_ratio(AVFrame* frame = nullptr) const;
 
   bool operator()(AVPacket& packet);
+  bool unseekable() const { return unseekable_; }
   bool seek(float position, bool backward);
   bool seek_keyframe_owner(const float key_demuxer_seconds);
   bool seek_keyframe_preroll(const float target_presentation_seconds);
@@ -65,6 +66,7 @@ class Demuxer : public SideAware {
   int64_t duration_{};
   int probe_video_stream_index_{-1};
   bool probe_context_open_{false};
+  bool unseekable_{false};
   bool keyframe_navigation_seekable_{false};
   bool keyframe_index_init_attempted_{false};
   playback_keyframe::KeyframeIndexSnapshot keyframe_index_snapshot_{};

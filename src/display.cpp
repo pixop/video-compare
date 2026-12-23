@@ -3276,6 +3276,25 @@ void Display::begin_input_frame() {
   toggle_scope_window_requested_.fill(false);
 }
 
+void Display::reject_seek_requests() {
+  // Buffered A/D and forward decoding (Shift+D) do not reposition the inputs.
+  if (seek_from_start_ || seek_relative_ != 0.0F || frame_navigation_delta_ < 0 || keyframe_navigation_delta_ != 0 || shift_right_frames_ != 0) {
+    seek_from_start_ = false;
+    seek_relative_ = 0.0F;
+    frame_navigation_delta_ = std::max(0, frame_navigation_delta_);
+    keyframe_navigation_delta_ = 0;
+    shift_right_frames_ = 0;
+    set_pending_message("Seeking requires seekable inputs");
+  }
+
+  if (pending_crop_request_.valid || pending_crop_request_.clear_requested || pending_crop_copy_.request != CropCopyRequest::None || pending_crop_clear_.request != CropClearRequest::None) {
+    pending_crop_request_ = PendingCropRequest{};
+    pending_crop_copy_ = PendingCropCopy{};
+    pending_crop_clear_ = PendingCropClear{};
+    set_pending_message("Interactive cropping requires seekable inputs");
+  }
+}
+
 void Display::mark_input_received() {
   input_received_ = true;
 }

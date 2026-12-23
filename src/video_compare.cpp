@@ -1085,6 +1085,8 @@ void VideoCompare::compare() {
     Side active_right = Side::Right(active_right_index_);
     SideState* right_ptr = &side_states.at(active_right);
 
+    const bool has_unseekable_input = std::any_of(demuxers_.cbegin(), demuxers_.cend(), [](const auto& pair) { return pair.second->unseekable(); });
+
     // With multiple rights, advancing one frame on every input sets a
     // minimum step equal to the slowest input's period. Match each faster
     // input to that same clock, independent of which right is visible.
@@ -1245,6 +1247,12 @@ void VideoCompare::compare() {
       // Allow 50 ms of lag without resetting timer (and ticking playback)
       if (display_->get_tick_playback() || (display_->get_possibly_tick_playback() && (timer_->us_until_target() < -50000))) {
         timer_->reset();
+      }
+
+      // Seeking repositions every input, including inactive rights. Reject it
+      // before applying a crop, changing the time shift or draining any queues.
+      if (has_unseekable_input) {
+        display_->reject_seek_requests();
       }
 
       const int frame_navigation_delta = display_->get_frame_navigation_delta();
