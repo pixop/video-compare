@@ -55,6 +55,33 @@ int decode_first_frame(Demuxer& demuxer, VideoDecoder& decoder, bool after_seek)
   return number;
 }
 
+void test_missing_timestamps(const std::string& path) {
+  Demuxer demuxer(Side::Left(), "", path, nullptr, nullptr);
+  VideoDecoder decoder(Side::Left(), "", "", demuxer.video_codec_parameters(), UNSET_PEAK_LUMINANCE, nullptr, nullptr);
+  AVPacket packet{};
+  AVFrame* frame = av_frame_alloc();
+  require(frame != nullptr, "allocate frame");
+  int decoded = 0;
+  // Model an elementary stream. Cross the second keyframe of the marked
+  // clip and check that its synthetic clock keeps advancing through it.
+  while (decoded < 60 && demuxer(packet)) {
+    if (packet.stream_index == demuxer.video_stream_index()) {
+      packet.pts = packet.dts = AV_NOPTS_VALUE;
+      require(decoder.send(&packet), "send video packet without timestamps");
+      while (decoder.receive(frame, &demuxer)) {
+        require(frame_number(frame) == decoded, "unexpected picture without timestamps");
+        require(av_rescale_q(frame->pts, demuxer.time_base(), AV_R_MICROSECONDS) == decoded * 40000, "missing timestamps reset at keyframe");
+        ++decoded;
+        av_frame_unref(frame);
+      }
+    }
+    av_packet_unref(&packet);
+  }
+  av_frame_free(&frame);
+  require(decoded >= 60, "missing the second keyframe");
+  std::printf("PASS %s: missing timestamps through picture %d\n", path.c_str(), decoded - 1);
+}
+
 void test_file(const std::string& path) {
   Demuxer demuxer(Side::Left(), "", path, nullptr, nullptr);
   VideoDecoder decoder(Side::Left(), "", "", demuxer.video_codec_parameters(), UNSET_PEAK_LUMINANCE, nullptr, nullptr);
@@ -99,6 +126,7 @@ int main(int argc, char** argv) {
   }
   for (int i = 1; i < argc; ++i) {
     test_file(argv[i]);
+    test_missing_timestamps(argv[i]);
   }
   return EXIT_SUCCESS;
 }

@@ -132,6 +132,17 @@ static void sleep_for_ms(const uint32_t ms) {
   std::this_thread::sleep_for(sleep);
 }
 
+static void wait_for_next_frame(const int64_t idle_us) {
+  // SDL waits in whole milliseconds. Leave the last millisecond to the
+  // high-resolution clock and a small allowance for scheduling jitter.
+  constexpr int64_t wake_margin_us = 150;
+  if (idle_us >= 2000) {
+    SDL_WaitEventTimeout(nullptr, static_cast<int>(std::min<int64_t>(idle_us / 1000 - 1, 4)));
+  } else if (idle_us > wake_margin_us) {
+    std::this_thread::sleep_for(std::chrono::microseconds(idle_us - wake_margin_us));
+  }
+}
+
 // Show a centered "Press H for help" hint the first time video-compare runs.
 // An empty marker in the SDL per-user preference directory records that the hint was shown.
 // Persistence failures are ignored so startup can continue.
@@ -444,7 +455,7 @@ void VideoCompare::decode_video(const Side& side) {
     while (keep_running()) {
       // Sleep if we are finished for now
       if (decoded_frame_queues_[side]->is_stopped() || (side.is_right() && single_decoder_mode_)) {
-        if (seeking_) {
+        if (seeking_ && !ready_to_seek_.get(ReadyToSeek::ProcessorThread::Decoder, side)) {
           // Flush the decoder
           video_decoders_[side]->flush();
 
@@ -611,7 +622,7 @@ void VideoCompare::format_convert_video(const Side& side) {
         continue;
       }
 
-      AVFrameUniquePtr frame_filtered{av_frame_alloc(), avframe_deleter};
+      AVFrameUniquePtr frame_filtered{nullptr, avframe_deleter};
 
       if (filtered_frame_queues_[side]->pop(frame_filtered)) {
         // scale and convert pixel format before pushing to frame queue for displaying
@@ -653,8 +664,8 @@ void VideoCompare::quit_all_queues() {
   }
 }
 
-void VideoCompare::update_decoder_mode(const int right_time_shift) {
-  single_decoder_mode_ = same_decoded_video_both_sides_ && (av_q2d(time_shift_.multiplier) == 1.0) && (abs(right_time_shift) < NEAR_ZERO_TIME_SHIFT_THRESHOLD);
+void VideoCompare::update_decoder_mode(const int64_t right_time_shift) {
+  single_decoder_mode_ = same_decoded_video_both_sides_ && (av_q2d(time_shift_.multiplier) == 1.0) && right_time_shift > -NEAR_ZERO_TIME_SHIFT_THRESHOLD && right_time_shift < NEAR_ZERO_TIME_SHIFT_THRESHOLD;
 }
 
 void VideoCompare::note_decoded_frame(const Side& side, const int64_t pts) {
@@ -703,12 +714,12 @@ bool VideoCompare::handle_pending_crop_request(const Side& active_right) {
     SDL_Rect composed{};
   };
 
-  auto prepare_crop_for_side = [&](const Side& side) -> PreparedSideCrop {
+  auto prepare_crop_for_side = [&](const Side& side, const VideoFilterer::CropGeometry& geometry) -> PreparedSideCrop {
     PreparedSideCrop result;
 
-    const int side_w = std::max(1, static_cast<int>(video_filterers_[side]->dest_width()));
-    const int side_h = std::max(1, static_cast<int>(video_filterers_[side]->dest_height()));
-    const std::pair<int, int> crop_space = video_filterers_[side]->crop_space_dimensions();
+    const int side_w = geometry.width;
+    const int side_h = geometry.height;
+    const auto crop_space = geometry.crop_space;
     if (canvas_width_ == 0 || canvas_height_ == 0) {
       return result;
     }
@@ -774,9 +785,13 @@ bool VideoCompare::handle_pending_crop_request(const Side& active_right) {
     return undo_last_crop_operation();
   } else if (crop_request.valid) {
     const bool apply_both = crop_targets.apply_to_left && crop_targets.apply_to_right;
-    const bool left_supported = !crop_targets.apply_to_left || (video_filterers_.find(resolved_left_side) != video_filterers_.end() && video_filterers_.at(resolved_left_side)->interactive_crop_supported());
-    const bool right_supported = !crop_targets.apply_to_right || (video_filterers_.find(resolved_right_side) != video_filterers_.end() && video_filterers_.at(resolved_right_side)->interactive_crop_supported());
-    if (!left_supported || !right_supported) {
+    const auto geometry_for = [&](const Side& side) {
+      const auto it = video_filterers_.find(side);
+      return it != video_filterers_.end() ? it->second->crop_geometry() : VideoFilterer::CropGeometry{};
+    };
+    const auto left_geometry = geometry_for(resolved_left_side);
+    const auto right_geometry = geometry_for(resolved_right_side);
+    if ((crop_targets.apply_to_left && !left_geometry.interactive_supported) || (crop_targets.apply_to_right && !right_geometry.interactive_supported)) {
       if (crop_request.apply_left && crop_request.apply_right) {
         display_->notify_user("Cannot apply crop: post-filters change spatial coordinates");
       } else if (crop_request.apply_left) {
@@ -787,8 +802,8 @@ bool VideoCompare::handle_pending_crop_request(const Side& active_right) {
       return false;
     }
 
-    const PreparedSideCrop left_prep = crop_targets.apply_to_left ? prepare_crop_for_side(resolved_left_side) : PreparedSideCrop{};
-    const PreparedSideCrop right_prep = crop_targets.apply_to_right ? prepare_crop_for_side(resolved_right_side) : PreparedSideCrop{};
+    const PreparedSideCrop left_prep = crop_targets.apply_to_left ? prepare_crop_for_side(resolved_left_side, left_geometry) : PreparedSideCrop{};
+    const PreparedSideCrop right_prep = crop_targets.apply_to_right ? prepare_crop_for_side(resolved_right_side, right_geometry) : PreparedSideCrop{};
 
     if (apply_both) {
       if (!left_prep.valid || !right_prep.valid) {
@@ -885,7 +900,7 @@ bool VideoCompare::handle_pending_crop_copy() {
     return false;
   }
   const CropState source = video_filterers_.at(source_side)->crop_state();
-  const std::pair<int, int> source_space = video_filterers_.at(source_side)->crop_space_dimensions();
+  const auto source_space = video_filterers_.at(source_side)->crop_geometry().crop_space;
 
   std::vector<Side> destinations;
   if (plan.dest_is_left) {
@@ -906,7 +921,7 @@ bool VideoCompare::handle_pending_crop_copy() {
     if (video_filterers_.find(dest) == video_filterers_.end()) {
       continue;
     }
-    const std::pair<int, int> dest_space = video_filterers_.at(dest)->crop_space_dimensions();
+    const auto dest_space = video_filterers_.at(dest)->crop_geometry().crop_space;
     const CropState mapped = video_filter_state::map_crop_state(source, source_space.first, source_space.second, dest_space.first, dest_space.second);
     if (push_crop_state_to_side(dest, mapped)) {
       affected.push_back(dest);
@@ -1001,7 +1016,9 @@ void VideoCompare::dump_debug_info(const int frame_number, const int64_t effecti
 }
 
 struct SideState {
-  SideState(const Side& side, const Demuxer* demuxer) : side_(side), start_time_(demuxer->video_start_time() * AV_TIME_TO_SEC), frame_duration_deque_(8) {
+  SideState(const Side& side, const Demuxer* demuxer, AVRational multiplier)
+      : side_(side), start_time_(demuxer->video_start_time() * AV_TIME_TO_SEC),
+        timestamp_tick_us_(playback_timing::comparison_tick_us(av_rescale_q(1, demuxer->time_base(), AV_R_MICROSECONDS), multiplier)), frame_duration_deque_(8) {
     if (start_time_ > 0) {
       sa_log_info(side, string_sprintf("Video has a start time of %s - timestamps will be shifted so they start at zero!", format_position(start_time_, true).c_str()));
     }
@@ -1010,6 +1027,16 @@ struct SideState {
   const Side side_;
 
   const float start_time_;
+  const int64_t timestamp_tick_us_;
+
+  // The average spans N intervals, but only its two endpoints contribute rounding error.
+  uint64_t cadence_error_us() const {
+    return timestamp_tick_us_ / std::max<int64_t>(1, frame_duration_deque_.size());
+  }
+
+  bool same_cadence(const SideState& other) const {
+    return playback_timing::pts_distance(delta_pts_, other.delta_pts_) <= cadence_error_us() + other.cadence_error_us();
+  }
 
   std::deque<AVFrameUniquePtr> frames_;
   AVFrameUniquePtr frame_{nullptr, avframe_deleter};
@@ -1027,6 +1054,17 @@ struct SideState {
   std::string last_filter_description_;
 };
 
+static void restore_after_failed_seek(const SideState& state, Demuxer& demuxer, VideoFilterer& filter, bool shared_right, bool rebuild) {
+  const int64_t pts = state.frames_.empty() ? AV_NOPTS_VALUE : state.frames_.front()->pts;
+  const float position = state.start_time_ + (pts == AV_NOPTS_VALUE ? 0 : pts * AV_TIME_TO_SEC);
+  if (!shared_right && !demuxer.seek(position, true)) {
+    throw std::runtime_error("Unable to restore playback position for " + state.side_.to_string());
+  }
+
+  // A new crop needs the held picture again. Otherwise keep history and suppress duplicates.
+  filter.discard_through(rebuild && pts != AV_NOPTS_VALUE ? pts - 1 : pts);
+}
+
 void VideoCompare::compare() {
   try {
 #ifdef _DEBUG
@@ -1039,7 +1077,7 @@ void VideoCompare::compare() {
       const Side& side = pair.first;
       const auto& demuxer = pair.second;
 
-      side_states.emplace(std::piecewise_construct, std::forward_as_tuple(side), std::forward_as_tuple(side, demuxer.get()));
+      side_states.emplace(std::piecewise_construct, std::forward_as_tuple(side), std::forward_as_tuple(side, demuxer.get(), side.is_right() ? time_shift_.multiplier : AVRational{1, 1}));
     }
 
     SideState& left = side_states.at(LEFT);
@@ -1047,10 +1085,58 @@ void VideoCompare::compare() {
     Side active_right = Side::Right(active_right_index_);
     SideState* right_ptr = &side_states.at(active_right);
 
+    // With multiple rights, advancing one frame on every input sets a
+    // minimum step equal to the slowest input's period. Match each faster
+    // input to that same clock, independent of which right is visible.
+    const bool multiple_rights = side_states.size() > 2;
+    const auto sync_reference = [&]() -> SideState& {
+      if (!multiple_rights) {
+        return left;
+      }
+      // Keep input order for indistinguishable periods. Switching clocks on
+      // alternating long and short ticks systematically shortens playback.
+      auto* reference = &left;
+      for (auto& pair : side_states) {
+        auto& candidate = pair.second;
+        if (candidate.delta_pts_ > reference->delta_pts_ && !candidate.same_cadence(*reference)) {
+          reference = &candidate;
+        }
+      }
+      return *reference;
+    };
+    const auto aligned = [&](const SideState& reference, const SideState& other) {
+      // Once equal-rate inputs have landed, keep the two-input tolerance.
+      // Repeating the midpoint choice on rounded timestamps can skip a frame.
+      if (!multiple_rights || (reference.decoded_picture_number_ > 1 && other.decoded_picture_number_ > 1 && reference.same_cadence(other))) {
+        return playback_timing::is_in_sync(reference.pts_, other.pts_, reference.delta_pts_, other.delta_pts_);
+      }
+      // During initial catch-up the same right picture can round to opposite
+      // sides of the midpoint. Use the finer timestamp only for matching clocks.
+      const auto* sample = &other;
+      if (reference.side_.is_left() && reference.decoded_picture_number_ <= 1 && other.side_.is_right()) {
+        for (const auto& pair : side_states) {
+          const auto& peer = pair.second;
+          if (peer.side_.is_right() && peer.timestamp_tick_us_ < sample->timestamp_tick_us_ &&
+              playback_timing::pts_distance(peer.pts_, other.pts_) <= static_cast<uint64_t>((peer.timestamp_tick_us_ + other.timestamp_tick_us_) / 2) &&
+              peer.same_cadence(other)) {
+            sample = &peer;
+          }
+        }
+      }
+      if (reference.decoded_picture_number_ <= 1 && other.decoded_picture_number_ <= 1) {
+        return playback_timing::within_half_frame(reference.pts_, sample->pts_, sample->delta_pts_);
+      }
+      return playback_timing::within_half_frame(reference.pts_, sample->pts_, sample->delta_pts_, sample->timestamp_tick_us_, reference.timestamp_tick_us_);
+    };
+    const auto all_in_sync = [&]() {
+      const auto& reference = sync_reference();
+      return std::all_of(side_states.begin(), side_states.end(), [&](const auto& pair) { return aligned(reference, pair.second); });
+    };
+
     int frame_offset = 0;
 
     int64_t static_right_time_shift = time_shift_offset_av_time_;
-    int total_right_time_shifted = 0;
+    int64_t requested_right_time_shift = time_shift_offset_av_time_;
 
     int forward_navigate_frames = 0;
 
@@ -1225,7 +1311,7 @@ void VideoCompare::compare() {
         return request;
       };
 
-      if (display_seek_relative != 0.0F || frame_navigation_delta != 0 || force_seek_current_position || display_->get_play()) {
+      if (seek_from_start || display_seek_relative != 0.0F || frame_navigation_delta != 0 || force_seek_current_position || display_->get_play()) {
         keyframe_navigation_.reset_session();
       }
 
@@ -1239,8 +1325,9 @@ void VideoCompare::compare() {
       if (keyframe_only_input && (keyframe_navigation_delta != 0 || keyframe_navigation_.has_pending_steps())) {
         const bool keyframe_gate_in_sync = playback_timing::is_in_sync(left.pts_, right_ptr->pts_, left.delta_pts_, right_ptr->delta_pts_);
         const Side& lagging_side = left.pts_ < right_ptr->pts_ ? LEFT : active_right;
+        // Mixed-rate playback can settle against a slower third input outside the pair tolerance.
         // A drained input cannot catch up, even if its reported duration extends farther.
-        const bool keyframe_gate_ready = keyframe_gate_in_sync || converted_frame_queues_.at(lagging_side)->is_drained();
+        const bool keyframe_gate_ready = keyframe_gate_in_sync || (multiple_rights && all_in_sync()) || converted_frame_queues_.at(lagging_side)->is_drained();
         const playback_keyframe::KeyframeNavigationBegin nav_begin = keyframe_navigation_.begin_frame(keyframe_navigation_delta, keyframe_gate_ready);
         keyframe_step_direction = nav_begin.direction;
         if (nav_begin.queue_overflow > 0) {
@@ -1249,8 +1336,7 @@ void VideoCompare::compare() {
       }
 
       if (keyframe_step_direction != 0) {
-        const int64_t keyframe_static_shift = time_shift_offset_av_time_ + static_cast<int64_t>(total_right_time_shifted) * right_delta;
-        keyframe_request = make_seek_request(0.0F, false, false, 0, keyframe_static_shift);
+        keyframe_request = make_seek_request(0.0F, false, false, 0, requested_right_time_shift);
 
         const playback_keyframe::DisplayedDemuxerAnchors displayed_anchors = playback_keyframe::displayed_demuxer_anchors(playback_keyframe::displayed_frame_at_offset(left.frames_, frame_offset), left_demuxer,
                                                                                                                           playback_keyframe::displayed_frame_at_offset(right_ptr->frames_, frame_offset), active_demuxer);
@@ -1267,17 +1353,16 @@ void VideoCompare::compare() {
       }
 
       const bool keyframe_seek = keyframe_resolve.status == playback_keyframe::KeyframeNavigationStatus::SeekReady;
-      const bool physical_seek_required = (seek_relative != 0.0F) || (shift_right_frames != 0) || force_seek_current_position;
+      const bool physical_seek_required = seek_from_start || (seek_relative != 0.0F) || (shift_right_frames != 0) || force_seek_current_position;
 
       if (keyframe_seek || physical_seek_required) {
-        // update total right time shifted
+        const int64_t previous_static_shift = static_right_time_shift;
         if (shift_right_frames != 0) {
           keyframe_navigation_.reset_session();
-          total_right_time_shifted += shift_right_frames;
         }
 
-        // compute effective time shift
-        static_right_time_shift = time_shift_offset_av_time_ + total_right_time_shifted * right_delta;
+        // Convert each frame shift to microseconds at the rate in effect when requested.
+        static_right_time_shift = requested_right_time_shift + shift_right_frames * right_delta;
 
         ready_to_seek_.reset_all();
         seeking_ = true;
@@ -1301,6 +1386,8 @@ void VideoCompare::compare() {
         };
 
         while (!ready_to_seek_.all_are_idle()) {
+          // A failed worker exits without publishing another ready flag.
+          exception_holder_.rethrow_stored_exception();
           empty_frame_queues();
           sleep_for_ms(SLEEP_PERIOD_MS);
 #ifdef _DEBUG
@@ -1319,6 +1406,7 @@ void VideoCompare::compare() {
 
         // reinit filter graphs
         for (auto& pair : video_filterers_) {
+          pair.second->discard_through(AV_NOPTS_VALUE);
           pair.second->reinit();
         }
 
@@ -1358,7 +1446,7 @@ void VideoCompare::compare() {
           }
 
           const bool ok = demuxer.seek(target_position, backward);
-          if (!ok && !backward) {
+          if (!ok) {
             seek_failed = true;
           }
           return ok;
@@ -1395,23 +1483,21 @@ void VideoCompare::compare() {
         std::cout << "Left seek result: " << left_seek_result << " - side: " << LEFT.to_string() << std::endl;
 #endif
 
-        // Restore all positions if any seek failed
+        // Frames from the old filter graph may no longer fit the canvas.
+        const bool replacement_required = dims_changed || force_seek_current_position;
         if (seek_failed) {
           if (keyframe_seek) {
             keyframe_navigation_.reset_session();
           }
-          const std::string seek_fail_message = keyframe_seek ? "Keyframe navigation seek failed" : "Unable to seek past end of file";
+          const std::string seek_fail_message = keyframe_seek ? "Keyframe navigation seek failed" : (seek_plan.backward ? "Unable to seek" : "Unable to seek past end of file");
           display_->set_pending_message(seek_fail_message);
 
-          demuxers_[LEFT]->seek(seek_plan.left_restore_position, true);
+          static_right_time_shift = previous_static_shift;
+          update_decoder_mode(static_right_time_shift);
 
-          right_plan_index = 0;
-          for (auto& pair : side_states) {
+          for (const auto& pair : side_states) {
             const Side& side = pair.first;
-            if (side.is_right()) {
-              const playback_seek::RightSeekTarget& target = seek_plan.rights[right_plan_index++];
-              demuxers_[side]->seek(target.restore_position, true);
-            }
+            restore_after_failed_seek(pair.second, *demuxers_.at(side), *video_filterers_.at(side), side.is_right() && single_decoder_mode_, replacement_required);
           }
         }
 
@@ -1445,8 +1531,14 @@ void VideoCompare::compare() {
 
             side_state.previous_decoded_picture_number_ = -1;
             side_state.decoded_picture_number_ = 1;
+            if (multiple_rights) {
+              // The cadence error bound assumes one continuous span of timestamps.
+              side_state.frame_duration_deque_.clear();
+            }
 
             side_state.frames_.clear();
+          } else if (replacement_required) {
+            throw std::runtime_error("Unable to rebuild frame for " + side_state.side_.to_string());
           } else {
 #ifdef _DEBUG
             std::cout << "Side state frame is nullptr: " << side_state.side_.to_string() << std::endl;
@@ -1454,13 +1546,15 @@ void VideoCompare::compare() {
           }
         };
 
-        if (!keyframe_seek || !seek_failed) {
+        if (!seek_failed || replacement_required) {
           pop_and_reset(left);
 
-          if (keyframe_seek) {
-            static_right_time_shift = time_shift_offset_av_time_ + static_cast<int64_t>(total_right_time_shifted) * right_delta;
-          } else {
-            static_right_time_shift = playback_seek::compute_post_seek_static_right_time_shift(static_right_time_shift);
+          if (!seek_failed) {
+            requested_right_time_shift = static_right_time_shift;
+            // Keep the two-input seek bias out of the requested offset.
+            if (!keyframe_seek && !multiple_rights) {
+              static_right_time_shift = playback_seek::compute_post_seek_static_right_time_shift(static_right_time_shift);
+            }
           }
 
           // Reset all right videos after seek
@@ -1518,16 +1612,15 @@ void VideoCompare::compare() {
 
       bool store_frames = false;
       bool adjusting = false;
+      bool end_of_file = false;
 
       // keep showing currently displayed frame for another iteration?
       const bool paused_forward_step = !display_->get_play() && forward_navigate_frames > 0;
       skip_update = skip_update || ((timer_->us_until_target() - refresh_time_deque.average()) > 0 && !paused_forward_step);
       const bool fetch_next_frame = display_->get_play() || (forward_navigate_frames > 0);
 
-      // use the delta between current and previous PTS as the tolerance which determines whether we have to adjust
-      const int64_t min_delta = playback_timing::compute_min_delta(left.delta_pts_, right_ptr->delta_pts_);
-
 #ifdef _DEBUG
+      const int64_t min_delta = playback_timing::compute_min_delta(left.delta_pts_, right_ptr->delta_pts_);
       const std::string current_state =
           string_sprintf("left_pts=%5d, left_is_behind=%d, right_pts=%5d, right_is_behind=%d, min_delta=%5d, effective_right_time_shift=%5d", left.pts_ / 1000, playback_timing::is_behind(left.pts_, right_ptr->pts_, min_delta),
                          (right_ptr->pts_ + static_right_time_shift) / 1000, playback_timing::is_behind(right_ptr->pts_, left.pts_, min_delta), min_delta / 1000, right_ptr->effective_time_shift_ / 1000);
@@ -1541,36 +1634,44 @@ void VideoCompare::compare() {
       auto pop_frame = [&](SideState& side_state) {
         const bool result = converted_frame_queues_[side_state.side_]->pop(side_state.frame_);
 
-        if (result) {
+        if (!result) {
+          end_of_file = true;
+        } else {
           side_state.decoded_picture_number_++;
+          // Catch-up frames need the same PTS transform as regular playback.
+          if (side_state.side_.is_right()) {
+            side_state.effective_time_shift_ = static_right_time_shift + playback_timing::calculate_dynamic_time_shift(time_shift_.multiplier, side_state.frame_->pts, true);
+          }
         }
 
         return result;
       };
-      auto sync_frame_queue = [&](SideState& side_state, const SideState& other_side) {
-        if (playback_timing::is_behind(side_state.pts_, other_side.pts_, min_delta)) {
-          adjusting = true;
-
-          pop_frame(side_state);
-        }
-      };
-
-      // Sync left with all rights. min_delta is left + active right; pts_ stays frozen,
-      // so several rights ahead of left can pop left more than once. adjusting is set
-      // before Queue::pop, so a failed pop still marks the pass as adjusting.
+      // PTS values are updated after this pass. Several inputs ahead of
+      // the same reference frame must only advance it once.
+      auto& reference = sync_reference();
+      bool advance_reference = false;
       for (auto& pair : side_states) {
-        if (pair.first.is_right()) {
-          SideState& right_state = pair.second;
-          sync_frame_queue(left, right_state);
-          sync_frame_queue(right_state, left);
+        auto& other = pair.second;
+        if (aligned(reference, other)) {
+          continue;
         }
+        adjusting = true;
+        if (other.pts_ < reference.pts_) {
+          pop_frame(other);
+        } else {
+          advance_reference = true;
+        }
+      }
+      if (advance_reference) {
+        pop_frame(reference);
       }
 
       // handle regular playback only
       if (!skip_update && display_->get_buffer_play_loop_mode() == Display::Loop::Off) {
         if (!adjusting && fetch_next_frame) {
-          // pop for all videos
-          bool all_popped = true;
+          // A stopped queue may still contain frames. Once one input drains,
+          // don't keep consuming the longer inputs while waiting at the end.
+          bool all_popped = std::none_of(converted_frame_queues_.begin(), converted_frame_queues_.end(), [](const auto& pair) { return pair.second->is_stopped() && pair.second->is_drained(); });
 
           for (auto& pair : side_states) {
             all_popped = all_popped && pop_frame(pair.second);
@@ -1578,6 +1679,7 @@ void VideoCompare::compare() {
 
           // if any of the videos are not popped, set the frame to nullptr and update the timer
           if (!all_popped) {
+            end_of_file = true;
             for (auto& pair : side_states) {
               pair.second.frame_ = nullptr;
             }
@@ -1586,16 +1688,10 @@ void VideoCompare::compare() {
           } else {
             store_frames = true;
 
-            for (auto& pair : side_states) {
-              if (pair.first.is_right()) {
-                auto& side_state = pair.second;
-                side_state.effective_time_shift_ = static_right_time_shift + playback_timing::calculate_dynamic_time_shift(time_shift_.multiplier, side_state.frame_->pts, true);
-              }
-            }
-
             // update timer for regular playback
             if (frame_number > 0) {
-              const int64_t play_frame_delay = playback_timing::compute_frame_delay(left.frame_->pts - left.pts_, right_ptr->frame_->pts - right_ptr->pts_ - right_ptr->effective_time_shift_);
+              const int64_t play_frame_delay = multiple_rights ? reference.frame_->pts - reference.pts_ - reference.effective_time_shift_
+                                                               : playback_timing::compute_frame_delay(left.frame_->pts - left.pts_, right_ptr->frame_->pts - right_ptr->pts_ - right_ptr->effective_time_shift_);
 
               const float pace_divisor = display_->get_play() ? display_->get_playback_speed_factor() : 1.0f;
               timer_->shift_target(static_cast<int64_t>(play_frame_delay / pace_divisor));
@@ -1687,13 +1783,6 @@ void VideoCompare::compare() {
         }
       }
 
-      bool all_stopped = true;
-      for (auto& pair : converted_frame_queues_) {
-        all_stopped = all_stopped && pair.second->is_stopped();
-      }
-
-      const bool no_activity = !skip_update && !adjusting && !store_frames;
-      const bool end_of_file = no_activity && all_stopped;
       const bool buffer_is_full = left.frames_.size() == frame_buffer_size_ && right_ptr->frames_.size() == frame_buffer_size_;
 
       // If we're frame-stepping and hit EOF, stop trying to fetch more frames.
@@ -1701,17 +1790,17 @@ void VideoCompare::compare() {
         forward_navigate_frames = 0;
       }
 
-      const int last_common_frame_index = static_cast<int>(std::min(left.frames_.size(), right_ptr->frames_.size()) - 1);
+      const int last_common_frame_index = static_cast<int>(std::min(left.frames_.size(), right_ptr->frames_.size())) - 1;
 
       frame_offset = playback_navigation::adjusted_frame_offset(frame_offset, display_->get_frame_buffer_offset_delta(), last_common_frame_index);
 
       bool ui_refresh_performed = false;
 
       if (frame_offset >= 0 && !left.frames_.empty() && !right_ptr->frames_.empty()) {
-        const bool is_playback_in_sync = playback_timing::is_in_sync(left.pts_, right_ptr->pts_, left.delta_pts_, right_ptr->delta_pts_);
+        const bool is_playback_in_sync = all_in_sync();
 
         // reduce refresh rate to 10 Hz for faster re-syncing
-        const bool skip_refresh = !is_playback_in_sync && display_refresh_timer.us_until_target() > -RESYNC_UPDATE_RATE_US;
+        const bool skip_refresh = !end_of_file && !is_playback_in_sync && display_refresh_timer.us_until_target() > -RESYNC_UPDATE_RATE_US;
 
         if (!skip_refresh) {
           const auto& left_frames_ref = !display_->get_swap_left_right() ? left.frames_ : right_ptr->frames_;
@@ -1721,6 +1810,12 @@ void VideoCompare::compare() {
           const auto right_display_frame = right_frames_ref[frame_offset].get();
           const auto left_state_frame = left.frames_[frame_offset].get();
           const auto right_state_frame = right_ptr->frames_[frame_offset].get();
+          const auto comparison_duration = [&]() {
+            if (multiple_rights && static_cast<size_t>(frame_offset) < reference.frames_.size()) {
+              return ffmpeg::frame_duration(reference.frames_[frame_offset].get());
+            }
+            return playback_timing::compute_frame_delay(ffmpeg::frame_duration(left.frames_[frame_offset].get()), ffmpeg::frame_duration(right_ptr->frames_[frame_offset].get()));
+          };
 
           auto refresh_from_frame_if_changed = [&](SideState& side_state, const AVFrame* frame) {
             const int frame_filter_generation = FrameMetadata::get_filter_generation(frame);
@@ -1779,7 +1874,8 @@ void VideoCompare::compare() {
             // conditionally update the display; otherwise, sleep to conserve resources
             display_refresh_timer.update();
 
-            if (display_->possibly_refresh(left_display_frame, right_display_frame, current_total_browsable)) {
+            const int64_t frame_duration = comparison_duration();
+            if (display_->possibly_refresh(left_display_frame, right_display_frame, current_total_browsable, frame_duration)) {
               // Energy-saving gating for scope windows
               const auto scope_sample = ScopeUpdateState::capture(left_display_frame, right_display_frame, scope_window_roi, display_->get_swap_left_right());
               const bool scope_state_changed = scope_update_state_.has_changed(scope_sample);
@@ -1797,14 +1893,17 @@ void VideoCompare::compare() {
               }
 
               refresh_time_deque.push_back(-display_refresh_timer.us_until_target());
-            } else {
-              sleep_for_ms(refresh_time_deque.average() / 1000);
+            } else if (end_of_file || (!adjusting && !fetch_next_frame && display_->get_buffer_play_loop_mode() == Display::Loop::Off)) {
+              // Leave the event queued for the normal input dispatch above.
+              SDL_WaitEventTimeout(nullptr, 8);
+            } else if (!adjusting) {
+              wait_for_next_frame(timer_->us_until_target() - refresh_time_deque.average());
             }
 
             ui_refresh_performed = true;
 
             // calculate next refresh time dynamically based on target playback speed and current refresh timing
-            const double target_time_us = std::max(1000.0, static_cast<double>(std::max(ffmpeg::frame_duration(left_display_frame), ffmpeg::frame_duration(right_display_frame))) / display_->get_playback_speed_factor());
+            const double target_time_us = std::max(1000.0, static_cast<double>(frame_duration) / display_->get_playback_speed_factor());
             const double refresh_time_us = static_cast<double>(refresh_time_deque.average());
 
             next_refresh_at += std::max(1.0 + (frame_number - next_refresh_frame_number), refresh_time_us / target_time_us);
@@ -1835,9 +1934,7 @@ void VideoCompare::compare() {
             }
 
             // update timer for accurate in-buffer playback
-            const int64_t in_buffer_frame_delay = playback_timing::compute_frame_delay(ffmpeg::frame_duration(left.frames_[frame_offset].get()), ffmpeg::frame_duration(right_ptr->frames_[frame_offset].get()));
-
-            timer_->shift_target(in_buffer_frame_delay / display_->get_playback_speed_factor());
+            timer_->shift_target(comparison_duration() / display_->get_playback_speed_factor());
           }
 
           // enter in-buffer playback once if buffer is full or EOF reached
@@ -1847,6 +1944,10 @@ void VideoCompare::compare() {
             auto_loop_triggered = true;
           }
         }
+      }
+
+      if (last_common_frame_index < 0 && (end_of_file || (!fetch_next_frame && !adjusting))) {
+        SDL_WaitEventTimeout(nullptr, 8);
       }
 
       if (ui_refresh_performed) {

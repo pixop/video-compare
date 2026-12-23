@@ -12,21 +12,26 @@ bool VideoFilterContext::is_interlaced(const VideoDecoder* decoder) {
   return decoder->codec_context()->field_order != AV_FIELD_PROGRESSIVE && decoder->codec_context()->field_order != AV_FIELD_UNKNOWN;
 }
 
-double VideoFilterContext::get_max_frame_rate_excluding(const Side& side) const {
-  double max_frame_rate = 0.0;
+AVRational VideoFilterContext::get_max_frame_rate_excluding(const Side& side) const {
+  AVRational max_frame_rate{0, 1};
 
   for (const auto& pair : videos_) {
     const Side& other_side = pair.first;
     if (other_side != side) {
       const VideoInfo& info = pair.second;
-      double frame_rate = av_q2d(info.demuxer->guess_frame_rate());
+      AVRational frame_rate = info.demuxer->guess_frame_rate();
+      if (frame_rate.num <= 0 || frame_rate.den <= 0) {
+        continue;
+      }
 
       // Account for interlacing
       if (is_interlaced(info.decoder)) {
-        frame_rate *= 2.0;
+        frame_rate = av_mul_q(frame_rate, AVRational{2, 1});
       }
 
-      max_frame_rate = std::max(max_frame_rate, frame_rate);
+      if (av_cmp_q(frame_rate, max_frame_rate) > 0) {
+        max_frame_rate = frame_rate;
+      }
     }
   }
 

@@ -44,12 +44,15 @@ tests/test_playback_navigation$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_playback_keyframe$(EXE): src/keyframe_index_probe.o
 tests/test_playback_keyframe$(EXE): TEST_LIBS = $(LDLIBS)
 
-tests/test_demuxer_keyframe_seekable$(EXE): src/demuxer.o src/keyframe_index_probe.o src/keyframe_navigation.o \
+decoder_test_objects = src/demuxer.o src/keyframe_index_probe.o src/keyframe_navigation.o \
 	src/ffmpeg.o src/side_aware_logger.o src/core_types.o src/string_utils.o src/video_decoder.o src/duration_deriver.o
+tests/test_timestamps$(EXE): $(decoder_test_objects)
+tests/test_timestamps$(EXE): TEST_LIBS = $(LDLIBS)
+
+tests/test_demuxer_keyframe_seekable$(EXE): $(decoder_test_objects)
 tests/test_demuxer_keyframe_seekable$(EXE): TEST_LIBS = $(LDLIBS)
 
-tests/test_seek_decoder$(EXE): src/demuxer.o src/keyframe_index_probe.o src/keyframe_navigation.o \
-	src/ffmpeg.o src/side_aware_logger.o src/core_types.o src/string_utils.o src/video_decoder.o src/duration_deriver.o
+tests/test_seek_decoder$(EXE): $(decoder_test_objects)
 tests/test_seek_decoder$(EXE): TEST_LIBS = $(LDLIBS)
 
 
@@ -64,6 +67,7 @@ tests/test_font_selection$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_hud_text_cache$(EXE): TEST_LIBS = $(LDLIBS)
 
+tests/test_video_filterer$(EXE): $(decoder_test_objects) src/video_filterer.o src/video_filter_context.o src/frame_metadata.o src/tone_mapping.o
 tests/test_video_filterer$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_tone_mapping$(EXE): src/tone_mapping.o
@@ -72,8 +76,13 @@ tests/test_tone_mapping$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_scope_color$(EXE): src/scope_color.o
 tests/test_scope_color$(EXE): TEST_LIBS = $(LDLIBS)
 
+ifeq ($(shell uname),Linux)
+$(integration_obj): override CXXFLAGS += -DTEST_WRAP_SEEK
+integration_wrap_seek = -Wl,--wrap=av_seek_frame -Wl,--wrap=TTF_RenderText_Blended
+endif
+
 $(integration_bin): $(integration_obj) $(integration_app_obj)
-	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS)
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(integration_wrap_seek) $(LDLIBS)
 
 .PHONY: check
 check: $(test_bin)
@@ -85,7 +94,7 @@ check: $(test_bin)
 	./tests/test_split_texture_upload_cache$(EXE) --10-bpc
 
 .PHONY: integration
-integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_seek_decoder$(EXE)
+integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_seek_decoder$(EXE) tests/test_demuxer_keyframe_seekable$(EXE) tests/test_video_filterer$(EXE)
 	@set -e; \
 	if command -v timeout >/dev/null 2>&1 && timeout --version >/dev/null 2>&1; then \
 		wrap="timeout $(integration_timeout_s)s"; \
@@ -96,6 +105,9 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	trap 'rm -rf "$$media"' EXIT; \
 	echo "Generating integration fixtures in $$media"; \
 	tests/generate_integration_media.sh "$$media"; \
+	echo "Running fractional frame rate synchronization"; \
+	$$wrap ./tests/test_video_filterer$(EXE) "$$media/left_25.mp4" "$$media/right_ntsc.mp4"; \
+	$$wrap ./tests/test_video_filterer$(EXE) "$$media/left_offset_25.mp4" "$$media/right_ntsc.mp4" 20000; \
 	echo "Running seek decoder regressions (MPEG-TS, MP4, Matroska)"; \
 	$$wrap ./tests/test_seek_decoder$(EXE) "$$media/seek_marked.ts" "$$media/seek_marked.mp4" "$$media/seek_marked.mkv"; \
 	for container in ts mp4 mkv; do \
@@ -126,6 +138,47 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	$$wrap ./$(integration_bin) sync-mismatch "$$media/sync_left_25.mp4" "$$media/sync_right_30.mp4"; \
 	echo "Running $(integration_bin) multi-right-sync"; \
 	$$wrap ./$(integration_bin) multi-right-sync "$$media/multi_sync_left_30.mp4" "$$media/multi_sync_right0_25.mp4" "$$media/multi_sync_right1_25.mp4"; \
+	echo "Running $(integration_bin) multi-right-sync with three different rates"; \
+	$$wrap ./$(integration_bin) multi-right-sync "$$media/multi_sync_60.mp4" "$$media/multi_sync_left_30.mp4" "$$media/multi_sync_right0_25.mp4"; \
+	for shift in -10 0 10; do \
+		KEYFRAME_NAV_SHIFT_MS=$$shift $$wrap ./$(integration_bin) multi-right-sync "$$media/seek_left_25.mp4" "$$media/multi_sync_30.mkv" "$$media/multi_sync_right0_25.mp4"; \
+	done; \
+	KEYFRAME_NAV_SHIFT_MS=-17 $$wrap ./$(integration_bin) quantized-sync "$$media/multi_sync_left_30.mp4" "$$media/multi_sync_30.mkv" "$$media/multi_sync_left_30.mp4"; \
+	HALF_RATE_RIGHTS=1 $$wrap ./$(integration_bin) quantized-sync "$$media/multi_sync_left_30.mp4" "$$media/multi_sync_60.mkv" "$$media/multi_sync_60.mp4"; \
+	KEYFRAME_NAV_SHIFT_MS=21 $$wrap ./$(integration_bin) quantized-sync "$$media/multi_sync_24.mp4" "$$media/multi_sync_24.mkv" "$$media/multi_sync_24.mp4"; \
+	KEYFRAME_NAV_SHIFT_MS=63 $$wrap ./$(integration_bin) quantized-sync "$$media/catchup_24.mp4" "$$media/catchup_24.mkv" "$$media/catchup_24.mp4"; \
+	KEYFRAME_NAV_SHIFT_MS=84 $$wrap ./$(integration_bin) quantized-sync "$$media/catchup_30.mp4" "$$media/catchup_30.mkv" "$$media/catchup_30.mp4"; \
+	KEYFRAME_NAV_SHIFT_MS=21 $$wrap ./$(integration_bin) quantized-sync "$$media/catchup_120.mp4" "$$media/catchup_120.mkv" "$$media/catchup_120.mp4"; \
+	KEYFRAME_NAV_SHIFT_MS=21 $$wrap ./$(integration_bin) quantized-sync "$$media/catchup_120.mp4" "$$media/catchup_120.mp4" "$$media/catchup_120.mkv"; \
+	for shift in -21 21; do \
+		KEYFRAME_NAV_SHIFT_MS=$$shift $$wrap ./$(integration_bin) quantized-sync "$$media/multi_sync_ntsc.mp4" "$$media/multi_sync_ntsc.mp4" "$$media/multi_sync_ntsc.mkv"; \
+	done; \
+	KEYFRAME_NAV_SHIFT_MS=25 $$wrap ./$(integration_bin) quantized-sync "$$media/multi_sync_60.mkv" "$$media/multi_sync_60.mkv" "$$media/multi_sync_60.mkv"; \
+	for order in "mkv mp4" "mp4 mkv"; do \
+		set -- $$order; \
+		KEYFRAME_NAV_SHIFT_MS=25 $$wrap ./$(integration_bin) quantized-sync "$$media/multi_sync_60.mp4" "$$media/multi_sync_60.$$1" "$$media/multi_sync_60.$$2"; \
+		for shift in -50 50; do \
+			HALF_RATE_RIGHTS=1 KEYFRAME_NAV_SHIFT_MS=$$shift $$wrap ./$(integration_bin) quantized-sync "$$media/multi_sync_left_30.mp4" "$$media/multi_sync_60.$$1" "$$media/multi_sync_60.$$2"; \
+		done; \
+	done; \
+	for shift in 49 51; do \
+		HALF_RATE_RIGHTS=1 KEYFRAME_NAV_SHIFT_MS=$$shift $$wrap ./$(integration_bin) quantized-sync "$$media/multi_sync_left_30.mp4" "$$media/multi_sync_60.mkv" "$$media/multi_sync_60.mp4"; \
+	done; \
+	for shift in -19 19; do \
+		KEYFRAME_NAV_SHIFT_MS=$$shift $$wrap ./$(integration_bin) multi-right-sync "$$media/seek_left_25.mp4" "$$media/multi_sync_right0_25.mp4" "$$media/multi_sync_right1_25.mp4"; \
+	done; \
+	for shift in -16 16; do \
+		KEYFRAME_NAV_SHIFT_MS=$$shift $$wrap ./$(integration_bin) mixed-rate-keyframes "$$media/seek_left_25.mp4" "$$media/multi_sync_60.mp4" "$$media/multi_sync_24.mp4"; \
+	done; \
+	$$wrap ./$(integration_bin) shift-across-tab "$$media/seek_left_25.mp4" "$$media/multi_sync_right0_25.mp4" "$$media/multi_sync_60.mp4"; \
+	$$wrap ./$(integration_bin) empty-crop "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
+	echo "Running $(integration_bin) time-shift-sync"; \
+	$$wrap ./$(integration_bin) time-shift-sync "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
+	echo "Running $(integration_bin) shared-decoder-eof"; \
+	$$wrap ./$(integration_bin) shared-decoder-eof "$$media/left_25.mp4"; \
+	echo "Running $(integration_bin) unequal-duration-loop with each input shorter"; \
+	$$wrap ./$(integration_bin) unequal-duration-loop "$$media/left_25.mp4" "$$media/seek_right_25.mp4"; \
+	$$wrap ./$(integration_bin) unequal-duration-loop "$$media/seek_left_25.mp4" "$$media/right0_25.mp4"; \
 	echo "Running $(integration_bin) frame-navigation"; \
 	$$wrap ./$(integration_bin) frame-navigation "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
 	if [ -f "$$media/kf_left_gop50.mp4" ] && [ -f "$$media/kf_right_gop50.mp4" ]; then \
@@ -139,6 +192,8 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	$$wrap ./$(integration_bin) keyframe-navigation-eof "$$media/kf_short_gop25.mp4" "$$media/seek_left_gop25.mp4"; \
 	echo "Running $(integration_bin) keyframe-navigation-eof-recovery"; \
 	$$wrap ./$(integration_bin) keyframe-navigation-eof-recovery "$$media/seek_left_gop25.mp4" "$$media/kf_short_with_audio.mkv"; \
+	echo "Checking keyframe recovery with a drained inactive right"; \
+	$$wrap ./$(integration_bin) keyframe-navigation-eof-recovery "$$media/seek_left_gop25.mp4" "$$media/seek_right_gop25.mp4" "$$media/kf_short_with_audio.mkv"; \
 	echo "Running $(integration_bin) keyframe-navigation-gop25"; \
 	$$wrap ./$(integration_bin) keyframe-navigation-gop25 "$$media/seek_left_gop25.mp4" "$$media/seek_right_gop25.mp4"; \
 	echo "Running $(integration_bin) keyframe-navigation-gop25 (nonzero video start)"; \
@@ -173,6 +228,12 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	$$wrap ./$(integration_bin) crop-copy "$$media/crop_left_320.mp4" "$$media/crop_right0_640.mp4" "$$media/crop_right1_320.mp4" "$$media/crop_right2_160.mp4"; \
 	echo "Running $(integration_bin) interactive-crop"; \
 	$$wrap ./$(integration_bin) interactive-crop "$$media/crop_left_320.mp4" "$$media/crop_right1_320.mp4"; \
+	$$wrap ./$(integration_bin) vfr-loop "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
+	if [ -n "$(integration_wrap_seek)" ]; then \
+		for scenario in failed-undo failed-restore; do \
+			$$wrap ./$(integration_bin) $$scenario "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
+		done; \
+	fi; \
 	echo "Running $(integration_bin) dynamic-swap"; \
 	$$wrap ./$(integration_bin) dynamic-swap "$$media/dynamic_left_43.mp4" "$$media/dynamic_right_169.mp4"
 

@@ -18,12 +18,13 @@ class Demuxer : public SideAware {
 
   AVRational time_base() const;
   int64_t duration() const;
+  int64_t stream_duration_ticks() const { return stream_duration_; }
   int64_t video_start_time() const;
   float video_start_time_seconds() const;
 
   int rotation() const;
 
-  AVRational guess_frame_rate(AVFrame* frame = nullptr) const;
+  AVRational guess_frame_rate() const;
   AVRational sample_aspect_ratio(AVFrame* frame = nullptr) const;
 
   bool operator()(AVPacket& packet);
@@ -55,6 +56,12 @@ class Demuxer : public SideAware {
   AVFormatContext* probe_format_context_{};
   AVDictionary* demuxer_options_copy_{nullptr};
   int video_stream_index_{};
+  AVCodecID codec_id_{AV_CODEC_ID_NONE};
+  AVRational time_base_{};
+  AVRational frame_rate_{};
+  int64_t stream_duration_{AV_NOPTS_VALUE};
+  int64_t stream_start_{AV_NOPTS_VALUE};
+  int64_t video_start_time_{};
   int64_t duration_{};
   int probe_video_stream_index_{-1};
   bool probe_context_open_{false};

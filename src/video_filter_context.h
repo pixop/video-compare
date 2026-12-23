@@ -19,7 +19,7 @@ class VideoFilterContext {
 
   // Get the maximum frame rate among all videos except the given side
   // (used for frame rate harmonization)
-  double get_max_frame_rate_excluding(const Side& side) const;
+  AVRational get_max_frame_rate_excluding(const Side& side) const;
 
   // Get the maximum peak luminance (in nits) among all videos except the given side
   // (used for relative tone mapping)

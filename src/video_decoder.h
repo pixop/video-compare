@@ -53,7 +53,7 @@ class VideoDecoder : public SideAware {
   unsigned safe_peak_luminance_nits(const DynamicRange dynamic_range) const;
 
  private:
-  int64_t metadata_duration(Demuxer* demuxer, AVFrame* frame);
+  int64_t metadata_duration(const Demuxer* demuxer);
 
   const AVCodec* codec_{};
   AVCodecContext* codec_context_{};

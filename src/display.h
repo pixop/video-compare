@@ -2,6 +2,7 @@
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_ttf.h>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -225,7 +226,7 @@ class Display {
 
   bool show_help_{false};
   bool show_metadata_{false};
-  bool quit_{false};
+  std::atomic_bool quit_{false};
   bool play_{true};
   Loop buffer_play_loop_mode_{Loop::Off};
   bool buffer_play_forward_{true};
@@ -278,11 +279,12 @@ class Display {
   PendingCropClear pending_crop_clear_;
 
   bool input_received_{true};
-  int64_t previous_left_frame_pts_;
-  int64_t previous_right_frame_pts_;
+  int64_t previous_left_frame_pts_{0};
+  int64_t previous_right_frame_pts_{0};
   std::string previous_left_frame_key_;
   std::string previous_right_frame_key_;
-  bool timer_based_update_performed_;
+  bool timer_based_update_performed_{false};
+  Uint32 last_timer_update_{0};
 
   float global_zoom_level_{0.0F};
   float global_zoom_factor_{1.0F};
@@ -319,7 +321,7 @@ class Display {
   int max_text_width_;
 
   std::string pending_message_;
-  std::chrono::milliseconds message_shown_at_;
+  Uint32 message_shown_at_{0};
   SDL_Texture* message_texture_{nullptr};
   int message_width_;
   int message_height_;
@@ -338,8 +340,8 @@ class Display {
   std::array<HudTextCache, static_cast<size_t>(HudLabel::Count)> hud_text_caches_;
 
   SDL_Event event_;
-  int mouse_x_;
-  int mouse_y_;
+  int mouse_x_{0};
+  int mouse_y_{0};
   float wheel_sensitivity_;
 
   int saved_image_number_{1};
@@ -509,7 +511,7 @@ class Display {
   void reinitialize_video_dimensions(unsigned width, unsigned height);
 
   // Copy frame to display
-  bool possibly_refresh(const AVFrame* left_frame, const AVFrame* right_frame, const std::string& current_total_browsable);
+  bool possibly_refresh(const AVFrame* left_frame, const AVFrame* right_frame, const std::string& current_total_browsable, const int64_t frame_duration);
 
   // Set a pending message to be displayed
   void set_pending_message(const std::string& message);

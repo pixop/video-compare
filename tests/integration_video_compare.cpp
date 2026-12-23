@@ -31,6 +31,34 @@ extern "C" {
 #include <thread>
 #include <vector>
 
+#ifdef TEST_WRAP_SEEK
+// Capture the speed label actually sent to SDL_ttf, including after Tab.
+static std::string hud_speed;
+static double max_clock_error_30fps = 0.0;
+extern "C" SDL_Surface* __real_TTF_RenderText_Blended(TTF_Font*, const char*, SDL_Color);
+extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended(TTF_Font* font, const char* text, SDL_Color color) {
+  if (text[0] == '@') {
+    hud_speed = text;
+    max_clock_error_30fps = std::max(max_clock_error_30fps, std::fabs(std::atof(text + 1) - 30.0));
+  }
+  return __real_TTF_RenderText_Blended(font, text, color);
+}
+
+// Fail the first backward seek through its final byte fallback, or fail recovery too.
+static std::atomic<bool> fail_seek{false};
+static bool fail_restore = false;
+extern "C" int __real_av_seek_frame(AVFormatContext*, int, int64_t, int);
+extern "C" int __wrap_av_seek_frame(AVFormatContext* context, int stream, int64_t target, int flags) {
+  if (fail_seek.load()) {
+    if (!fail_restore && (flags & AVSEEK_FLAG_BYTE)) {
+      fail_seek.store(false);
+    }
+    return AVERROR(EIO);
+  }
+  return __real_av_seek_frame(context, stream, target, flags);
+}
+#endif
+
 namespace {
 
 enum class Scenario {
@@ -43,6 +71,13 @@ enum class Scenario {
   StillSeek,
   SyncMismatch,
   MultiRightSync,
+  QuantizedSync,
+  MixedRateKeyframes,
+  ShiftAcrossTab,
+  EmptyCrop,
+  TimeShiftSync,
+  SharedDecoderEof,
+  UnequalDurationLoop,
   FrameNavigation,
   KeyframeNavigation,
   KeyframeNavigationEof,
@@ -55,6 +90,11 @@ enum class Scenario {
   SeekBurstForward,
   SeekBurstMixed,
   CropCopy,
+  VfrLoop,
+#ifdef TEST_WRAP_SEEK
+  FailedUndo,
+  FailedRestore,
+#endif
   InteractiveCrop,
   DynamicSwap
 };
@@ -144,8 +184,22 @@ const char* scenario_name(const Scenario scenario) {
       return "still-seek";
     case Scenario::SyncMismatch:
       return "sync-mismatch";
+    case Scenario::MixedRateKeyframes:
+      return "mixed-rate-keyframes";
+    case Scenario::ShiftAcrossTab:
+      return "shift-across-tab";
+    case Scenario::EmptyCrop:
+      return "empty-crop";
+    case Scenario::QuantizedSync:
+      return "quantized-sync";
     case Scenario::MultiRightSync:
       return "multi-right-sync";
+    case Scenario::TimeShiftSync:
+      return "time-shift-sync";
+    case Scenario::SharedDecoderEof:
+      return "shared-decoder-eof";
+    case Scenario::UnequalDurationLoop:
+      return "unequal-duration-loop";
     case Scenario::FrameNavigation:
       return "frame-navigation";
     case Scenario::KeyframeNavigation:
@@ -170,6 +224,14 @@ const char* scenario_name(const Scenario scenario) {
       return "seek-burst-mixed";
     case Scenario::CropCopy:
       return "crop-copy";
+    case Scenario::VfrLoop:
+      return "vfr-loop";
+#ifdef TEST_WRAP_SEEK
+    case Scenario::FailedUndo:
+      return "failed-undo";
+    case Scenario::FailedRestore:
+      return "failed-restore";
+#endif
     case Scenario::InteractiveCrop:
       return "interactive-crop";
     case Scenario::DynamicSwap:
@@ -229,6 +291,10 @@ Uint32 first_sdl_window_id() {
 }
 
 void push_quit() {
+  // A playback exception can unwind Display and shut down SDL before the helper exits.
+  if (!SDL_WasInit(SDL_INIT_EVENTS)) {
+    return;
+  }
   SDL_Event event{};
   event.type = SDL_QUIT;
   if (SDL_PushEvent(&event) < 0) {
@@ -737,12 +803,18 @@ struct DumpDirectory {
 
 // The two encodes carry the same source frame numbers but have different GOPs.
 struct SeekSyncAction {
-  const char* timestamp;  // nullptr means a relative arrow-key seek
+  const char* timestamp;
   double target_seconds;
   int direction;
+  SDL_Keycode key{SDLK_UNKNOWN};
 };
 
-const SeekSyncAction seek_sync_actions[] = {{"00:00:06.680", 6.68, 1}, {"00:00:02.440", 2.44, -1}, {"00:00:07.520", 7.52, 1}, {"00:00:01.120", 1.12, -1}, {nullptr, 0, 1}, {nullptr, 0, 1}, {nullptr, 0, -1}};
+const SeekSyncAction seek_sync_actions[] = {
+    {"00:00:06.680", 6.68, 1}, {"00:00:02.440", 2.44, -1}, {"00:00:07.520", 7.52, 1}, {"00:00:01.120", 1.12, -1},
+    {nullptr, 0, 1, SDLK_RIGHT}, {nullptr, 0, 1, SDLK_RIGHT}, {nullptr, 0, -1, SDLK_LEFT},
+    // Step off the keyframe. A failed seek must preserve both this picture
+    // and the position of the next one, even across different GOP lengths.
+    {nullptr, 0, 1, SDLK_d}, {nullptr, 0, 0, SDLK_PAGEUP}, {nullptr, 0, 1, SDLK_d}};
 constexpr size_t seek_sync_count = sizeof(seek_sync_actions) / sizeof(seek_sync_actions[0]);
 
 std::string fixture_stem(const std::string& path) {
@@ -939,6 +1011,17 @@ void print_stress_failure(const Scenario scenario, const char* message, const st
 }
 
 void run_event_script(const Scenario scenario, std::atomic<bool>& finished, const IntegrationStdoutCapture& capture, const std::vector<std::string>& seek_sync_files) {
+  // The main thread writes the clipboard before logging the copied position.
+  // Observe that write before the helper replaces the clipboard for a paste.
+  const auto wait_for_copy = [&](size_t count) {
+    for (int tries = 0; tries < 60 && !finished.load(); ++tries) {
+      if (copied_positions(capture.snapshot()).size() >= count) {
+        return true;
+      }
+      sleep_ms(50);
+    }
+    return false;
+  };
   const int watchdog_ticks = watchdog_ticks_for(scenario);
   std::thread watchdog([scenario, watchdog_ticks, &finished]() {
     for (int i = 0; i < watchdog_ticks && !finished.load(); ++i) {
@@ -1014,11 +1097,11 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
         }
         push_keydown(SDLK_v, SDL_SCANCODE_V, 0, clipboard_mod());
       } else {
-        push_keydown(action.direction > 0 ? SDLK_RIGHT : SDLK_LEFT, action.direction > 0 ? SDL_SCANCODE_RIGHT : SDL_SCANCODE_LEFT, 0);
+        push_keydown(action.key, SDL_GetScancodeFromKey(action.key), 0, action.key == SDLK_d ? KMOD_SHIFT : KMOD_NONE);
       }
       // Allow the paused comparison to finish draining and resynchronizing
       // independently encoded GOPs on slower CI runners before sampling.
-      sleep_ms(2000);
+      sleep_ms(action.key == SDLK_d || action.key == SDLK_PAGEUP ? 750 : 2000);
       push_keydown(SDLK_f, SDL_SCANCODE_F, 0);
 
       // Export first: F forces a refresh, while Ctrl/Cmd+C reads the
@@ -1041,15 +1124,7 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
       // Wait for the export's refresh, then request and observe the copied
       // timestamp before issuing the next seek or overwriting the clipboard.
       push_copy_timestamp();
-      observed = false;
-      for (int tries = 0; tries < 60 && !finished.load(); ++tries) {
-        if (copied_positions(capture.snapshot()).size() > i) {
-          observed = true;
-          break;
-        }
-        sleep_ms(50);
-      }
-      if (!observed) {
+      if (!wait_for_copy(i + 1)) {
         std::fprintf(stderr, "FAIL seek-sync checkpoint %zu did not copy timestamp\n", i + 1);
         break;
       }
@@ -1057,14 +1132,18 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
   } else if (scenario == Scenario::ClipboardSeek) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(300);
-    for (const char* timestamp : {"00:00:05.208", "00:00:05.208333"}) {
+    size_t copies = 0;
+    for (const char* timestamp : {"00:00:05.208", "00:00:05.208333", "0"}) {
       if (SDL_SetClipboardText(timestamp) < 0) {
         std::fprintf(stderr, "FAIL could not prepare clipboard: %s\n", SDL_GetError());
       }
       push_keydown(SDLK_v, SDL_SCANCODE_V, 0, clipboard_mod());
       sleep_ms(1200);
       push_copy_timestamp();
-      sleep_ms(250);
+      if (!wait_for_copy(++copies)) {
+        std::fprintf(stderr, "FAIL clipboard seek did not copy timestamp %zu\n", copies);
+        break;
+      }
     }
   } else if (scenario == Scenario::StillSeek) {
     // JPEG/image2 becomes SingleFrame after the first unique PTS, then EOF.
@@ -1085,14 +1164,102 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
     sleep_ms(800);
     push_copy_timestamp();
     sleep_ms(300);
-  } else if (scenario == Scenario::MultiRightSync) {
-    // Unpaused 30/25/25 playback. Tab is after the sync window so it does
-    // not change active-right tolerance while the repeated-left-pop path runs.
+  } else if (scenario == Scenario::MixedRateKeyframes || scenario == Scenario::ShiftAcrossTab) {
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    sleep_ms(200);
+    const auto paste = [](const char* timestamp) {
+      SDL_SetClipboardText(timestamp);
+      push_keydown(SDLK_v, SDL_SCANCODE_V, 0, clipboard_mod());
+      sleep_ms(500);
+    };
+    if (scenario == Scenario::MixedRateKeyframes) {
+      paste("0.96");
+      for (int i = 0; i < 3; ++i) {
+        push_keydown(SDLK_d, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(KMOD_CTRL | KMOD_SHIFT));
+        sleep_ms(500);
+      }
+    } else {
+      paste("1.0");
+      push_keydown(SDLK_EQUALS, SDL_SCANCODE_EQUALS, 0);
+      sleep_ms(500);
+      push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
+      sleep_ms(200);
+      paste("1.0");
+      toggle_swap();
+      push_copy_timestamp();
+      wait_for_copy(1);
+      push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
+      sleep_ms(200);
+      push_copy_timestamp();
+      wait_for_copy(2);
+    }
+  } else if (scenario == Scenario::EmptyCrop) {
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    sleep_ms(200);
+    interactive_crop(SDLK_b, SDL_SCANCODE_B, 40, 25, 240, 125);
+  } else if (scenario == Scenario::MultiRightSync || scenario == Scenario::QuantizedSync) {
+    // Exercise normal playback, then count exact steps from a known position.
+    push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
     sleep_ms(1000);
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     push_copy_timestamp();
     sleep_ms(200);
-    push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
+    SDL_Event click{};
+    click.type = SDL_MOUSEBUTTONDOWN;
+    click.button.button = SDL_BUTTON_LEFT;
+    click.button.x = 0;
+    SDL_PushEvent(&click);
+    sleep_ms(600);
+    push_copy_timestamp();
+    sleep_ms(100);
+    const auto copy_both_rights = []() {
+      toggle_swap();
+      push_copy_timestamp();
+      push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
+      sleep_ms(200);
+      push_copy_timestamp();
+      sleep_ms(200);
+    };
+    if (scenario == Scenario::QuantizedSync) {
+      // Check the landing before stepping can hide a one-frame mismatch.
+      copy_both_rights();
+      toggle_swap();
+    }
+    for (int i = 0; i < 5; ++i) {
+      push_keydown(SDLK_d, SDL_SCANCODE_D, 0, KMOD_SHIFT);
+    }
+    sleep_ms(500);
+    push_copy_timestamp();
+    copy_both_rights();
+  } else if (scenario == Scenario::TimeShiftSync) {
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(200);
+    SDL_SetClipboardText("1.2");
+    push_keydown(SDLK_v, SDL_SCANCODE_V, 0, clipboard_mod());
+    sleep_ms(600);
+    push_copy_timestamp();
+    push_keydown(SDLK_d, SDL_SCANCODE_D, 0, KMOD_SHIFT);
+    sleep_ms(400);
+    push_copy_timestamp();
+    push_keydown(SDLK_s, SDL_SCANCODE_S, 0);
+    sleep_ms(200);
+    push_copy_timestamp();
+    push_keydown(SDLK_s, SDL_SCANCODE_S, 0);
+    push_keydown(SDLK_PAGEUP, SDL_SCANCODE_PAGEUP, 0);
+    sleep_ms(600);
+    push_copy_timestamp();
+    sleep_ms(200);
+  } else if (scenario == Scenario::SharedDecoderEof) {
+    sleep_ms(900);
+    push_copy_timestamp();
+    sleep_ms(200);
+  } else if (scenario == Scenario::UnequalDurationLoop) {
+    // The short clip is already over and the 50-picture buffer never fills.
+    sleep_ms(400);
+    for (int i = 0; i < 4; ++i) {
+      push_copy_timestamp();
+      sleep_ms(150);
+    }
   } else if (scenario == Scenario::FrameNavigation) {
     // Pause isolates one-frame movement from continuous fetch. SPACE
     // toggles play_ to false; Shift+D still fetches via
@@ -1425,6 +1592,33 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
     undo_last_crop();
     dump_display_filters();
     toggle_swap();
+  } else if (scenario == Scenario::VfrLoop) {
+    // Sample after the first wrap, well beyond the initial long hold.
+    sleep_ms(1600);
+    for (int i = 0; i < 36; ++i) {
+      push_copy_timestamp();
+      sleep_ms(50);
+    }
+#ifdef TEST_WRAP_SEEK
+  } else if (scenario == Scenario::FailedUndo || scenario == Scenario::FailedRestore) {
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    sleep_ms(200);
+    interactive_crop(SDLK_b, SDL_SCANCODE_B, 40, 25, 240, 125);
+    dump_display_filters();
+    push_copy_timestamp();
+    wait_for_copy(1);
+    fail_seek.store(true);
+    undo_last_crop();
+    if (!finished.load()) {
+      dump_display_filters();
+      push_copy_timestamp();
+      wait_for_copy(2);
+      push_keydown(SDLK_d, SDL_SCANCODE_D, 0, KMOD_SHIFT);
+      sleep_ms(300);
+      push_copy_timestamp();
+      wait_for_copy(3);
+    }
+#endif
   } else if (scenario == Scenario::InteractiveCrop) {
     // Left dest is 160x90 after post-scale; right dest stays 320x180. Canvas
     // is 320x180. The same window drag must become crop=120:80:20:20 in
@@ -1516,6 +1710,40 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     // crop-copy also wants a clean Shift+X chain so crop= is the only extra filter.
     config.disable_auto_filters = true;
   }
+  if (scenario == Scenario::QuantizedSync && std::getenv("HALF_RATE_RIGHTS")) {
+    config.time_shift.multiplier = AVRational{1, 2};
+    config.disable_auto_filters = true;
+  }
+  if (scenario == Scenario::MixedRateKeyframes || scenario == Scenario::ShiftAcrossTab) {
+    config.disable_auto_filters = true;
+  }
+  if (scenario == Scenario::EmptyCrop) {
+    // A seek to the displayed time succeeds, but all subsequent frames are filtered out.
+    config.left.video_filters = config.right_videos[0].video_filters = "select='lt(t,0.5)',setpts=PTS+1/TB";
+  }
+  if (scenario == Scenario::TimeShiftSync) {
+    config.time_shift.multiplier = AVRational{2, 1};
+    config.time_shift.offset_ms = -80;
+  }
+  if (scenario == Scenario::SharedDecoderEof) {
+    config.right_videos[0].video_filters = "fps=25";
+  }
+  if (scenario == Scenario::VfrLoop) {
+    config.disable_auto_filters = true;
+    config.left.video_filters = config.right_videos[0].video_filters = "setpts='if(lt(N,7),N,N+50)/(25*TB)'";
+    config.frame_buffer_size = 8;
+    config.auto_loop_mode = Display::Loop::ForwardOnly;
+  }
+#ifdef TEST_WRAP_SEEK
+  if (scenario == Scenario::FailedUndo || scenario == Scenario::FailedRestore) {
+    config.use_10_bpc = true;
+    fail_restore = scenario == Scenario::FailedRestore;
+  }
+#endif
+  if (scenario == Scenario::UnequalDurationLoop) {
+    config.auto_loop_mode = Display::Loop::ForwardOnly;
+    config.frame_buffer_size = 50;
+  }
   if (scenario == Scenario::InteractiveCrop) {
     config.left.video_filters = "scale=160:90";
     config.right_videos[0].video_filters = "hflip";
@@ -1549,7 +1777,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   int exit_code = EXIT_SUCCESS;
   std::vector<playback_keyframe::KeyframeNavigationLandingObservation> keyframe_landing_observations;
   playback_keyframe::KeyframeNavigationLandingObserver keyframe_landing_observer;
-  if (scenario == Scenario::KeyframeNavigationUnionTimeShift || scenario == Scenario::KeyframeNavigationEof || scenario == Scenario::KeyframeNavigationEofRecovery) {
+  if (scenario == Scenario::MixedRateKeyframes || scenario == Scenario::KeyframeNavigationUnionTimeShift || scenario == Scenario::KeyframeNavigationEof || scenario == Scenario::KeyframeNavigationEofRecovery) {
     keyframe_landing_observer = [&keyframe_landing_observations](const playback_keyframe::KeyframeNavigationLandingObservation& observation) { keyframe_landing_observations.push_back(observation); };
   }
 
@@ -1587,6 +1815,16 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     if (helper.joinable()) {
       helper.join();
     }
+    if (scenario == Scenario::EmptyCrop && std::string(exception.what()) == "Unable to rebuild frame for LEFT") {
+      std::puts("PASS empty-crop rejected an old frame after a successful seek");
+      return EXIT_SUCCESS;
+    }
+#ifdef TEST_WRAP_SEEK
+    if (scenario == Scenario::FailedRestore && std::string(exception.what()).find("Unable to restore playback position for ") == 0) {
+      std::printf("PASS failed restore stopped playback with a diagnostic\n");
+      return EXIT_SUCCESS;
+    }
+#endif
     std::fprintf(stderr, "FAIL VideoCompare threw: %s\n", exception.what());
     return EXIT_FAILURE;
   }
@@ -1659,7 +1897,8 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         std::printf("seek-sync checkpoint %zu: PTS=%.3f left=%d right=%d\n", i + 1, times[i], left, right);
         // Ordinary seeks can snap to GOP boundaries; do not require an
         // exact target frame, but require a real seek in the right direction.
-        const bool moved = previous < 0 || (left - previous) * action.direction > 0;
+        const bool exact_step = action.key == SDLK_d || action.key == SDLK_PAGEUP;
+        const bool moved = previous < 0 || (exact_step ? left == previous + action.direction : (left - previous) * action.direction > 0);
         const bool within_target = action.timestamp == nullptr || (times[i] >= action.target_seconds - 3.1 && times[i] <= action.target_seconds + 0.08);
         if (left != right || std::fabs(left / 25.0 - times[i]) > 0.005 || !moved || !within_target) {
           std::fprintf(stderr, "FAIL seek-sync checkpoint %zu: picture, timestamp or seek movement mismatch\n", i + 1);
@@ -1702,8 +1941,8 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       exit_code = EXIT_FAILURE;
     }
     const std::vector<double> times = copied_positions(output);
-    if (times.size() != 2 || std::fabs(times[0] - 5.208333) > 0.015 || std::fabs(times[1] - 5.208333) > 0.015) {
-      std::fprintf(stderr, "FAIL clipboard paste expected 5.208 for 3- and 6-decimal timestamps (got %zu samples)\n", times.size());
+    if (times.size() != 3 || !pts_near(times[0], 5.208333) || !pts_near(times[1], 5.208333) || times[2] != 0.0) {
+      std::fprintf(stderr, "FAIL clipboard paste expected 5.208, 5.208 and 0 (got %zu samples)\n", times.size());
       exit_code = EXIT_FAILURE;
     } else {
       std::printf("PASS clipboard paste 5.208 and 5.208333 both landed at %.3f\n", times[0]);
@@ -1723,17 +1962,62 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     } else {
       std::printf("PASS sync-mismatch presented left PTS %.3f after mismatched-rate playback\n", times[0]);
     }
+  } else if (scenario == Scenario::MixedRateKeyframes) {
+    // Consecutive union keyframes can share the same displayed left picture.
+    std::vector<double> times;
+    if (keyframe_landing_observations.size() != 3 || !append_verified_union_landings(times, keyframe_landing_observations) || !(times[0] < times[1] && times[1] < times[2])) {
+      std::fprintf(stderr, "FAIL mixed-rate-keyframes expected three advancing landings, got %zu\n", keyframe_landing_observations.size());
+      exit_code = EXIT_FAILURE;
+    }
+  } else if (scenario == Scenario::ShiftAcrossTab) {
+    // +1 at 25 fps means +40 ms. The nearest 60 fps picture is at 1.033 s.
+    const auto times = copied_positions(output);
+    if (times.size() != 2 || !pts_near(times[0], 1.033) || !pts_near(times[1], 1.040)) {
+      std::fprintf(stderr, "FAIL shift-across-tab expected a 40 ms shift on both rights after seeking\n");
+      exit_code = EXIT_FAILURE;
+    }
+  } else if (scenario == Scenario::EmptyCrop) {
+    std::fprintf(stderr, "FAIL empty-crop retained a frame from the previous canvas\n");
+    exit_code = EXIT_FAILURE;
+  } else if (scenario == Scenario::QuantizedSync) {
+#ifdef TEST_WRAP_SEEK
+    // Watch every clock change. Checking only the last label misses oscillation.
+    if (config.time_shift.multiplier.den == 2 && (hud_speed.empty() || max_clock_error_30fps > 0.01)) {
+      std::fprintf(stderr, "FAIL scaled comparison clock drifted from 30 fps by %.3f fps\n", max_clock_error_30fps);
+      exit_code = EXIT_FAILURE;
+    }
+#endif
+    // The clips have the same comparison cadence, even when their timestamp precision differs.
+    const auto times = copied_positions(output);
+    const double fps = av_q2d(Demuxer(Side::Left(), "", files[0], nullptr, nullptr).guess_frame_rate());
+    // With a positive shift the left lands at zero. At an exact midpoint either neighbour is valid.
+    // Clipboard timestamps are in the source timeline, even for slowed rights.
+    const double right_fps = fps / av_q2d(config.time_shift.multiplier);
+    const double shift_frames = config.time_shift.offset_ms * fps / 1000.0;
+    const bool check_target = shift_frames > 0 && std::fabs(shift_frames - std::round(shift_frames)) < 0.5;
+    if (fps <= 0 || times.size() != 7 || times[0] < 1.50 || times[0] > 2.35 || std::fabs(times[2] - times[3]) > 0.0011 ||
+        (check_target && std::fabs(times[2] - std::round(shift_frames) / right_fps) > 0.0011) ||
+        std::fabs(times[4] - times[1] - 5.0 / fps) > 0.002 || std::fabs(times[5] - times[6]) > 0.002 ||
+        std::fabs(times[5] - times[3] - 5.0 / right_fps) > 0.002 || std::fabs(times[6] - times[2] - 5.0 / right_fps) > 0.002) {
+      std::fprintf(stderr, "FAIL quantized-sync expected real-time playback, five %.3f fps steps and matching rights\n%s\n", fps, output.c_str());
+      exit_code = EXIT_FAILURE;
+    }
   } else if (scenario == Scenario::MultiRightSync) {
-    // Clipboard is left PTS only; Tab proves the second right is still live.
-    // Same-iteration double left-pop is inferred from the frozen-pts sync loop
-    // plus coverage, not asserted from this output.
+#ifdef TEST_WRAP_SEEK
+    if (hud_speed != "@25") {
+      std::fprintf(stderr, "FAIL expected 25 fps comparison clock in HUD, got %s\n", hud_speed.c_str());
+      exit_code = EXIT_FAILURE;
+    }
+#endif
+    // Five 25 fps steps advance six 30 fps frames or twelve 60 fps frames.
+    // Swap puts the right video on the clipboard, then Tab selects the other one.
     const std::vector<double> times = copied_positions(output);
-    if (times.size() < 1) {
-      std::fprintf(stderr, "FAIL multi-right-sync expected a copied timestamp after playback\n");
+    if (times.size() != 5 || times[1] != 0.0 || !pts_near(times[2], 0.2) || !pts_near(times[3], 0.2) || !pts_near(times[4], 0.2)) {
+      std::fprintf(stderr, "FAIL multi-right-sync expected seek to zero and all three inputs at 0.200 s\n");
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
       exit_code = EXIT_FAILURE;
-    } else if (times[0] < 0.40 || times[0] > 3.20) {
-      std::fprintf(stderr, "FAIL multi-right-sync copied PTS %.3f not in [0.40, 3.20]\n", times[0]);
+    } else if (times[0] < 1.5 || times[0] > 2.35) {
+      std::fprintf(stderr, "FAIL multi-right-sync copied PTS %.3f outside [1.50, 2.35] after 2 seconds\n", times[0]);
       exit_code = EXIT_FAILURE;
     } else if (output.find("Active right video: 2/2") == std::string::npos) {
       std::fprintf(stderr, "FAIL multi-right-sync Tab did not produce 'Active right video: 2/2'\n");
@@ -1741,6 +2025,32 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       exit_code = EXIT_FAILURE;
     } else {
       std::printf("PASS multi-right-sync presented left PTS %.3f and switched active right to 2/2\n", times[0]);
+    }
+  } else if (scenario == Scenario::TimeShiftSync) {
+    // The right target is 2 * (left - 0.080). After one 25 fps step it
+    // must have advanced two pictures, even when the second is a catch-up.
+    const std::vector<double> times = copied_positions(output);
+    if (times.size() != 4 || !pts_near(times[0], 1.2) || !pts_near(times[1], 1.24) || !pts_near(times[2], 2.32) || !pts_near(times[3], 1.24)) {
+      std::fprintf(stderr, "FAIL time-shift-sync expected 1.200, 1.240, 2.320, 1.240 after seek, step, swap and failed seek\n");
+      exit_code = EXIT_FAILURE;
+    } else {
+      std::printf("PASS time-shift-sync kept the static offset and multiplier through catch-up and failed seek\n");
+    }
+  } else if (scenario == Scenario::SharedDecoderEof) {
+    const std::vector<double> times = copied_positions(output);
+    if (times.size() != 1 || !pts_near(times[0], 0.96)) {
+      std::fprintf(stderr, "FAIL shared-decoder-eof expected the last frame at 0.960 s\n");
+      exit_code = EXIT_FAILURE;
+    } else {
+      std::printf("PASS shared-decoder-eof drained the last picture through the right fps filter\n");
+    }
+  } else if (scenario == Scenario::UnequalDurationLoop) {
+    const std::vector<double> times = copied_positions(output);
+    if (times.size() != 4 || unique_pts(times).size() < 3 || *std::max_element(times.begin(), times.end()) > 0.96) {
+      print_pts_sequence("FAIL expected a loop confined to the shorter clip ", times);
+      exit_code = EXIT_FAILURE;
+    } else {
+      std::puts("PASS unequal-duration-loop started at the end of the shorter input");
     }
   } else if (scenario == Scenario::FrameNavigation) {
     const std::vector<double> times = copied_positions(output);
@@ -2469,6 +2779,24 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         std::printf("PASS crop-copy wired normalized Ctrl+Shift+L/R and Ctrl+L/R (A=%s A640=%s A160=%s B=%s C=%s D=%s)\n", crop_a.c_str(), crop_a_640.c_str(), crop_a_160.c_str(), crop_b.c_str(), crop_c.c_str(), crop_d.c_str());
       }
     }
+  } else if (scenario == Scenario::VfrLoop) {
+    // The final buffered frame lasts 326 ms. Its predecessor lasts only 40 ms.
+    const auto times = copied_positions(output);
+    const auto holds = std::count_if(times.begin(), times.end(), [](double pts) { return pts_near(pts, 2.28); });
+    if (holds < 6 || std::count(times.begin(), times.end(), 0.0) < 6) {
+      std::fprintf(stderr, "FAIL vfr-loop expected long holds on both sides of the wrap\n");
+      exit_code = EXIT_FAILURE;
+    }
+#ifdef TEST_WRAP_SEEK
+  } else if (scenario == Scenario::FailedUndo || scenario == Scenario::FailedRestore) {
+    const auto times = copied_positions(output);
+    const auto dumps = parse_display_filters(output);
+    if (fail_seek.load() || dumps.size() != 2 || crop_token(dumps[0].left).empty() || !crop_token(dumps[1].left).empty() || dumps[1].visual_left != "320x180" || dumps[1].visual_right != "320x180" ||
+        times.size() != 3 || times[0] != times[1] || !pts_near(times[2], times[1] + 0.040)) {
+      std::fprintf(stderr, "FAIL failed undo did not rebuild the held frame and advance one picture\n");
+      exit_code = EXIT_FAILURE;
+    }
+#endif
   } else if (scenario == Scenario::InteractiveCrop) {
     const std::vector<FilterDump> dumps = parse_display_filters(output);
     print_filter_dumps(dumps);
@@ -2610,6 +2938,13 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s clipboard-seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s sync-mismatch LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s multi-right-sync LEFT RIGHT0 RIGHT1\n", argv0);
+  std::fprintf(stderr, "  %s quantized-sync LEFT RIGHT0 RIGHT1\n", argv0);
+  std::fprintf(stderr, "  %s mixed-rate-keyframes LEFT RIGHT0 RIGHT1\n", argv0);
+  std::fprintf(stderr, "  %s shift-across-tab LEFT RIGHT0 RIGHT1\n", argv0);
+  std::fprintf(stderr, "  %s empty-crop LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s time-shift-sync LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s shared-decoder-eof INPUT\n", argv0);
+  std::fprintf(stderr, "  %s unequal-duration-loop LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s frame-navigation LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s keyframe-navigation LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s keyframe-navigation-eof LEFT RIGHT\n", argv0);
@@ -2696,12 +3031,33 @@ int main(int argc, char** argv) {
       }
       return run_scenario(Scenario::SyncMismatch, files);
     }
+    if (name == "mixed-rate-keyframes" && files.size() == 3) {
+      return run_scenario(Scenario::MixedRateKeyframes, files);
+    }
+    if (name == "shift-across-tab" && files.size() == 3) {
+      return run_scenario(Scenario::ShiftAcrossTab, files);
+    }
+    if (name == "empty-crop" && files.size() == 2) {
+      return run_scenario(Scenario::EmptyCrop, files);
+    }
+    if (name == "quantized-sync" && files.size() == 3) {
+      return run_scenario(Scenario::QuantizedSync, files);
+    }
     if (name == "multi-right-sync") {
       if (files.size() != 3) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
       return run_scenario(Scenario::MultiRightSync, files);
+    }
+    if (name == "time-shift-sync" && files.size() == 2) {
+      return run_scenario(Scenario::TimeShiftSync, files);
+    }
+    if (name == "shared-decoder-eof" && files.size() == 1) {
+      return run_scenario(Scenario::SharedDecoderEof, {files[0], files[0]});
+    }
+    if (name == "unequal-duration-loop" && files.size() == 2) {
+      return run_scenario(Scenario::UnequalDurationLoop, files);
     }
     if (name == "frame-navigation") {
       if (files.size() != 2) {
@@ -2718,7 +3074,7 @@ int main(int argc, char** argv) {
       return run_scenario(Scenario::KeyframeNavigation, files);
     }
     if (name == "keyframe-navigation-eof" || name == "keyframe-navigation-eof-recovery") {
-      if (files.size() != 2) {
+      if (files.size() != 2 && !(name == "keyframe-navigation-eof-recovery" && files.size() == 3)) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
@@ -2780,6 +3136,14 @@ int main(int argc, char** argv) {
       }
       return run_scenario(Scenario::CropCopy, files);
     }
+    if (name == "vfr-loop" && files.size() == 2) {
+      return run_scenario(Scenario::VfrLoop, files);
+    }
+#ifdef TEST_WRAP_SEEK
+    if ((name == "failed-undo" || name == "failed-restore") && files.size() == 2) {
+      return run_scenario(name == "failed-undo" ? Scenario::FailedUndo : Scenario::FailedRestore, files);
+    }
+#endif
     if (name == "interactive-crop") {
       if (files.size() != 2) {
         print_usage(argv[0]);

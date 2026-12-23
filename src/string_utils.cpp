@@ -1,8 +1,10 @@
 #include "string_utils.h"
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -136,26 +138,24 @@ std::string format_command_line_for_log(const std::vector<std::string>& args) {
   return result;
 }
 
-std::string format_position(const float position, const bool use_compact) {
+std::string format_position(const double position, const bool use_compact) {
   const std::string sign = position < 0 ? "-" : "";
-  const float rounded_millis = std::round(std::fabs(position) * 1000.0F);
-
-  const int milliseconds = rounded_millis;
-  const int seconds = milliseconds / 1000;
-  const int minutes = seconds / 60;
-  const int hours = minutes / 60;
+  const long long milliseconds = std::llround(std::fabs(position) * 1000.0);
+  const long long seconds = milliseconds / 1000;
+  const long long minutes = seconds / 60;
+  const long long hours = minutes / 60;
 
   if (!use_compact || minutes >= 60) {
-    return string_sprintf("%s%02d:%02d:%02d.%03d", sign.c_str(), hours, minutes % 60, seconds % 60, milliseconds % 1000);
+    return string_sprintf("%s%02lld:%02lld:%02lld.%03lld", sign.c_str(), hours, minutes % 60, seconds % 60, milliseconds % 1000);
   }
   if (seconds >= 60) {
-    return string_sprintf("%s%02d:%02d.%03d", sign.c_str(), minutes, seconds % 60, milliseconds % 1000);
+    return string_sprintf("%s%02lld:%02lld.%03lld", sign.c_str(), minutes, seconds % 60, milliseconds % 1000);
   }
 
-  return string_sprintf("%s%d.%03d", sign.c_str(), seconds, milliseconds % 1000);
+  return string_sprintf("%s%lld.%03lld", sign.c_str(), seconds, milliseconds % 1000);
 }
 
-std::string format_duration(const float duration) {
+std::string format_duration(const double duration) {
   return duration > 0 ? format_position(duration, false) : "unknown duration";
 }
 
@@ -166,9 +166,12 @@ double parse_strict_double(const std::string& s) {
 
   char* end = nullptr;
   const char* str = s.c_str();
+  errno = 0;
   double val = std::strtod(str, &end);
 
-  if (end != (str + s.size()) || !std::isfinite(val)) {
+  // -Ofast can optimize isfinite() away. Require a decimal number and
+  // check strtod's range error even in release builds.
+  if (end != (str + s.size()) || errno == ERANGE || s.find_first_not_of("0123456789.+-eE") != std::string::npos) {
     throw std::invalid_argument("Invalid floating point string: " + s);
   }
 
@@ -176,39 +179,38 @@ double parse_strict_double(const std::string& s) {
 }
 
 double parse_timestamps_to_seconds(const std::string& timestamp) {
-  std::istringstream ss(timestamp);
-  std::string token;
-  std::vector<std::string> parts;
-
-  // split the timestamp by ':'
-  while (std::getline(ss, token, ':')) {
-    parts.push_back(token);
+  if (timestamp.empty() || timestamp.back() == ':') {
+    throw std::invalid_argument("Invalid timestamp format");
   }
 
+  // The sign applies to the whole timestamp, including -0:00.080.
+  const bool negative = timestamp.front() == '-';
+  const bool has_sign = negative || timestamp.front() == '+';
+  const auto parts = string_split(timestamp.substr(has_sign ? 1 : 0), ':');
   if (parts.empty() || parts.size() > 3) {
     throw std::invalid_argument("Invalid timestamp format");
   }
 
-  // Initialize time components
-  int hours = 0, minutes = 0;
-  double seconds = 0.0;
-
-  try {
-    if (parts.size() == 3) {
-      hours = std::stoi(parts[0]);
-      minutes = std::stoi(parts[1]);
-      seconds = parse_strict_double(parts[2]);
-    } else if (parts.size() == 2) {
-      minutes = std::stoi(parts[0]);
-      seconds = parse_strict_double(parts[1]);
-    } else if (parts.size() == 1) {
-      seconds = parse_strict_double(parts[0]);
+  double whole_minutes = 0;
+  for (size_t i = 0; i + 1 < parts.size(); ++i) {
+    if (parts[i].empty() || parts[i].find_first_not_of("0123456789") != std::string::npos) {
+      throw std::invalid_argument("Invalid numeric value in timestamp");
     }
-  } catch (const std::exception& e) {
+    whole_minutes = whole_minutes * 60 + std::stoi(parts[i]);
+  }
+  if (parts.back().empty() || parts.back().find_first_of("+-") == 0) {
     throw std::invalid_argument("Invalid numeric value in timestamp");
   }
+  const double seconds = whole_minutes * 60 + parse_strict_double(parts.back());
+  return negative ? -seconds : seconds;
+}
 
-  return hours * 3600.0 + minutes * 60.0 + seconds;
+int64_t parse_time_shift_offset_ms(const std::string& timestamp) {
+  const double seconds = parse_timestamps_to_seconds(timestamp);
+  if (std::fabs(seconds) >= std::numeric_limits<int64_t>::max() / AV_TIME_BASE) {
+    throw std::out_of_range("Time shift exceeds the timestamp range");
+  }
+  return std::llround(seconds * 1000.0);
 }
 
 double parse_timestamp_for_seek_seconds(const std::string& timestamp) {

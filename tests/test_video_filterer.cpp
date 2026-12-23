@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include "ffmpeg.h"
 #include "video_filter_state.h"
 #include "video_filterer.h"
 #include "video_filterer_classify.h"
@@ -138,12 +139,81 @@ static bool try_build_graph(const int width, const int height, const std::string
   }
 }
 
-int main() {
+static void test_fractional_rate(const char* left_path, const char* right_path, int64_t expected_origin) {
+  Demuxer left(Side::Left(), "", left_path, nullptr, nullptr);
+  Demuxer right(Side::Right(0), "", right_path, nullptr, nullptr);
+  VideoDecoder decoder(Side::Left(), "", "", left.video_codec_parameters(), UNSET_PEAK_LUMINANCE, nullptr, nullptr);
+  VideoDecoder other(Side::Right(0), "", "", right.video_codec_parameters(), UNSET_PEAK_LUMINANCE, nullptr, nullptr);
+  VideoFilterContext context;
+  context.add(Side::Left(), &left, &decoder, "");
+  context.add(Side::Right(0), &right, &other, "");
+  VideoFilterer filter(Side::Left(), &left, &decoder, ToneMapping::Off, ToneMapAlgorithm::Clip, 1.0F, "", "", "", "", "", &context, false);
+
+  // Check output before the playback loop can replace the duration with a
+  // rolling average. Even a rounded 29.970 fps filter drifts from this clock.
+  AVFrame* decoded = av_frame_alloc();
+  AVFrame* output = av_frame_alloc();
+  int count = 0;
+  int decoded_count = 0;
+  int expected_picture = 0;
+  bool correct = left.video_start_time() == expected_origin;
+  auto drain = [&]() {
+    while (filter.receive(output)) {
+      constexpr AVRational period{1001, 30000};
+      correct &= output->pts == av_rescale_q(count, period, AV_R_MICROSECONDS);
+      // A regular output clock alone cannot detect duplication of the wrong
+      // source picture. Check which 25 fps frame actually reached the sink.
+      while (av_rescale_q(expected_picture + 1, AVRational{1, 25}, period) <= count) {
+        ++expected_picture;
+      }
+      const auto* picture = av_dict_get(output->metadata, "test_picture", nullptr, 0);
+      correct &= picture != nullptr && std::to_string(expected_picture) == picture->value;
+#if LIBAVUTIL_VERSION_MAJOR >= 58
+      correct &= ffmpeg::frame_duration(output) == 33367;
+#endif
+      ++count;
+      av_frame_unref(output);
+    }
+  };
+  auto decode = [&](AVPacket* packet) {
+    correct &= decoder.send(packet);
+    while (decoder.receive(decoded, &left)) {
+      ffmpeg::check(av_dict_set_int(&decoded->metadata, "test_picture", decoded_count++, 0));
+      const int64_t original_pts = decoded->pts;
+      correct &= filter.send(decoded);
+      correct &= decoded->pts == original_pts;
+      av_frame_unref(decoded);
+      drain();
+    }
+  };
+  AVPacket packet{};
+  while (left(packet)) {
+    if (packet.stream_index == left.video_stream_index()) {
+      decode(&packet);
+    }
+    av_packet_unref(&packet);
+  }
+  decode(nullptr);
+  filter.close_src();
+  drain();
+  expect_bool("25 to 30000/1001 fps clock and pictures through EOF", correct && decoded_count == 25 && count == 30, true);
+  av_frame_free(&decoded);
+  av_frame_free(&output);
+  const auto geometry = filter.crop_geometry();
+  expect_pair("configured crop space", geometry.crop_space, 320, 180);
+  expect_pair("configured destination", {geometry.width, geometry.height}, 320, 180);
+}
+
+int main(int argc, char** argv) {
   const int src_w = 1920;
   const int src_h = 1080;
   const CropState hd_crop{{100, 50, 1600, 900}, true};
 
   try {
+    if (argc == 3 || argc == 4) {
+      test_fractional_rate(argv[1], argv[2], argc == 4 ? std::stoll(argv[3]) : 0);
+      return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     const std::string none = video_filter_state::compose_filters("", "", {}, false);
     ConfiguredGraph identity = build_graph(src_w, src_h, none);
     expect_pair("no filters crop-space is decoded size", crop_space(identity, "", src_w, src_h), src_w, src_h);
@@ -234,9 +304,12 @@ int main() {
     expect_bool("post user crop is unsupported", crop_supported(user_crop, "", false), false);
     free_graph(user_crop);
 
-    ConfiguredGraph eq_g = build_graph(src_w, src_h, video_filter_state::compose_filters("", "eq=contrast=1", {}, false));
-    expect_bool("unknown same-size eq is supported", crop_supported(eq_g, "", false), true);
-    free_graph(eq_g);
+    // The eq filter is absent from some FFmpeg builds. Negate exercises
+    // the same unknown, size-preserving filter path.
+    const char* same_size = avfilter_get_by_name("eq") ? "eq=contrast=1" : "negate";
+    ConfiguredGraph same_size_g = build_graph(src_w, src_h, video_filter_state::compose_filters("", same_size, {}, false));
+    expect_bool("unknown same-size filter is supported", crop_supported(same_size_g, "", false), true);
+    free_graph(same_size_g);
 
     ConfiguredGraph zscale_g;
     if (avfilter_get_by_name("zscale") != nullptr && try_build_graph(src_w, src_h, video_filter_state::compose_filters("", "zscale=w=1280:h=720", {}, false), &zscale_g)) {

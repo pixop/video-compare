@@ -168,6 +168,9 @@ int main(int argc, char** argv) {
   int reference_updates = 0;
   int stationary_cache_updates = 0;
   int stationary_reference_updates = 0;
+  int stationary_columns = 0;
+  int expected_columns = 0;
+  int previous_split = 0;
 
   // First verify a long sweep with unchanged paused frames pixel-for-pixel,
   // then exercise swaps, changing frames, source changes and texture resets.
@@ -218,6 +221,10 @@ int main(int argc, char** argv) {
     const auto right_pixels = right.pixels(ten_bpc);
     const int left_end = show_left ? (show_right ? split : kWidth) : 0;
     const int right_start = show_right ? (show_left ? split : 0) : kWidth;
+    if (stationary) {
+      expected_columns += step == 0 ? kWidth : std::abs(split - previous_split);
+      previous_split = split;
+    }
 
     // Baseline: always refresh the current visible regions.
     if (left_end > 0) {
@@ -241,26 +248,32 @@ int main(int argc, char** argv) {
 
     // Optimize the paused split view in both 8-bit and 10-bit modes.
     if (left_end > 0 && (!enabled || cache.needs_left_upload(left_end))) {
-      if (!upload(optimized, left_pixels, 0, left_end, ten_bpc)) {
+      const int start = enabled ? cache.left_upload_start() : 0;
+      if (!upload(optimized, left_pixels, start, left_end, ten_bpc)) {
         std::fprintf(stderr, "Optimized left update failed: %s\n", SDL_GetError());
         return EXIT_FAILURE;
       }
       if (enabled)
         cache.left_uploaded(left_end);
       ++cache_updates;
-      if (stationary)
+      if (stationary) {
         ++stationary_cache_updates;
+        stationary_columns += left_end - start;
+      }
     }
     if (right_start < kWidth && (!enabled || cache.needs_right_upload(right_start))) {
-      if (!upload(optimized, right_pixels, right_start, kWidth, ten_bpc)) {
+      const int end = enabled ? cache.right_upload_end() : kWidth;
+      if (!upload(optimized, right_pixels, right_start, end, ten_bpc)) {
         std::fprintf(stderr, "Optimized right update failed: %s\n", SDL_GetError());
         return EXIT_FAILURE;
       }
       if (enabled)
         cache.right_uploaded(right_start);
       ++cache_updates;
-      if (stationary)
+      if (stationary) {
         ++stationary_cache_updates;
+        stationary_columns += end - right_start;
+      }
     }
 
     if (!render(renderer, reference, split, show_left, show_right, expected) || !render(renderer, optimized, split, show_left, show_right, actual)) {
@@ -283,6 +296,10 @@ int main(int argc, char** argv) {
     ++comparisons;
   }
 
+  if (stationary_columns != expected_columns) {
+    std::fprintf(stderr, "FAIL stationary sweep uploaded %d columns instead of %d\n", stationary_columns, expected_columns);
+    return EXIT_FAILURE;
+  }
   // The stationary sweep verified the pixels, not just the upload counts.
   if (stationary_cache_updates >= stationary_reference_updates) {
     std::fprintf(stderr, "FAIL no upload reduction over the stationary pixel-equivalence sweep\n");

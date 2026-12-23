@@ -37,12 +37,12 @@ inline int check(const std::string& file_name, const int status) {
   return status;
 }
 
-inline float pts_in_secs(const AVFrame* frame) {
+inline double pts_in_secs(const AVFrame* frame) {
   return frame->pts * AV_TIME_TO_SEC;
 }
 
 inline int64_t& frame_duration(AVFrame* frame) {
-#if (LIBAVUTIL_VERSION_INT < AV_VERSION_INT(59, 8, 100))
+#if LIBAVUTIL_VERSION_MAJOR < 58
   return frame->pkt_duration;
 #else
   return frame->duration;

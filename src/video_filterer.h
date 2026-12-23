@@ -71,6 +71,9 @@ class VideoFilterer : public SideAware {
 
   void close_src();
 
+  // Set only while workers are idle. A recovery seek replays the GOP up
+  // through the picture that is still in the display buffer.
+  void discard_through(int64_t pts) { discard_through_pts_ = pts; }
   bool send(AVFrame* decoded_frame);
   bool receive(AVFrame* filtered_frame);
 
@@ -83,10 +86,15 @@ class VideoFilterer : public SideAware {
   size_t dest_width() const;
   size_t dest_height() const;
   AVPixelFormat dest_pixel_format() const;
-  // Pre-crop insertion size (after pre-filters, before crop/post-filters).
-  // Independent of whether a crop is currently enabled.
-  std::pair<int, int> crop_space_dimensions() const;
-  bool interactive_crop_supported() const;
+
+  // The UI can request a crop while the filter thread rebuilds the graph.
+  // Keep the output and pre-crop sizes from the same configured graph.
+  struct CropGeometry {
+    int width{}, height{};
+    std::pair<int, int> crop_space;
+    bool interactive_supported{};
+  };
+  CropGeometry crop_geometry() const;
 
   bool set_crop_rect(const CropRect* rect);
   bool set_crop_state(const CropState& state);
@@ -95,25 +103,24 @@ class VideoFilterer : public SideAware {
 
  private:
   int init_filters();
-  void capture_crop_space_dimensions();
-  void capture_interactive_crop_support();
+  void capture_crop_geometry();
 
   void mark_filter_changed();
 
   const Demuxer* demuxer_;
-  const VideoDecoder* video_decoder_;
+  int64_t fps_origin_ticks_{0};
+  int64_t next_input_pts_{AV_NOPTS_VALUE};
+  int64_t discard_through_pts_{AV_NOPTS_VALUE};
   const ToneMapping tone_mapping_mode_;
   const ToneMapAlgorithm tone_map_algorithm_;
   const float boost_tone_{1.0F};
 
   std::string pre_filter_description_;
   std::string post_filter_description_;
+  std::string configured_filters_;
 
   int width_;
   int height_;
-  int crop_space_width_;
-  int crop_space_height_;
-  bool interactive_crop_supported_{false};
   AVPixelFormat pixel_format_;
   AVColorSpace color_space_;
   AVColorRange color_range_;
@@ -134,7 +141,8 @@ class VideoFilterer : public SideAware {
 
   CropState crop_{};
   CropState pending_crop_{};
-  mutable std::mutex pending_crop_mutex_;
+  CropGeometry crop_geometry_;
+  mutable std::mutex crop_mutex_;
 
   std::atomic_bool filter_changed_{false};
   std::atomic<int> filter_generation_{0};

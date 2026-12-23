@@ -69,9 +69,16 @@ Demuxer::Demuxer(const Side& side, const std::string& demuxer_name, const std::s
 
   av_freep(&opts_for_streams);
 
-  // Snapshot duration before the demux thread starts reading packets.
-  const int64_t stream_duration = format_context_->streams[video_stream_index_]->duration;
-  duration_ = stream_duration != AV_NOPTS_VALUE ? av_rescale_q(stream_duration, time_base(), AV_R_MICROSECONDS) : (format_context_->duration != AV_NOPTS_VALUE ? format_context_->duration : 0);
+  // av_read_frame can update stream metadata, including codecpar->codec_id.
+  // Keep the original stream identity and clock for probing and playback.
+  AVStream* stream = format_context_->streams[video_stream_index_];
+  codec_id_ = stream->codecpar->codec_id;
+  time_base_ = stream->time_base;
+  frame_rate_ = av_guess_frame_rate(format_context_, stream, nullptr);
+  stream_duration_ = stream->duration;
+  stream_start_ = stream->start_time;
+  video_start_time_ = stream_start_ != AV_NOPTS_VALUE ? av_rescale_q(stream_start_, time_base_, AV_R_MICROSECONDS) : container_start_time();
+  duration_ = stream_duration_ != AV_NOPTS_VALUE ? av_rescale_q(stream_duration_, time_base_, AV_R_MICROSECONDS) : (format_context_->duration != AV_NOPTS_VALUE ? format_context_->duration : 0);
 
   keyframe_navigation_seekable_ = format_context_ != nullptr && format_context_->pb != nullptr && (format_context_->pb->seekable & AVIO_SEEKABLE_NORMAL) != 0;
 }
@@ -96,7 +103,7 @@ int Demuxer::video_stream_index() const {
 }
 
 AVRational Demuxer::time_base() const {
-  return format_context_->streams[video_stream_index_]->time_base;
+  return time_base_;
 }
 
 int64_t Demuxer::duration() const {
@@ -108,13 +115,7 @@ int64_t Demuxer::container_start_time() const {
 }
 
 int64_t Demuxer::video_start_time() const {
-  const AVStream* video_stream = format_context_->streams[video_stream_index_];
-
-  if (video_stream->start_time != AV_NOPTS_VALUE) {
-    return av_rescale_q(video_stream->start_time, video_stream->time_base, AV_R_MICROSECONDS);
-  }
-
-  return container_start_time();
+  return video_start_time_;
 }
 
 int Demuxer::rotation() const {
@@ -141,8 +142,8 @@ int Demuxer::rotation() const {
   return theta;
 }
 
-AVRational Demuxer::guess_frame_rate(AVFrame* frame) const {
-  return av_guess_frame_rate(format_context_, format_context_->streams[video_stream_index_], frame);
+AVRational Demuxer::guess_frame_rate() const {
+  return frame_rate_;
 }
 
 AVRational Demuxer::sample_aspect_ratio(AVFrame* frame) const {
@@ -300,29 +301,24 @@ bool Demuxer::probe_context_matches_live() const {
     return false;
   }
 
-  const AVStream* live = format_context_->streams[video_stream_index_];
   const AVStream* probe = probe_format_context_->streams[probe_video_stream_index_];
-  if (live == nullptr || probe == nullptr || live->codecpar == nullptr || probe->codecpar == nullptr) {
+  if (probe == nullptr || probe->codecpar == nullptr) {
     return false;
   }
 
-  if (live->codecpar->codec_id != probe->codecpar->codec_id) {
+  if (codec_id_ != probe->codecpar->codec_id) {
     return false;
   }
 
-  if (live->time_base.num != probe->time_base.num || live->time_base.den != probe->time_base.den) {
+  if (time_base_.num != probe->time_base.num || time_base_.den != probe->time_base.den) {
     return false;
   }
 
-  const int64_t live_duration = live->duration;
-  const int64_t probe_duration = probe->duration;
-  if (live_duration != AV_NOPTS_VALUE && probe_duration != AV_NOPTS_VALUE && live_duration != probe_duration) {
+  if (stream_duration_ != AV_NOPTS_VALUE && probe->duration != AV_NOPTS_VALUE && stream_duration_ != probe->duration) {
     return false;
   }
 
-  const int64_t live_start = live->start_time;
-  const int64_t probe_start = probe->start_time;
-  if (live_start != AV_NOPTS_VALUE && probe_start != AV_NOPTS_VALUE && live_start != probe_start) {
+  if (stream_start_ != AV_NOPTS_VALUE && probe->start_time != AV_NOPTS_VALUE && stream_start_ != probe->start_time) {
     return false;
   }
 

@@ -233,36 +233,49 @@ void FormatConverter::operator()(AVFrame* src, AVFrame* dst) {
   uint8_t* dst_planes[4] = {dst->data[0], dst->data[1], dst->data[2], dst->data[3]};
   int dst_linesizes[4] = {dst->linesize[0], dst->linesize[1], dst->linesize[2], dst->linesize[3]};
 
-  bool used_scratch = false;
+  bool canvas_filled = false;
 
   if (conversion_fit_ == ConversionFit::Native) {
     const ContentRect content = content_rect_in_canvas(conversion_fit_, static_cast<int>(dest_width_), static_cast<int>(dest_height_), static_cast<int>(src_width_), static_cast<int>(src_height_));
     const bool has_padding = (content.x != 0) || (content.y != 0) || (content.width != static_cast<int>(dest_width_)) || (content.height != static_cast<int>(dest_height_));
 
     if (has_padding) {
-      if (dst->data[0] != nullptr && dst->linesize[0] > 0) {
-        std::memset(dst->data[0], 0, static_cast<size_t>(dst->linesize[0]) * dest_height_);
+      const int bpp = packed_dest_bytes_per_pixel();
+      if (dst->data[0] == nullptr || dst->linesize[0] < static_cast<int>(dest_width_) * bpp) {
+        throw ffmpeg::Error{"Invalid native conversion canvas"};
       }
+      const size_t pitch = dst->linesize[0];
+      const size_t bottom = content.y + content.height;
+      // Only clear the bars. All content pixels are overwritten below.
+      std::memset(dst->data[0], 0, pitch * content.y);
+      std::memset(dst->data[0] + pitch * bottom, 0, pitch * (dest_height_ - bottom));
 
-      if (content.x != 0) {
-        // Avoid passing an interior, potentially unaligned packed-RGB
-        // destination pointer to sws_scale. Convert to aligned scratch, then blit.
-        const int bpp = packed_dest_bytes_per_pixel();
-
-        ensure_native_scratch(content.width, content.height);
-
-        uint8_t* scratch_planes[4] = {native_scratch_, nullptr, nullptr, nullptr};
-        int scratch_linesizes[4] = {native_scratch_linesize_, 0, 0, 0};
-
-        sws_scale(conversion_context_, src->data, src->linesize, 0, static_cast<int>(src_height_), scratch_planes, scratch_linesizes);
-
-        const int row_bytes = content.width * bpp;
-        for (int y = 0; y < content.height; ++y) {
-          std::memcpy(dst->data[0] + static_cast<ptrdiff_t>(content.y + y) * dst->linesize[0] + static_cast<ptrdiff_t>(content.x) * bpp, native_scratch_ + static_cast<ptrdiff_t>(y) * native_scratch_linesize_,
-                      static_cast<size_t>(row_bytes));
+      if (content.width != static_cast<int>(dest_width_)) {
+        // A matching packed RGB source already has the rows we need.
+        // Otherwise convert into aligned scratch first. An interior canvas
+        // pointer may be unaligned, and a scaler can overwrite a narrow bar.
+        const uint8_t* pixels = src->data[0];
+        int stride = src->linesize[0];
+        if (src_pixel_format_ != dest_pixel_format_) {
+          ensure_native_scratch(content.width, content.height);
+          uint8_t* scratch_planes[4] = {native_scratch_, nullptr, nullptr, nullptr};
+          int scratch_linesizes[4] = {native_scratch_linesize_, 0, 0, 0};
+          ffmpeg::check(sws_scale(conversion_context_, src->data, src->linesize, 0, static_cast<int>(src_height_), scratch_planes, scratch_linesizes));
+          pixels = native_scratch_;
+          stride = native_scratch_linesize_;
         }
 
-        used_scratch = true;
+        const size_t left_bytes = content.x * bpp;
+        const size_t row_bytes = content.width * bpp;
+        const size_t right_bytes = pitch - left_bytes - row_bytes;
+        for (int y = 0; y < content.height; ++y) {
+          uint8_t* row = dst->data[0] + pitch * (content.y + y);
+          std::memset(row, 0, left_bytes);
+          std::memcpy(row + left_bytes, pixels + static_cast<ptrdiff_t>(y) * stride, row_bytes);
+          std::memset(row + left_bytes + row_bytes, 0, right_bytes);
+        }
+
+        canvas_filled = true;
       } else if (content.y != 0) {
         dst_planes[0] = dst->data[0] + static_cast<ptrdiff_t>(content.y) * dst->linesize[0];
         dst_planes[1] = nullptr;
@@ -272,7 +285,7 @@ void FormatConverter::operator()(AVFrame* src, AVFrame* dst) {
     }
   }
 
-  if (!used_scratch) {
+  if (!canvas_filled) {
     sws_scale(conversion_context_,
               // Source
               src->data, src->linesize, 0, static_cast<int>(src_height_),

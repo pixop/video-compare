@@ -185,6 +185,31 @@ static void test_native_rgb48le() {
   free_frame(dst);
 }
 
+static void test_native_rgb48_inverted_rows() {
+  FormatConverter converter(7, 5, 14, 8, AV_PIX_FMT_RGB48LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_BT709, AVCOL_RANGE_JPEG, ConversionFit::Native, NONE, SWS_POINT);
+  AVFrame* src = alloc_frame(7, 5, AV_PIX_FMT_RGB48LE);
+  AVFrame* dst = alloc_frame(14, 8, AV_PIX_FMT_RGB48LE);
+  for (int y = 0; y < 5; ++y) {
+    std::memset(src->data[0] + y * src->linesize[0], y + 1, src->linesize[0]);
+  }
+  std::memset(dst->data[0], 0xff, dst->linesize[0] * 8);
+  src->data[0] += 4 * src->linesize[0];
+  src->linesize[0] *= -1;
+  converter(src, dst);
+  bool ok = true;
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 14 * 6; ++x) {
+      const int expected = y >= 1 && y < 6 && x >= 3 * 6 && x < 10 * 6 ? 6 - y : 0;
+      ok &= dst->data[0][y * dst->linesize[0] + x] == expected;
+    }
+  }
+  (ok ? pass : fail)("native RGB48LE negative stride with odd padding");
+  src->data[0] += 4 * src->linesize[0];
+  src->linesize[0] *= -1;
+  free_frame(src);
+  free_frame(dst);
+}
+
 static void test_native_src_equals_canvas() {
   FormatConverter converter(4, 4, 4, 4, AV_PIX_FMT_RGB24, AV_PIX_FMT_RGB24, AVCOL_SPC_BT709, AVCOL_RANGE_JPEG, ConversionFit::Native, NONE, SWS_POINT);
   AVFrame* src = alloc_frame(4, 4, AV_PIX_FMT_RGB24);
@@ -312,6 +337,42 @@ static void test_native_same_converter_resize() {
   free_frame(dst);
 }
 
+static void test_native_padding_pixels() {
+  // Equal strides allow swscale to copy source padding along with the
+  // pixels. Make both that padding and any recycled destination bytes visible.
+  constexpr int src_w = 33, src_h = 15;
+  for (const AVPixelFormat format : {AV_PIX_FMT_RGB24, AV_PIX_FMT_RGB48LE}) {
+    const int bpp = format == AV_PIX_FMT_RGB24 ? 3 : 6;
+    AVFrame* src = alloc_frame(src_w, src_h, format);
+    std::memset(src->data[0], 0x80, src->linesize[0] * src_h);
+    for (const int extra_width : {0, 1, 4, 7}) {
+      for (const int extra_height : {0, 1, 6, 9}) {
+        const int width = src_w + extra_width, height = src_h + extra_height;
+        FormatConverter converter(src_w, src_h, width, height, format, format, AVCOL_SPC_BT709, AVCOL_RANGE_JPEG, ConversionFit::Native, NONE, SWS_POINT);
+        AVFrame* dst = alloc_frame(width, height, format);
+        std::memset(dst->data[0], 0xee, dst->linesize[0] * height);
+        converter(src, dst);
+        bool ok = true;
+        for (int y = 0; y < height; ++y) {
+          for (int x = 0; x < width; ++x) {
+            const int sx = x - extra_width / 2, sy = y - extra_height / 2;
+            const bool inside = sx >= 0 && sx < src_w && sy >= 0 && sy < src_h;
+            for (int c = 0; c < bpp; ++c) {
+              ok &= dst->data[0][y * dst->linesize[0] + x * bpp + c] == (inside ? 0x80 : 0);
+            }
+          }
+        }
+        if (!ok) {
+          std::fprintf(stderr, "FAIL native padding %dx%d, %d bytes/pixel\n", width, height, bpp);
+          ++failures;
+        }
+        free_frame(dst);
+      }
+    }
+    free_frame(src);
+  }
+}
+
 static void test_native_vertical_padding() {
   const int src_w = 8;
   const int src_h = 4;
@@ -384,10 +445,12 @@ int main() {
   test_native_rgb24_centered();
   test_native_rgb24_odd_offset_and_linesize();
   test_native_rgb48le();
+  test_native_rgb48_inverted_rows();
   test_native_src_equals_canvas();
   test_native_src_change_still_fits();
   test_native_overflow_throws();
   test_native_same_converter_resize();
+  test_native_padding_pixels();
   test_native_vertical_padding();
   test_native_scratch_rejects_planar_dest();
   test_stretch_fills_canvas();
