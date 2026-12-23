@@ -163,6 +163,12 @@ for rate in 24 30 120; do
   ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=160x90:rate=$rate:duration=3" -c:v mpeg4 -g 12 -bf 2 -q:v 5 "$out_dir/catchup_$rate.mp4"
   ffmpeg -hide_banner -loglevel error -y -i "$out_dir/catchup_$rate.mp4" -c copy "$out_dir/catchup_$rate.mkv"
 done
+# Encode the picture number as eight vertical bars for SDL presentation checks.
+for rate in 60 120; do
+  ffmpeg -hide_banner -loglevel error -y -f lavfi \
+    -i "nullsrc=s=160x90:r=$rate:d=2,geq=lum='if(bitand(N,pow(2,floor(X/20))),235,16)':cb=128:cr=128" \
+    -c:v mpeg4 -q:v 3 "$out_dir/pictures_$rate.mp4"
+done
 generate_clip "$out_dir/crop_left_320.mp4" 1 25 320x180
 generate_clip "$out_dir/crop_right0_640.mp4" 1 25 640x360
 generate_clip "$out_dir/crop_right1_320.mp4" 1 25 320x180

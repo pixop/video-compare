@@ -78,7 +78,7 @@ tests/test_scope_color$(EXE): TEST_LIBS = $(LDLIBS)
 
 ifeq ($(shell uname),Linux)
 $(integration_obj): override CXXFLAGS += -DTEST_WRAP_SEEK
-integration_wrap_seek = -Wl,--wrap=av_seek_frame -Wl,--wrap=TTF_RenderText_Blended
+integration_wrap_seek = -Wl,--wrap=av_seek_frame -Wl,--wrap=TTF_RenderText_Blended -Wl,--wrap=SDL_PollEvent -Wl,--wrap=SDL_RenderPresent
 endif
 
 $(integration_bin): $(integration_obj) $(integration_app_obj)
@@ -234,7 +234,9 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	$$wrap ./$(integration_bin) interactive-crop "$$media/crop_left_320.mp4" "$$media/crop_right1_320.mp4"; \
 	$$wrap ./$(integration_bin) vfr-loop "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
 	if [ -n "$(integration_wrap_seek)" ]; then \
-		for scenario in failed-undo failed-restore; do \
+		$$wrap ./$(integration_bin) pictures-filtered "$$media/multi_sync_60.mp4" "$$media/pictures_60.mp4"; \
+		$$wrap ./$(integration_bin) pictures-native "$$media/catchup_24.mp4" "$$media/pictures_120.mp4"; \
+		for scenario in failed-undo failed-restore fps fps-catchup; do \
 			$$wrap ./$(integration_bin) $$scenario "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
 		done; \
 	fi; \

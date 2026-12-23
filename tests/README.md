@@ -35,6 +35,8 @@ Integration scenarios (one fresh process each):
 - `shift-across-tab` — checks that a one-frame shift at 25 fps stays at 40 ms after switching to 60 fps and seeking.
 - `empty-crop` — checks that a crop stops with a clear error if seeking succeeds but the filter produces no replacement frame.
 - `time-shift-sync` — checks a negative offset combined with a 2× multiplier through a seek, a step, catch-up, a swap and a failed seek.
+- `pictures-filtered` and `pictures-native` (Linux) — read numbered bars from the right image before SDL presents it. Check consecutive source pictures for 60 fps with a 200 fps right filter and native 24 vs 120 fps.
+- `fps` and `fps-catchup` (Linux) — check the X overlay at 25 fps and during forced slow playback with a 200 fps right filter. Idle polls must not count as redraws and catch-up time must count toward both rates.
 - `shared-decoder-eof` — checks the last output frame of an fps filter fed by a shared decoder.
 - `unequal-duration-loop` — verifies that automatic looping starts when the shorter input drains, in both input orders.
 - `clipboard-seek` — checks millisecond and higher-precision timestamps and an absolute seek to zero.

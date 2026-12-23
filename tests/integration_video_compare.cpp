@@ -36,12 +36,53 @@ extern "C" {
 // Capture the speed label actually sent to SDL_ttf, including after Tab.
 static std::atomic<int> seek_calls{0};
 static bool saw_seek_warning = false;
+
+// Read the actual right-hand image immediately before SDL presents the HStack.
+static bool capture_pictures = false;
+static std::vector<int> pictures;
+extern "C" void __real_SDL_RenderPresent(SDL_Renderer*);
+extern "C" void __wrap_SDL_RenderPresent(SDL_Renderer* renderer) {
+  if (capture_pictures) {
+    SDL_Rect row{320, 90, 320, 1};
+    uint8_t rgb[320 * 3];
+    int number = 0;
+    if (SDL_RenderReadPixels(renderer, &row, SDL_PIXELFORMAT_RGB24, rgb, sizeof(rgb)) != 0) {
+      number = -1;
+    } else {
+      for (int bit = 0; bit < 8; ++bit) {
+        if (rgb[3 * (bit * 40 + 20)] > 128) {
+          number |= 1 << bit;
+        }
+      }
+    }
+    if (pictures.empty() || pictures.back() != number) {
+      pictures.push_back(number);
+    }
+  }
+  __real_SDL_RenderPresent(renderer);
+}
+
+// Simulate stalls on catch-up iterations too, independent of CPU speed.
+static bool slow_fps_test = false;
+static std::string first_fps_label;
+extern "C" int __real_SDL_PollEvent(SDL_Event*);
+extern "C" int __wrap_SDL_PollEvent(SDL_Event* event) {
+  const int result = __real_SDL_PollEvent(event);
+  if (slow_fps_test && result == 0) {
+    SDL_Delay(10);
+  }
+  return result;
+}
+
 static std::string hud_speed;
 static double max_clock_error_30fps = 0.0;
 extern "C" SDL_Surface* __real_TTF_RenderText_Blended(TTF_Font*, const char*, SDL_Color);
 extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended(TTF_Font* font, const char* text, SDL_Color color) {
   if (std::strcmp(text, "Seeking requires seekable inputs") == 0) {
     saw_seek_warning = true;
+  }
+  if (first_fps_label.empty() && std::strncmp(text, "Video/UI FPS:", 13) == 0) {
+    first_fps_label = text;
   }
   if (text[0] == '@') {
     hud_speed = text;
@@ -100,6 +141,10 @@ enum class Scenario {
   CropCopy,
   VfrLoop,
 #ifdef TEST_WRAP_SEEK
+  PicturesFiltered,
+  PicturesNative,
+  Fps,
+  FpsCatchup,
   FailedUndo,
   FailedRestore,
 #endif
@@ -237,6 +282,14 @@ const char* scenario_name(const Scenario scenario) {
     case Scenario::VfrLoop:
       return "vfr-loop";
 #ifdef TEST_WRAP_SEEK
+    case Scenario::PicturesFiltered:
+      return "pictures-filtered";
+    case Scenario::PicturesNative:
+      return "pictures-native";
+    case Scenario::Fps:
+      return "fps";
+    case Scenario::FpsCatchup:
+      return "fps-catchup";
     case Scenario::FailedUndo:
       return "failed-undo";
     case Scenario::FailedRestore:
@@ -1644,6 +1697,14 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
       sleep_ms(50);
     }
 #ifdef TEST_WRAP_SEEK
+  } else if (scenario == Scenario::PicturesFiltered || scenario == Scenario::PicturesNative) {
+    // Give instrumented builds time to present the sample in order.
+    sleep_ms(1000);
+  } else if (scenario == Scenario::Fps || scenario == Scenario::FpsCatchup) {
+    // Read the first full second before holding X itself forces extra redraws.
+    sleep_ms(300);
+    push_keydown(SDLK_x, SDL_SCANCODE_X, 0);
+    sleep_ms(400);
   } else if (scenario == Scenario::FailedUndo || scenario == Scenario::FailedRestore) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(200);
@@ -1781,6 +1842,18 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     config.auto_loop_mode = Display::Loop::ForwardOnly;
   }
 #ifdef TEST_WRAP_SEEK
+  if (scenario == Scenario::PicturesFiltered || scenario == Scenario::PicturesNative) {
+    config.display_mode = Display::Mode::HStack;
+    config.window_size = std::make_tuple(640, 180);
+    config.disable_auto_filters = true;
+    if (scenario == Scenario::PicturesFiltered) {
+      config.right_videos[0].video_filters = "fps=200";
+    }
+  }
+  if (scenario == Scenario::FpsCatchup) {
+    config.right_videos[0].video_filters = "fps=200";
+    slow_fps_test = true;
+  }
   if (scenario == Scenario::FailedUndo || scenario == Scenario::FailedRestore) {
     config.use_10_bpc = true;
     fail_restore = scenario == Scenario::FailedRestore;
@@ -1829,6 +1902,12 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
   try {
     VideoCompare video_compare(config, keyframe_landing_observer);
+#ifdef TEST_WRAP_SEEK
+    if (scenario == Scenario::PicturesFiltered || scenario == Scenario::PicturesNative) {
+      push_keydown(SDLK_3, SDL_SCANCODE_3, 0);  // Hide the HUD over the markers.
+      capture_pictures = true;
+    }
+#endif
     if (scenario == Scenario::HighDpiInput) {
       // SDL_RenderSetLogicalSize() rewrites mouse events into drawable pixel
       // coordinates. Display's input path expects window coordinates instead.
@@ -2848,6 +2927,28 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       exit_code = EXIT_FAILURE;
     }
 #ifdef TEST_WRAP_SEEK
+  } else if (scenario == Scenario::PicturesFiltered || scenario == Scenario::PicturesNative) {
+    // Repeated pictures are fine. Every transition must advance exactly one.
+    if (pictures.size() < 24) {
+      std::fprintf(stderr, "FAIL %s presented only %zu distinct pictures\n", scenario_name(scenario), pictures.size());
+      exit_code = EXIT_FAILURE;
+    }
+    for (size_t i = 0; i < pictures.size(); ++i) {
+      if (pictures[i] != static_cast<int>(i)) {
+        std::fprintf(stderr, "FAIL %s expected picture %zu, got %d\n", scenario_name(scenario), i, pictures[i]);
+        exit_code = EXIT_FAILURE;
+        break;
+      }
+    }
+  } else if (scenario == Scenario::Fps || scenario == Scenario::FpsCatchup) {
+    // Each slow pair takes eight iterations of at least 10 ms. Instrumentation
+    // can lower both rates. Allow one partial pair at the sample boundary.
+    double video = 0, ui = 0;
+    if (std::sscanf(first_fps_label.c_str(), "Video/UI FPS: %lf/%lf", &video, &ui) != 2 ||
+        (slow_fps_test ? (video <= 0 || video > 13.5 || std::fabs(ui - 8 * video) > 9) : (std::fabs(video - 25) > 3 || std::fabs(ui - video) > 3))) {
+      std::fprintf(stderr, "FAIL %s unexpected video/UI rates '%s'\n", scenario_name(scenario), first_fps_label.c_str());
+      exit_code = EXIT_FAILURE;
+    }
   } else if (scenario == Scenario::FailedUndo || scenario == Scenario::FailedRestore) {
     const auto times = copied_positions(output);
     const auto dumps = parse_display_filters(output);
@@ -3204,6 +3305,12 @@ int main(int argc, char** argv) {
       return run_scenario(Scenario::VfrLoop, files);
     }
 #ifdef TEST_WRAP_SEEK
+    if ((name == "pictures-filtered" || name == "pictures-native") && files.size() == 2) {
+      return run_scenario(name == "pictures-filtered" ? Scenario::PicturesFiltered : Scenario::PicturesNative, files);
+    }
+    if ((name == "fps" || name == "fps-catchup") && files.size() == 2) {
+      return run_scenario(name == "fps" ? Scenario::Fps : Scenario::FpsCatchup, files);
+    }
     if ((name == "failed-undo" || name == "failed-restore") && files.size() == 2) {
       return run_scenario(name == "failed-undo" ? Scenario::FailedUndo : Scenario::FailedRestore, files);
     }
