@@ -1151,14 +1151,13 @@ void VideoCompare::compare() {
     Timer display_refresh_timer;
     sorted_flat_deque<uint32_t> refresh_time_deque(8);
 
-    // for the full cycle
-    Timer full_cycle_timer;
-    sorted_flat_deque<uint32_t> full_cycle_time_deque(NOMINAL_FPS_UPDATE_RATE_US / 1000);
-
+    Timer fps_timer;
+    uint32_t ui_refreshes = 0;
+    uint32_t video_frames = 0;
     std::string previous_frame_combo_tag;
-    int32_t unique_frame_combo_tags_processed = 0;
     std::string fps_message = "Gathering stats... hold onto your pixels!";
 
+    bool resyncing = true;
     double next_refresh_at = 0;
 
     const bool log_event_routing = env_flag_enabled("VIDEO_COMPARE_LOG_EVENT_ROUTING");
@@ -1168,8 +1167,6 @@ void VideoCompare::compare() {
       if (display_->get_show_fps()) {
         display_->set_pending_message(fps_message);
       }
-
-      full_cycle_timer.update();
 
       // Event model:
       // - Only *one* place pumps SDL events (this main loop).
@@ -1364,6 +1361,7 @@ void VideoCompare::compare() {
       const bool physical_seek_required = seek_from_start || (seek_relative != 0.0F) || (shift_right_frames != 0) || force_seek_current_position;
 
       if (keyframe_seek || physical_seek_required) {
+        resyncing = true;
         const int64_t previous_static_shift = static_right_time_shift;
         if (shift_right_frames != 0) {
           keyframe_navigation_.reset_session();
@@ -1802,13 +1800,21 @@ void VideoCompare::compare() {
 
       frame_offset = playback_navigation::adjusted_frame_offset(frame_offset, display_->get_frame_buffer_offset_delta(), last_common_frame_index);
 
-      bool ui_refresh_performed = false;
-
       if (frame_offset >= 0 && !left.frames_.empty() && !right_ptr->frames_.empty()) {
         const bool is_playback_in_sync = all_in_sync();
 
-        // reduce refresh rate to 10 Hz for faster re-syncing
-        const bool skip_refresh = !end_of_file && !is_playback_in_sync && display_refresh_timer.us_until_target() > -RESYNC_UPDATE_RATE_US;
+        // A faster input can present several pictures within one slower frame.
+        // Keep the 10 Hz throttle for startup, seeks and larger discontinuities.
+        if (is_playback_in_sync) {
+          resyncing = false;
+        } else if (store_frames && !resyncing) {
+          resyncing = std::any_of(side_states.begin(), side_states.end(), [&](const auto& pair) {
+            const auto& other = pair.second;
+            const auto period = std::max(reference.delta_pts_, other.delta_pts_);
+            return period <= 0 || playback_timing::pts_distance(reference.pts_, other.pts_) > static_cast<uint64_t>(period);
+          });
+        }
+        const bool skip_refresh = !end_of_file && !is_playback_in_sync && (resyncing || !display_->get_play()) && display_refresh_timer.us_until_target() > -RESYNC_UPDATE_RATE_US;
 
         if (!skip_refresh) {
           const auto& left_frames_ref = !display_->get_swap_left_right() ? left.frames_ : right_ptr->frames_;
@@ -1860,7 +1866,7 @@ void VideoCompare::compare() {
             const std::string frame_combo_tag = FrameMetadata::require_key(left_display_frame) + "|" + FrameMetadata::require_key(right_display_frame);
 
             if (frame_combo_tag != previous_frame_combo_tag) {
-              unique_frame_combo_tags_processed++;
+              video_frames++;
               previous_frame_combo_tag = frame_combo_tag;
             }
           }
@@ -1884,6 +1890,7 @@ void VideoCompare::compare() {
 
             const int64_t frame_duration = comparison_duration();
             if (display_->possibly_refresh(left_display_frame, right_display_frame, current_total_browsable, frame_duration)) {
+              ui_refreshes++;
               // Energy-saving gating for scope windows
               const auto scope_sample = ScopeUpdateState::capture(left_display_frame, right_display_frame, scope_window_roi, display_->get_swap_left_right());
               const bool scope_state_changed = scope_update_state_.has_changed(scope_sample);
@@ -1907,8 +1914,6 @@ void VideoCompare::compare() {
             } else if (!adjusting) {
               wait_for_next_frame(timer_->us_until_target() - refresh_time_deque.average());
             }
-
-            ui_refresh_performed = true;
 
             // calculate next refresh time dynamically based on target playback speed and current refresh timing
             const double target_time_us = std::max(1000.0, static_cast<double>(frame_duration) / display_->get_playback_speed_factor());
@@ -1958,21 +1963,14 @@ void VideoCompare::compare() {
         SDL_WaitEventTimeout(nullptr, 8);
       }
 
-      if (ui_refresh_performed) {
-        full_cycle_time_deque.push_back(-full_cycle_timer.us_until_target());
-
-        // update video/UI frame rate string every second (or if deque gets full)
-        if ((full_cycle_time_deque.sum() > NOMINAL_FPS_UPDATE_RATE_US) || full_cycle_time_deque.full()) {
-          auto calculate_fps = [](const uint32_t num, const uint32_t denom) { return static_cast<float>(num) / static_cast<float>(denom); };
-
-          const float video_fps = calculate_fps(ONE_SECOND_US * unique_frame_combo_tags_processed, full_cycle_time_deque.sum());
-          const float ui_fps = calculate_fps(ONE_SECOND_US, full_cycle_time_deque.average());
-
-          fps_message = string_sprintf("Video/UI FPS: %.1f/%.1f", video_fps, ui_fps);
-
-          full_cycle_time_deque.clear();
-          unique_frame_combo_tags_processed = 0;
-        }
+      // Include time spent catching up even when no refresh was attempted.
+      const int64_t elapsed_us = -fps_timer.us_until_target();
+      if (elapsed_us >= NOMINAL_FPS_UPDATE_RATE_US) {
+        const double per_second = static_cast<double>(ONE_SECOND_US) / elapsed_us;
+        fps_message = string_sprintf("Video/UI FPS: %.1f/%.1f", video_frames * per_second, ui_refreshes * per_second);
+        fps_timer.update();
+        video_frames = 0;
+        ui_refreshes = 0;
       }
     }
   } catch (...) {
