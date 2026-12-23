@@ -58,13 +58,15 @@ std::vector<std::string> tokenize_command_line_options(const std::string& input)
 
 std::string format_command_line_for_log(const std::vector<std::string>& args);
 
-std::string format_position(const float position, const bool use_compact);
+std::string format_position(double position, bool use_compact);
 
-std::string format_duration(const float duration);
+std::string format_duration(double duration);
 
 double parse_strict_double(const std::string& s);
 
 double parse_timestamps_to_seconds(const std::string& timestamp);
+
+int64_t parse_time_shift_offset_ms(const std::string& timestamp);
 
 double parse_timestamp_for_seek_seconds(const std::string& timestamp);
 

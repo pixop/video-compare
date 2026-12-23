@@ -201,6 +201,10 @@ You can specify multiple options in the file. For a configuration stored elsewhe
 
 ## Controls
 
+If any input is non-seekable (for example, a pipe), you can still pause, browse buffered frames
+with `A` and `D`, and advance with `Shift+D`. Seeking, interactive time shifts and cropping require
+all inputs to be seekable, including videos currently hidden by `Tab`.
+
 ### Basic
 
 - `H`: Toggle on-screen help text for controls

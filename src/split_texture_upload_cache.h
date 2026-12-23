@@ -7,8 +7,8 @@
 // pair, the left side owns a valid prefix and the right side a valid suffix.
 // An upload overwrites the other side's overlapping pixels.
 //
-// This cache only records validity; Display still performs the same
-// SDL_UpdateTexture calls and retains responsibility for texture lifetime.
+// Only the gap between a valid boundary and the new split needs uploading.
+// Display owns the texture and invalidates the cache when it changes.
 class SplitTextureUploadCache {
  public:
   void reset(int width) {
@@ -39,6 +39,8 @@ class SplitTextureUploadCache {
 
   bool needs_left_upload(int split_x) const { return split_x > left_valid_end_; }
   bool needs_right_upload(int split_x) const { return split_x < right_valid_start_; }
+  int left_upload_start() const { return left_valid_end_; }
+  int right_upload_end() const { return right_valid_start_; }
 
   void left_uploaded(int split_x) {
     left_valid_end_ = split_x;

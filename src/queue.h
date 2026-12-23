@@ -118,6 +118,7 @@ void Queue<T>::stop() {
 
   stopped_ = true;
   empty_.notify_all();
+  full_.notify_all();
 }
 
 template <class T>
@@ -147,6 +148,7 @@ void Queue<T>::quit() {
 
 template <class T>
 bool Queue<T>::is_empty() {
+  std::lock_guard<std::mutex> lock(mutex_);
   return queue_.empty();
 }
 
@@ -163,5 +165,6 @@ void Queue<T>::empty() {
 
 template <class T>
 int Queue<T>::size() {
+  std::lock_guard<std::mutex> lock(mutex_);
   return queue_.size();
 }
