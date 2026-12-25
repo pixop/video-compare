@@ -305,7 +305,7 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
     detection_state.decoded_count.store(0, std::memory_order_relaxed);
     detection_state.last_counted_pts.store(std::numeric_limits<int64_t>::min(), std::memory_order_relaxed);
   }
-  auto dump_video_info = [&](const Side& side, const std::string& file_name) {
+  auto dump_video_info = [&](const Side& side, const InputVideo& input) {
     const std::string dimensions = string_sprintf("%dx%d", video_decoders_[side]->width(), video_decoders_[side]->height());
     const std::string pixel_format_and_color_space =
         stringify_pixel_format(video_decoders_[side]->pixel_format(), video_decoders_[side]->color_range(), video_decoders_[side]->color_space(), video_decoders_[side]->color_primaries(), video_decoders_[side]->color_trc());
@@ -327,20 +327,22 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
       stringify_decoder(video_decoders_[side].get()).c_str(),
       pixel_format_and_color_space.c_str(),
       demuxers_[side]->format_name().c_str(),
-      file_name.c_str(),
+      input.file_name.c_str(),
       stringify_file_size(demuxers_[side]->file_size(), 2).c_str(),
       stringify_bit_rate(demuxers_[side]->bit_rate(), 1).c_str(),
       video_filterers_[side]->resolved_filter_description().c_str()
     );
     // clang-format on
 
+    if (input.hdr_gain != 1.0F) {
+      info += string_sprintf(", HDR gain %.7g×", input.hdr_gain);
+    }
     sa_log_info(side, info);
   };
 
-  dump_video_info(LEFT, config.left.file_name.c_str());
+  dump_video_info(LEFT, config.left);
   for (size_t i = 0; i < config.right_videos.size(); ++i) {
-    Side right_side = Side::Right(i);
-    dump_video_info(right_side, config.right_videos[i].file_name.c_str());
+    dump_video_info(Side::Right(i), config.right_videos[i]);
   }
 
   // Initialize metadata overlay
@@ -417,9 +419,10 @@ void VideoCompare::recreate_format_converter_for_side(const Side& side, const in
   const AVPixelFormat output_pixel_format = determine_pixel_format(config_);
 
   const auto& filterer = video_filterers_.at(side);
+  const auto& input = side.is_left() ? config_.left : config_.right_videos.at(side.right_index());
   ready_to_seek_.init(ReadyToSeek::ProcessorThread::Converter, side);
   format_converters_[side] = std::make_unique<FormatConverter>(filterer->dest_width(), filterer->dest_height(), canvas_width_, canvas_height_, filterer->dest_pixel_format(), output_pixel_format, video_decoders_[side]->color_space(),
-                                                               video_decoders_[side]->color_range(), config_.conversion_fit, side, sws_flags, config_.native_hdr);
+                                                               video_decoders_[side]->color_range(), config_.conversion_fit, side, sws_flags, config_.native_hdr, input.hdr_gain);
 }
 
 void VideoCompare::recreate_format_converters(const int sws_flags) {

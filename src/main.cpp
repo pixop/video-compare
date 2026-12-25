@@ -458,6 +458,17 @@ unsigned parse_peak_nits(const std::string& nits_str) {
   return static_cast<unsigned>(nits);
 }
 
+float parse_hdr_multiplier(const std::string& value, const std::string& option, const bool native_hdr) {
+  if (!native_hdr) {
+    throw std::logic_error{option + " requires --hdr"};
+  }
+  const double multiplier = std::regex_match(value, POSITIVE_NUMBER_RE) ? parse_strict_double(value) : 0.0;
+  if (multiplier < std::numeric_limits<float>::min() || multiplier > std::numeric_limits<float>::max()) {
+    throw std::logic_error{option + " requires a positive number"};
+  }
+  return static_cast<float>(multiplier);
+}
+
 float parse_boost_tone(const std::string& boost_str) {
   if (boost_str.empty()) {
     return 1.0;
@@ -520,7 +531,7 @@ RightVideoSpec parse_right_video_spec(const std::string& spec) {
   return result;
 }
 
-void apply_right_video_spec(InputVideo& video, const RightVideoSpec& spec, const InputVideo& template_video) {
+void apply_right_video_spec(InputVideo& video, const RightVideoSpec& spec, const InputVideo& template_video, const bool native_hdr) {
   auto get_param = [&](const std::string& key) -> const std::string* {
     auto it = spec.params.find(key);
     return (it != spec.params.end()) ? &it->second : nullptr;
@@ -560,6 +571,9 @@ void apply_right_video_spec(InputVideo& video, const RightVideoSpec& spec, const
   }
   if (const std::string* val = get_param("peak-nits")) {
     video.peak_luminance_nits = parse_peak_nits(*val);
+  }
+  if (const std::string* val = get_param("hdr-gain")) {
+    video.hdr_gain = parse_hdr_multiplier(*val, "--hdr-gain", native_hdr);
   }
   if (const std::string* val = get_param("boost-tone")) {
     video.boost_tone = parse_boost_tone(*val);
@@ -619,6 +633,7 @@ int main(int argc, char** argv) {
          {"left-filters", {"-l", "--left-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the left video (e.g. format=gray,crop=iw:ih-240)", 1},
          {"right-filters", {"-r", "--right-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the right video (e.g. yadif,hqdn3d,pad=iw+320:ih:160:0)", 1},
          {"hdr", {"--hdr"}, "native HDR presentation for BT.601/BT.709 SDR, PQ and HLG (can be mixed; implies --10-bpc and -T off); requires HDR/EDR display", 0},
+         {"hdr-gain", {"--hdr-gain"}, "adjust input brightness in linear light with --hdr, including analysis and PNG exports. Use one positive factor or left:right (e.g. '2', '2.03:1' or ':0.5', default 1)", 1},
          {"hdr-text-boost", {"--hdr-text-boost"}, "Overlay text luminance multiplier in native HDR mode (default 2, original brightness 1)", 1},
          {"sdr-white-nits", {"--sdr-white-nits"}, "SDR reference white in native HDR mode (default 100 nits)", 1},
          {"find-filters", {"--find-filters"}, "find FFmpeg video filters that match the provided search term (e.g. 'scale', 'libvmaf' or 'dnn'; use \"\" to list all)", 1},
@@ -761,16 +776,26 @@ int main(int argc, char** argv) {
       if (config.native_hdr) {
         config.use_10_bpc = true;
       }
+      if (args["hdr-gain"]) {
+        const auto& spec = static_cast<const std::string&>(args["hdr-gain"]);
+        const auto colon = spec.find(':');
+        const auto parse_gain = [&](const std::string& value) { return parse_hdr_multiplier(value, "--hdr-gain", config.native_hdr); };
+        if (colon == std::string::npos) {
+          config.left.hdr_gain = right_template.hdr_gain = parse_gain(spec);
+        } else {
+          if (spec == ":" || spec.find(':', colon + 1) != std::string::npos) {
+            throw std::logic_error{"--hdr-gain expects a positive factor or left:right (e.g. 2, 0.5: or :2)"};
+          }
+          if (colon > 0) {
+            config.left.hdr_gain = parse_gain(spec.substr(0, colon));
+          }
+          if (colon + 1 < spec.size()) {
+            right_template.hdr_gain = parse_gain(spec.substr(colon + 1));
+          }
+        }
+      }
       if (args["hdr-text-boost"]) {
-        if (!config.native_hdr) {
-          throw std::logic_error{"--hdr-text-boost requires --hdr"};
-        }
-        const auto& value = static_cast<const std::string&>(args["hdr-text-boost"]);
-        const double boost = std::regex_match(value, POSITIVE_NUMBER_RE) ? parse_strict_double(value) : 0.0;
-        if (boost < std::numeric_limits<float>::min() || boost > std::numeric_limits<float>::max()) {
-          throw std::logic_error{"--hdr-text-boost requires a positive number"};
-        }
-        config.hdr_text_boost = static_cast<float>(boost);
+        config.hdr_text_boost = parse_hdr_multiplier(static_cast<const std::string&>(args["hdr-text-boost"]), "--hdr-text-boost", config.native_hdr);
       }
       if (args["sdr-white-nits"]) {
         if (!config.native_hdr) {
@@ -1082,7 +1107,7 @@ int main(int argc, char** argv) {
         right_video.hw_accel_options = nullptr;
         av_dict_copy(&right_video.hw_accel_options, right_template.hw_accel_options, 0);
 
-        apply_right_video_spec(right_video, spec, right_template);
+        apply_right_video_spec(right_video, spec, right_template, config.native_hdr);
         validate_tone_mapping_for_side(right_video.side_description, right_video.tone_mapping_mode, right_video.tone_map_algorithm);
 
         // Resolve placeholders for this right video

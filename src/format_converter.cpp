@@ -4,8 +4,10 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include "ffmpeg.h"
 #include "frame_metadata.h"
+#include "row_workers.h"
 extern "C" {
 #include "libavutil/imgutils.h"
 #include "libavutil/intreadwrite.h"
@@ -68,7 +70,8 @@ FormatConverter::FormatConverter(const size_t src_width,
                                  const ConversionFit conversion_fit,
                                  const Side& side,
                                  const int flags,
-                                 const bool hdr_force_full_range_rgb_output)
+                                 const bool hdr_force_full_range_rgb_output,
+                                 const float hdr_gain)
     : SideAware(side),
       src_width_{src_width},
       src_height_{src_height},
@@ -78,11 +81,15 @@ FormatConverter::FormatConverter(const size_t src_width,
       dest_pixel_format_{dest_pixel_format},
       conversion_fit_{conversion_fit},
       hdr_force_full_range_rgb_output_{hdr_force_full_range_rgb_output},
+      hdr_gain_{hdr_gain},
       src_color_space_{src_color_space},
       src_color_range_{src_color_range},
       active_flags_(flags),
       pending_flags_(flags) {
   ScopedLogSide scoped_log_side(side);
+  if (hdr_gain_ != 1.0F && (!hdr_force_full_range_rgb_output_ || dest_pixel_format_ != AV_PIX_FMT_RGB48LE)) {
+    throw std::invalid_argument("HDR input gain requires full-range RGB48 output");
+  }
 
   ensure_source_fits_canvas();
   init();
@@ -216,6 +223,37 @@ void FormatConverter::set_pending_flags(const int flags) {
   pending_flags_.store(flags, std::memory_order_relaxed);
 }
 
+void FormatConverter::apply_hdr_gain(AVFrame& frame, const ContentRect& content) {
+  if (!gain_lut_ || gain_transfer_ != frame.color_trc) {
+    gain_lut_ = hdr_color::make_rgb48_gain_lut(frame.color_trc, hdr_gain_);
+    gain_transfer_ = frame.color_trc;
+  }
+  const auto apply_rows = [&](const int begin, const int end) {
+    const auto* lut = gain_lut_->data();
+    const int samples_per_row = content.width * 3;
+    for (int y = begin; y < end; ++y) {
+      auto* sample = frame.data[0] + static_cast<ptrdiff_t>(content.y + y) * frame.linesize[0] + content.x * 6;
+      for (int i = 0; i < samples_per_row; ++i, sample += 2) {
+        AV_WL16(sample, lut[AV_RL16(sample)]);
+      }
+    }
+  };
+
+  // Each input has its own converter. Reserve a small pool only for large frames.
+  const bool large = static_cast<int64_t>(content.width) * content.height >= 1024 * 1024;
+  if (large && !gain_workers_) {
+    const auto count = std::min(4U, std::thread::hardware_concurrency() / 2);
+    if (count > 1) {
+      gain_workers_ = std::make_unique<RowWorkers>(count);
+    }
+  }
+  if (large && gain_workers_) {
+    gain_workers_->run_dynamic(content.height, apply_rows, 64);
+  } else {
+    apply_rows(0, content.height);
+  }
+}
+
 void FormatConverter::operator()(AVFrame* src, AVFrame* dst) {
   bool must_reinit = false;
 
@@ -326,12 +364,16 @@ void FormatConverter::operator()(AVFrame* src, AVFrame* dst) {
   dst->width = static_cast<int>(dest_width());
   dst->height = static_cast<int>(dest_height());
   if (hdr_force_full_range_rgb_output_) {
-    if (expand_limited_rgb_) {
-      expand_limited_rgb48(*dst, content);
-    }
     dst->color_range = AVCOL_RANGE_JPEG;
     dst->colorspace = src->colorspace;
     dst->color_primaries = src->color_primaries;
     dst->color_trc = src->color_trc;
+    if (expand_limited_rgb_) {
+      expand_limited_rgb48(*dst, content);
+    }
+    // Adjust the shared input once, before playback, analysis and PNG export.
+    if (hdr_gain_ != 1.0F) {
+      apply_hdr_gain(*dst, content);
+    }
   }
 }

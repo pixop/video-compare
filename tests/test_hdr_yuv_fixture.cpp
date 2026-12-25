@@ -161,6 +161,16 @@ int test_limited_rgb48() {
     }
   }
 
+  // Gain follows range expansion and only affects the converted content.
+  FormatConverter dim(kW, kH, output->width, output->height, AV_PIX_FMT_RGB48LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_RGB, AVCOL_RANGE_MPEG, ConversionFit::Native, NONE, SWS_BILINEAR, true, 0.5F);
+  input->color_range = AVCOL_RANGE_MPEG;
+  dim(input.get(), output.get());
+  const auto* row = reinterpret_cast<const uint16_t*>(output->data[0] + output->linesize[0]);
+  if (row[0] != 0 || row[6] != 0 || !near(hdr_color::pq_rgb48_full_range_sample_to_nits(row[8]), 5000.0F, 1.0F) ||
+      !near(hdr_color::pq_rgb48_full_range_sample_to_nits(row[7]), 0.5F * hdr_color::pq_rgb48_full_range_sample_to_nits(32768), 0.02F)) {
+    return fail("HDR gain must follow limited RGB expansion and keep black bars");
+  }
+
   // Scaling a narrow-range 10-bit planar RGB source also needs expansion.
   // Allow one input code for swscale's intermediate bit-depth conversion.
   av_frame_unref(input.get());

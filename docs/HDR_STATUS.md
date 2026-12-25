@@ -12,8 +12,8 @@ See the [playback review and benchmarks](benchmark_hdr_playback.md) for correctn
 - Native `--hdr` requires a D3D11 or Metal renderer and active HDR on the renderer, window and display (`hdr_output::require_viable_native_hdr_output`). Linux fails this startup check.
 - **M** in native HDR: **PQ luminance PSNR / SSIM** only (BT.2020 linear Y nits → shared PQ domain; luma-only, peak=1; VMAF n/a — no HDR libvmaf). Computed **on M key only** (not each playback frame), with strided subsample capped ~1920×1080 printed as `@WxH`. SDR **M** unchanged (PSNR/SSIM/VMAF on display codes).
 - **P** pixel readout in native HDR: RGB48 post-conversion samples, per-side PQ/HLG, BT.2020 photometric `Yvideo` in nits (pre-OS texture/scRGB; not panel-measured), signed `dY(L-R)` when both sides hit valid content pixels (`tests/test_hdr_pixel_readout`).
-- **F** saves both source frames as tagged 16-bit PNGs. The BT.2020 PQ `_osd_` PNG includes visible overlays and captures the app’s output before OS or monitor tone mapping. Export requires an FFmpeg PNG encoder that writes color tags. HDR framebuffer readback still needs macOS and Windows testing.
-- **Shift+F** saves both tagged input cutouts and a joined PNG. Mixed color inputs are converted to full-range BT.2020 PQ using playback reference levels; original PQ code values are copied unchanged.
+- **F** saves both input frames with any `--hdr-gain` adjustment as tagged 16-bit PNGs. The BT.2020 PQ `_osd_` PNG includes visible overlays and captures the app’s output before OS or monitor tone mapping. Export requires an FFmpeg PNG encoder that writes color tags. HDR framebuffer readback still needs macOS and Windows testing.
+- **Shift+F** saves both tagged input cutouts and a joined PNG. For mixed color inputs, the joined image uses full-range BT.2020 PQ at playback reference levels. PQ values already include input gain and are copied directly.
 - **F1** (histogram), **F2** (vectorscope) and **F3** (waveform) share one asynchronous worker that starts on demand. Only open scopes contribute to the job. Resizing reuses the latest counts or waveform preview. Closing one scope while paused keeps the other previews until the worker refreshes them.
 - **F2** projects native PQ/HLG directly from full-range nonlinear RGB48 to signed BT.2100 Table 6 Cb/Cr on a fixed **257×257** grid (−0.5…+0.5). The BT.2111-2 (2020) main chromatic bar targets use 10-bit HLG 75% narrow-range R′G′B′ (721 on, 64 off; normalize by subtracting 64 and dividing by 876) or PQ 58% full-range R′G′B′ (593 on, 0 off; divide by 1023). Tagged BT.709, sRGB and both BT.601 gamuts use their SDR transfer and gamut to reach linear BT.2020 at the configured reference white, then are encoded to BT.2020 PQ RGB48 for the common projection (labeled derived and referenced to the PQ bars). Unsupported metadata makes only that pane unavailable. Equal signal coordinates do not imply appearance matching across PQ/HLG. See `tests/test_hdr_vectorscope` and `tests/test_hdr_yuv_fixture`.
 
@@ -90,6 +90,32 @@ profiles are ignored with a warning, so non-sRGB colors may differ. This example
 loops a still image alongside an HDR video.
 
     video-compare --hdr --left-demuxer image2:loop=1 still.jpg hdr10.mkv
+
+### Input gain
+
+With `--hdr`, use `--hdr-gain` to multiply the light level of each input after filtering
+and range conversion. A 100-nit patch becomes 203 nits at a gain of 2.03. The adjusted
+frames feed playback, magnification, subtraction, scopes, pixel readouts, metrics and
+every PNG export. Overlay brightness is controlled separately by `--hdr-text-boost`.
+
+| Option | Effect |
+|---|---|
+| `--hdr-gain 2` | Double brightness on all inputs |
+| `--hdr-gain 2.03:1` | Boost the left input by 2.03× and keep the right inputs unchanged |
+| `--hdr-gain 0.5:` | Halve brightness on the left |
+| `--hdr-gain :0.5` | Halve brightness on all right inputs |
+
+Factors must be positive. An omitted side defaults to 1. To override one right input,
+append `::hdr-gain=0.75` to its filename. Gain stays with the input when you swap sides.
+
+The original transfer and primaries are preserved. Channels clip at the maximum code
+for that transfer, corresponding to 10,000 nits for PQ white, 1,000 nits for HLG white
+and the configured reference white for SDR. Use `--sdr-white-nits` to raise SDR white
+while preserving highlight detail.
+
+Gain 1 skips processing. For other values the converter builds a lookup table from the
+same transfer curves used for playback. HLG uses a scene-linear factor of
+`gain^(1/1.2)` so its display-linear light level scales by the requested amount.
 
 ### Native HDR subtraction
 

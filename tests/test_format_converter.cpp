@@ -424,6 +424,47 @@ static void test_native_scratch_rejects_planar_dest() {
   }
 }
 
+static void test_large_rgb48_gain() {
+  // Above the parallel threshold, with padded rows and a partial last block.
+  constexpr int width = 1025;
+  constexpr int height = 1025;
+  AVFrame* src = alloc_frame(width, height, AV_PIX_FMT_RGB48LE);
+  AVFrame* dst = alloc_frame(width, height, AV_PIX_FMT_RGB48LE);
+  src->colorspace = AVCOL_SPC_RGB;
+  src->color_primaries = AVCOL_PRI_BT2020;
+  for (int y = 0; y < height; ++y) {
+    auto* row = reinterpret_cast<uint16_t*>(src->data[0] + y * src->linesize[0]);
+    for (int i = 0; i < width * 3; ++i) {
+      row[i] = static_cast<uint16_t>(y * width * 3 + i);
+    }
+  }
+
+  bool ok = true;
+  for (const float gain : {1.0F, 2.03F}) {
+    FormatConverter converter(width, height, width, height, AV_PIX_FMT_RGB48LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_RGB, AVCOL_RANGE_JPEG, ConversionFit::Stretch, NONE, SWS_POINT, true, gain);
+    for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_SMPTE2084}) {
+      src->color_trc = trc;
+      converter(src, dst);
+      const auto table = gain == 1.0F ? nullptr : hdr_color::make_rgb48_gain_lut(trc, gain);
+      for (int y = 0; y < height && ok; ++y) {
+        const auto* row = reinterpret_cast<const uint16_t*>(dst->data[0] + y * dst->linesize[0]);
+        for (int i = 0; i < width * 3 && ok; ++i) {
+          const auto code = static_cast<uint16_t>(y * width * 3 + i);
+          ok = row[i] == (table ? (*table)[code] : code);
+        }
+      }
+    }
+  }
+  free_frame(src);
+  free_frame(dst);
+  const char* label = "RGB48 gain visits every sample once across transfer changes";
+  if (ok) {
+    pass(label);
+  } else {
+    fail(label);
+  }
+}
+
 static void test_stretch_fills_canvas() {
   FormatConverter converter(4, 4, 8, 8, AV_PIX_FMT_RGB24, AV_PIX_FMT_RGB24, AVCOL_SPC_BT709, AVCOL_RANGE_JPEG, ConversionFit::Stretch, NONE, SWS_POINT);
   AVFrame* src = alloc_frame(4, 4, AV_PIX_FMT_RGB24);
@@ -446,6 +487,7 @@ int main() {
   test_native_rgb24_odd_offset_and_linesize();
   test_native_rgb48le();
   test_native_rgb48_inverted_rows();
+  test_large_rgb48_gain();
   test_native_src_equals_canvas();
   test_native_src_change_still_fits();
   test_native_overflow_throws();

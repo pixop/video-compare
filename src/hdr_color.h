@@ -63,6 +63,10 @@ float hlg_rgb48_full_range_sample_to_relative_linear(uint16_t sample);
 // PQ entries are in nits; HLG entries are relative scene-linear values. Other transfers return nullptr.
 const float* hdr_rgb48_linearization_lut(AVColorTransferCharacteristic transfer);
 
+// Map full-range RGB48 codes back to the same transfer after a display-linear gain.
+using Rgb48GainLut = std::array<uint16_t, 65536>;
+std::unique_ptr<Rgb48GainLut> make_rgb48_gain_lut(AVColorTransferCharacteristic transfer, float gain);
+
 std::array<float, 3> linear_nits_bt2020_neutral_to_scrgb(float nits, float scrgb_content_white_nits);
 std::array<float, 3> pq_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, float scrgb_content_white_nits);
 std::array<float, 3> hdr_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float scrgb_content_white_nits,

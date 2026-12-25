@@ -18,6 +18,48 @@ int fail(const std::string& msg) {
   return EXIT_FAILURE;
 }
 
+int test_input_gain() {
+  using namespace hdr_color;
+  for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_BT709, AVCOL_TRC_SMPTE170M, AVCOL_TRC_GAMMA28, AVCOL_TRC_IEC61966_2_1}) {
+    for (const float gain : {0.5F, 1.0F, 2.03F}) {
+      const auto table = make_rgb48_gain_lut(trc, gain);
+      if (table->front() != 0 || (gain > 1.0F && table->back() != 65535) || !std::is_sorted(table->begin(), table->end())) {
+        return fail("Input gain must preserve black, clip highlights and remain monotone");
+      }
+      for (size_t i = 0; i < table->size(); ++i) {
+        if ((gain <= 1.0F && (*table)[i] > i) || (gain >= 1.0F && (*table)[i] < i)) {
+          return fail("Input gain moved a code in the wrong direction");
+        }
+      }
+
+      // Check the final display light, including the shared HLG OOTF on non-neutral pixels.
+      const auto sdr_primaries = trc == AVCOL_TRC_SMPTE170M ? AVCOL_PRI_SMPTE170M : AVCOL_PRI_BT709;
+      const auto primaries = is_sdr_comparison_transfer(trc) ? sdr_primaries : AVCOL_PRI_BT2020;
+      const auto decode = [&](uint16_t r, uint16_t g, uint16_t b) {
+        return hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, kHlgReferencePeakNits, 203.0F, primaries);
+      };
+      const auto before = decode(42500, 30000, 16000);
+      const auto after = decode((*table)[42500], (*table)[30000], (*table)[16000]);
+      for (size_t c = 0; c < before.size(); ++c) {
+        const float expected = before[c] * gain;
+        if (!near(after[c], expected, expected * 0.0003F)) {
+          return fail("Incorrect linear light gain for transfer " + std::to_string(trc));
+        }
+      }
+    }
+  }
+
+  const auto pq = make_rgb48_gain_lut(AVCOL_TRC_SMPTE2084, 2.03F);
+  if (!near(pq_rgb48_full_range_sample_to_nits((*pq)[33297]), 203.0F, 0.1F)) {
+    return fail("PQ 100 nits at 2.03x must reach 203 nits");
+  }
+  const auto srgb = make_rgb48_gain_lut(AVCOL_TRC_IEC61966_2_1, 2.0F);
+  if ((*srgb)[1000] != 2000) {
+    return fail("sRGB input gain in the linear toe");
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_pq_reference_luminance() {
   const float pq_100nits = 0.508078421517399F;
   const float nits = hdr_color::pq_signal_to_linear_nits(pq_100nits);
@@ -382,6 +424,7 @@ int main() {
     const char* name;
     int (*fn)();
   } cases[] = {
+      {"input_gain", test_input_gain},
       {"pq_reference", test_pq_reference_luminance},
       {"half_truncation", test_half_truncation},
       {"optimized_hdr_upload", test_optimized_hdr_upload},

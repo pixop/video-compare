@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <stdexcept>
 
 namespace hdr_color {
 
@@ -119,6 +120,32 @@ const float* hdr_rgb48_linearization_lut(const AVColorTransferCharacteristic tra
     default:
       return nullptr;
   }
+}
+
+std::unique_ptr<Rgb48GainLut> make_rgb48_gain_lut(const AVColorTransferCharacteristic transfer, const float gain) {
+  if (gain <= 0.0F) {
+    throw std::invalid_argument("HDR input gain must be positive");
+  }
+  const float* linear = is_sdr_comparison_transfer(transfer) ? sdr_linearization_lut(transfer) : hdr_rgb48_linearization_lut(transfer);
+  if (!linear) {
+    throw std::invalid_argument("Unsupported transfer for HDR input gain");
+  }
+
+  // The HLG OOTF scales scene RGB by Y_scene^(gamma-1). Scaling all three
+  // channels by k therefore scales display light by k^gamma, even for colors.
+  const double scale = transfer == AVCOL_TRC_ARIB_STD_B67 ? std::pow(static_cast<double>(gain), 1.0 / kHlgSystemGamma) : gain;
+  auto table = std::make_unique<Rgb48GainLut>();
+  // Both curves are monotone. Walk the playback table once, choosing the
+  // closest representable level and clipping at the last code.
+  size_t code = 0;
+  for (size_t i = 0; i < table->size(); ++i) {
+    const double target = scale * linear[i];
+    while (code + 1 < table->size() && target > 0.5 * (linear[code] + linear[code + 1])) {
+      ++code;
+    }
+    (*table)[i] = static_cast<uint16_t>(code);
+  }
+  return table;
 }
 
 float hlg_rgb48_full_range_sample_to_relative_linear(const uint16_t sample) {

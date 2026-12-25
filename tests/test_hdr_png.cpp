@@ -1,4 +1,5 @@
 #include "png_saver.h"
+#include "format_converter.h"
 #include "hdr_color.h"
 #include <array>
 #include <cmath>
@@ -75,6 +76,38 @@ void verify_png(const std::string& path, AVColorTransferCharacteristic trc, AVCo
     }
   }
 }
+
+void test_input_gain(AVFrame& input) {
+  input.colorspace = AVCOL_SPC_RGB;
+  const auto free_frame = [](AVFrame* frame) { av_frame_free(&frame); };
+  const std::unique_ptr<AVFrame, decltype(free_frame)> converted(av_frame_alloc(), free_frame);
+  check(converted != nullptr, "Allocate gained frame");
+  converted->width = kWidth;
+  converted->height = kHeight;
+  converted->format = AV_PIX_FMT_RGB48LE;
+  check(av_frame_get_buffer(converted.get(), 32) >= 0, "Allocate gained frame pixels");
+
+  for (const float gain : {1.0F, 2.03F, 0.5F}) {
+    FormatConverter converter(kWidth, kHeight, kWidth, kHeight, AV_PIX_FMT_RGB48LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_RGB, AVCOL_RANGE_JPEG, ConversionFit::Stretch, NONE, SWS_BILINEAR, true, gain);
+    // Reuse a converter across changes in transfer, just as when filters retag a frame.
+    for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_BT709, AVCOL_TRC_IEC61966_2_1, AVCOL_TRC_SMPTE2084}) {
+      input.color_trc = trc;
+      input.color_primaries = hdr_color::is_sdr_comparison_transfer(trc) ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020;
+      converter(&input, converted.get());
+      auto expected = kExpected;
+      if (gain != 1.0F) {
+        const auto table = hdr_color::make_rgb48_gain_lut(trc, gain);
+        for (auto& sample : expected) {
+          sample = (*table)[sample];
+        }
+      }
+      TempFile file;
+      PngSaver::save_native_color(converted.get(), file.path);
+      verify_png(file.path, trc, input.color_primaries, expected);
+    }
+  }
+}
+
 void test_mixed_cutout() {
   constexpr int pitch = 32;
   std::array<uint8_t, pitch * kHeight> left_pixels{}, right_pixels{};
@@ -174,6 +207,7 @@ int main() {
       }
       check(rejected && !std::ifstream(file.path).good(), "Missing HDR tags must not write an SDR PNG");
     }
+    test_input_gain(frame);
     test_mixed_cutout();
     std::puts("test_hdr_png: OK");
     return EXIT_SUCCESS;

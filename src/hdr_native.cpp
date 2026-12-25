@@ -22,7 +22,7 @@ void validate_native_hdr_cli_options(const VideoCompareConfig& config) {
       throw std::runtime_error{video.side_description + ": --hdr requires -T off"};
     }
     if (video.boost_tone != 1.0F) {
-      throw std::runtime_error{video.side_description + ": --boost-tone is not supported with --hdr"};
+      throw std::runtime_error{video.side_description + ": --boost-tone is not supported with --hdr. Use --hdr-gain to adjust input brightness."};
     }
     hdr_metadata::validate_native_cli_color_overrides(video);
   };

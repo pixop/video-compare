@@ -64,6 +64,7 @@ struct InputVideo {
   ToneMapAlgorithm tone_map_algorithm{ToneMapAlgorithm::Clip};
   unsigned peak_luminance_nits{UNSET_PEAK_LUMINANCE};  // [cd / m^2]
   float boost_tone{1};
+  float hdr_gain{1.0F};
 };
 
 struct VideoCompareConfig {

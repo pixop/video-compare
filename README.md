@@ -192,6 +192,12 @@ When comparing SDR and HDR inputs, `--hdr` uses 100 nits for SDR white by defaul
 
     video-compare --hdr --sdr-white-nits 203 sdr.mkv hdr10.mkv
 
+Use `--hdr-gain` to multiply brightness in linear light for playback, analysis and all PNG exports.
+Give one factor for both inputs or use `left:right`. This example boosts the left input by 2.03×
+and leaves the right input unchanged.
+
+    video-compare --hdr --hdr-gain 2.03:1 left.mkv right.mkv
+
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory
