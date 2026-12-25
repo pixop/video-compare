@@ -35,6 +35,9 @@ if [ "${2:-}" = "--stress" ]; then
 fi
 
 generate_clip "$out_dir/left_25.mp4" 1
+# A 20 ms origin straddles the first rounding boundary at 30000/1001 fps.
+ffmpeg -hide_banner -loglevel error -y -i "$out_dir/left_25.mp4" -c copy -output_ts_offset 0.020 "$out_dir/left_offset_25.mp4"
+generate_clip "$out_dir/right_ntsc.mp4" 1 30000/1001
 generate_clip "$out_dir/right0_25.mp4" 1
 generate_clip "$out_dir/right1_25.mp4" 1
 generate_clip "$out_dir/right2_25.mp4" 1
@@ -146,8 +149,27 @@ fi
 generate_clip "$out_dir/sync_left_25.mp4" 2 25
 generate_clip "$out_dir/sync_right_30.mp4" 2 30
 generate_clip "$out_dir/multi_sync_left_30.mp4" 3 30
+ffmpeg -hide_banner -loglevel error -y -i "$out_dir/multi_sync_left_30.mp4" -c copy "$out_dir/multi_sync_30.mkv"
 generate_clip "$out_dir/multi_sync_right0_25.mp4" 3 25
 generate_clip "$out_dir/multi_sync_right1_25.mp4" 3 25
+generate_clip "$out_dir/multi_sync_60.mp4" 3 60
+generate_clip "$out_dir/multi_sync_24.mp4" 3 24
+generate_clip "$out_dir/multi_sync_ntsc.mp4" 3 24000/1001
+for rate in 24 ntsc 60; do
+  ffmpeg -hide_banner -loglevel error -y -i "$out_dir/multi_sync_$rate.mp4" -c copy "$out_dir/multi_sync_$rate.mkv"
+done
+# Seek between keyframes so the initial alignment has to advance several pictures.
+for rate in 24 30 120; do
+  ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=size=160x90:rate=$rate:duration=3" -c:v mpeg4 -g 12 -bf 2 -q:v 5 "$out_dir/catchup_$rate.mp4"
+  ffmpeg -hide_banner -loglevel error -y -i "$out_dir/catchup_$rate.mp4" -c copy "$out_dir/catchup_$rate.mkv"
+done
+ffmpeg -hide_banner -loglevel error -y -f lavfi -i "color=black:s=160x90:r=24:d=2" -c:v mpeg4 "$out_dir/black_24.mp4"
+# Encode the picture number as eight vertical bars for SDL presentation checks.
+for rate in 60 120; do
+  ffmpeg -hide_banner -loglevel error -y -f lavfi \
+    -i "nullsrc=s=160x90:r=$rate:d=2,geq=lum='if(bitand(N,pow(2,floor(X/20))),235,16)':cb=128:cr=128" \
+    -c:v mpeg4 -q:v 3 "$out_dir/pictures_$rate.mp4"
+done
 generate_clip "$out_dir/crop_left_320.mp4" 1 25 320x180
 generate_clip "$out_dir/crop_right0_640.mp4" 1 25 640x360
 generate_clip "$out_dir/crop_right1_320.mp4" 1 25 320x180

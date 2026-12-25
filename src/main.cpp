@@ -1,5 +1,6 @@
 #define SDL_MAIN_HANDLED
 #include <algorithm>
+#include <cinttypes>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -49,9 +50,9 @@ char** get_argv(int* argc, char** argv) {
 
 void free_argv(int argc, char** argv) {
   for (int i = 0; i < argc; i++) {
-    delete argv[i];
+    delete[] argv[i];
   }
-  delete argv;
+  delete[] argv;
 }
 #else
 #define UNUSED(x) (void)(x)
@@ -239,16 +240,11 @@ void find_matching_hw_accels(const std::string& search_string) {
 TimeShiftConfig parse_time_shift(const std::string& time_shift_arg) {
   TimeShiftConfig config;
 
-  // Check if it's a simple number or time format, treat it as an offset
-  try {
-    const double offset = parse_timestamps_to_seconds(time_shift_arg);
-    config.offset_ms = static_cast<int64_t>(offset * 1000.0);
-    return config;
-  } catch (const std::logic_error& e) {
-    // If parsing as time format fails, continue with multiplier parsing
+  if (time_shift_arg.empty()) {
+    throw std::logic_error{"Missing time shift"};
   }
 
-  // Parse new format: [xmultiplier][+/-offset]
+  // Parse [xmultiplier][+/-offset].
   std::string remaining = time_shift_arg;
 
   // Parse multiplier if present
@@ -271,7 +267,7 @@ TimeShiftConfig parse_time_shift(const std::string& time_shift_arg) {
       std::string denominator_str = multiplier_str.substr(slash_pos + 1);
 
       if (!std::regex_match(numerator_str, POSITIVE_NUMBER_RE) || !std::regex_match(denominator_str, POSITIVE_NUMBER_RE)) {
-        throw std::logic_error{"Cannot parse time shift multiplier; numerator and denominator must be valid postive numbers"};
+        throw std::logic_error{"Cannot parse time shift multiplier; numerator and denominator must be valid positive numbers"};
       }
 
       const double numerator = parse_strict_double(numerator_str);
@@ -281,7 +277,7 @@ TimeShiftConfig parse_time_shift(const std::string& time_shift_arg) {
         throw std::logic_error{"Cannot parse time shift multiplier; denominator cannot be zero"};
       }
 
-      av_reduce(&config.multiplier.num, &config.multiplier.den, std::round(numerator * 10000), std::round(denominator * 10000), 1000000);
+      config.multiplier = av_d2q(numerator / denominator, 1000000);
     } else {
       if (!std::regex_match(multiplier_str, POSITIVE_NUMBER_RE)) {
         throw std::logic_error{"Cannot parse time shift multiplier; must be a valid positive number"};
@@ -291,16 +287,15 @@ TimeShiftConfig parse_time_shift(const std::string& time_shift_arg) {
     }
 
     // Prevent division by zero in inverse multiplier
-    if (config.multiplier.num == 0) {
-      throw std::runtime_error("Multiplier cannot be zero");
+    if (config.multiplier.num <= 0 || config.multiplier.den <= 0) {
+      throw std::logic_error("Multiplier must be positive and representable");
     }
   }
 
   // Parse offset if present
   if (!remaining.empty()) {
     try {
-      double offset = parse_timestamps_to_seconds(remaining);
-      config.offset_ms = static_cast<int64_t>(offset * 1000.0);
+      config.offset_ms = parse_time_shift_offset_ms(remaining);
     } catch (const std::logic_error& e) {
       throw std::logic_error{"Cannot parse time shift offset: " + std::string(e.what())};
     }
@@ -892,7 +887,7 @@ int main(int argc, char** argv) {
           config.time_shift = time_shift_config;
 
           const double multiplier_value = av_q2d(time_shift_config.multiplier);
-          std::cout << string_sprintf("Timeshift config: multiplier=%d/%d (x%.6f), offset=%ld ms", time_shift_config.multiplier.num, time_shift_config.multiplier.den, multiplier_value, time_shift_config.offset_ms) << std::endl;
+          std::cout << string_sprintf("Timeshift config: multiplier=%d/%d (x%.6f), offset=%" PRId64 " ms", time_shift_config.multiplier.num, time_shift_config.multiplier.den, multiplier_value, time_shift_config.offset_ms) << std::endl;
         } catch (const std::logic_error& e) {
           throw std::logic_error{"Cannot parse time shift argument: " + std::string(e.what())};
         }

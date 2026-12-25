@@ -189,23 +189,13 @@ std::string strip_ffmpeg_patterns(const std::string& input) {
   return std::regex_replace(input, pattern_regex, "");
 };
 
-inline float round_3(float value) {
-  return std::round(value * 1000.0F) / 1000.0F;
-}
-
-static std::string format_position_difference(const float position1, const float position2) {
-  // round both for the sake of consistency with the displayed positions
-  const float position1_rounded = round_3(position1);
-  const float position2_rounded = round_3(position2);
-
-  // absolute difference very close to 0.001 -> we are in sync!
-  if (std::abs(position1_rounded - position2_rounded) < 9.99e-4) {
+static std::string format_position_difference(const double position1, const double position2) {
+  // Subtract the same whole milliseconds shown by format_position().
+  const auto delta_ms = std::llround(position1 * 1000.0) - std::llround(position2 * 1000.0);
+  if (delta_ms == 0) {
     return "";
-  } else if (position1 < position2) {
-    return " (-" + format_position(position2_rounded - position1_rounded, true) + ")";
   }
-
-  return " (+" + format_position(position1_rounded - position2_rounded, true) + ")";
+  return (delta_ms < 0 ? " (-" : " (+") + format_position(std::abs(delta_ms) / 1000.0, true) + ")";
 }
 
 static std::string to_hex(const uint32_t value, const int width) {
@@ -1221,26 +1211,30 @@ void Display::handle_window_resize(const bool reset_forced_size_guard, const boo
 }
 
 void Display::convert_to_packed_10_bpc(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, std::array<uint32_t*, 3> out_planes, std::array<size_t, 3> out_pitches, const SDL_Rect& roi) {
-  row_workers_.run_dynamic(
-      roi.h,
-      [=](const int start_row, const int end_row) {
-        uint16_t* p_in = reinterpret_cast<uint16_t*>(in_planes[0] + roi.x * 6 + in_pitches[0] * (roi.y + start_row));
-        uint32_t* p_out = out_planes[0] + roi.x + out_pitches[0] * (roi.y + start_row) / sizeof(uint32_t);
+  const auto convert_rows = [&](const int start_row, const int end_row) {
+    const uint16_t* p_in = reinterpret_cast<const uint16_t*>(in_planes[0] + roi.x * 6 + in_pitches[0] * (roi.y + start_row));
+    uint32_t* p_out = out_planes[0] + roi.x + out_pitches[0] * (roi.y + start_row) / sizeof(uint32_t);
 
-        for (int y = start_row; y < end_row; y++) {
-          for (int in_x = 0, out_x = 0; out_x < roi.w; in_x += 3, out_x++) {
-            const uint32_t r = p_in[in_x] >> 6;
-            const uint32_t g = p_in[in_x + 1] >> 6;
-            const uint32_t b = p_in[in_x + 2] >> 6;
+    for (int y = start_row; y < end_row; y++) {
+      for (int in_x = 0, out_x = 0; out_x < roi.w; in_x += 3, out_x++) {
+        const uint32_t r = p_in[in_x] >> 6;
+        const uint32_t g = p_in[in_x + 1] >> 6;
+        const uint32_t b = p_in[in_x + 2] >> 6;
 
-            p_out[out_x] = (3U << 30) | (r << 20) | (g << 10) | (b);
-          }
+        p_out[out_x] = (3U << 30) | (r << 20) | (g << 10) | (b);
+      }
 
-          p_in += in_pitches[0] / sizeof(uint16_t);
-          p_out += out_pitches[0] / sizeof(uint32_t);
-        }
-      },
-      suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3));
+      p_in += in_pitches[0] / sizeof(uint16_t);
+      p_out += out_pitches[0] / sizeof(uint32_t);
+    }
+  };
+  // A small slider movement exposes less than one worker's chunk of RGB48.
+  constexpr int chunk_bytes = 256 * 1024;
+  if (static_cast<int64_t>(roi.w) * roi.h * 6 <= chunk_bytes) {
+    convert_rows(0, roi.h);
+  } else {
+    row_workers_.run_dynamic(roi.h, convert_rows, suggest_block_rows_by_bytes(roi.w, roi.h, sizeof(uint16_t), 3, chunk_bytes));
+  }
 }
 
 bool Display::reject_native_hdr_scope(const ScopeWindow::Type type) {
@@ -1302,18 +1296,17 @@ float Display::calculate_frame_p99(const typename BitDepthTraits<Bpc>::P* plane_
   const size_t stride_l = pitch_left / sizeof(typename T::P);
   const size_t stride_r = pitch_right / sizeof(typename T::P);
 
-  const int bins = static_cast<int>(T::MaxCode) + 1;
+  constexpr int bins = static_cast<int>(T::MaxCode) + 1;
   const int num_threads = row_workers_.size();
 
-  std::vector<std::vector<uint32_t>> thread_histograms(num_threads, std::vector<uint32_t>(bins, 0u));
-
-  // Use RowWorkers to compute histograms for different row ranges
-  auto histograms_ptr = std::make_shared<std::vector<std::vector<uint32_t>>>(std::move(thread_histograms));
+  // RowWorkers completes the whole job before returning. Each thread writes
+  // only its own histogram and the merge below can access them directly.
+  std::vector<std::array<uint32_t, bins>> thread_histograms(num_threads);
 
   row_workers_.run_dynamic_indexed(
       video_height_,
-      [=](const int start_row, const int end_row, const int worker_index) {
-        auto& hist = (*histograms_ptr)[worker_index];
+      [=, &thread_histograms](const int start_row, const int end_row, const int worker_index) {
+        auto& hist = thread_histograms[worker_index];
 
         for (int y = start_row; y < end_row; y++) {
           const typename T::P* row_l = plane_left + y * stride_l;
@@ -1350,8 +1343,8 @@ float Display::calculate_frame_p99(const typename BitDepthTraits<Bpc>::P* plane_
       suggest_block_rows_by_bytes(video_width_, video_height_, sizeof(typename BitDepthTraits<Bpc>::P), 3));
 
   // Merge histograms
-  std::vector<uint32_t> hist(bins, 0u);
-  for (const auto& thread_hist : *histograms_ptr) {
+  std::array<uint32_t, bins> hist{};
+  for (const auto& thread_hist : thread_histograms) {
     for (size_t i = 0; i < bins; ++i) {
       hist[i] += thread_hist[i];
     }
@@ -1391,10 +1384,11 @@ float Display::calculate_frame_p99(const typename BitDepthTraits<Bpc>::P* plane_
 }
 
 std::pair<std::vector<uint32_t>, std::vector<uint32_t>> make_diff_lut(uint32_t max_code, Display::DiffMode mode, uint32_t scale_max) {
-  std::vector<uint32_t> mag_u(max_code + 1);
-  std::vector<uint32_t> mag_s(max_code + 1);
+  std::vector<uint32_t> mag_u, mag_s;
 
   if (mode != Display::DiffMode::LegacyAbs) {
+    mag_u.resize(max_code + 1);
+    mag_s.resize(max_code + 1);
     if (scale_max == 0) {
       scale_max = 1;
     }
@@ -1454,7 +1448,7 @@ void Display::process_difference_planes(const typename BitDepthTraits<Bpc>::P* p
 
   const auto mode = diff_mode_;
   const bool luma_only = diff_luma_only_;
-  const auto luts = mode == DiffMode::LegacyAbs ? std::pair<std::vector<uint32_t>, std::vector<uint32_t>>{} : make_diff_lut(MAX, mode, scale_max_i);
+  const auto luts = make_diff_lut(MAX, mode, scale_max_i);
   const auto rgb_lut = !luma_only && mode != DiffMode::LegacyAbs
       ? sdr_rgb_difference::make_delta_lut<Bpc, typename T::P>(mode, luts.first, luts.second)
       : std::vector<typename T::P>{};
@@ -2649,7 +2643,7 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
   }
 }
 
-bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_frame, const std::string& current_total_browsable) {
+bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_frame, const std::string& current_total_browsable, const int64_t frame_duration) {
   const std::string left_frame_key = FrameMetadata::require_key(left_frame);
   const std::string right_frame_key = FrameMetadata::require_key(right_frame);
 
@@ -2676,7 +2670,10 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     }
   }
 
-  if (!input_received_ && !has_updated_left_frame && !has_updated_right_frame && !timer_based_update_performed_ && pending_message_.empty() && !dynamic_layout_changed) {
+  // Only rate-limit redraws for the fading message and blinking loop label.
+  // New frames and input always take precedence.
+  const bool timer_update_due = timer_based_update_performed_ && SDL_GetTicks() - last_timer_update_ >= 8;
+  if (!input_received_ && !has_updated_left_frame && !has_updated_right_frame && !timer_update_due && pending_message_.empty() && !dynamic_layout_changed) {
     return false;
   }
 
@@ -2812,66 +2809,69 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     const bool draw_right = show_right_ && start_right < video_width_;
     const bool need_left_upload = draw_left && (cache_split_uploads ? split_texture_upload_cache_.needs_left_upload(split_x) : input_received_ || has_updated_left_frame);
     const bool need_right_upload =
-        draw_right && (cache_split_uploads ? split_texture_upload_cache_.needs_right_upload(start_right) : input_received_ || has_updated_right_frame || (native_hdr_ && subtraction_mode_ && has_updated_left_frame));
+        draw_right && (cache_split_uploads ? split_texture_upload_cache_.needs_right_upload(start_right) : input_received_ || has_updated_right_frame || (subtraction_mode_ && has_updated_left_frame));
 
     // Updating a texture referenced by a queued SDL draw flushes the batch.
-    // Finish both native uploads before sampling either side of the texture.
+    // Finish both uploads before sampling either side of the texture.
+    const int start_left = cache_split_uploads ? split_texture_upload_cache_.left_valid_end() : 0;
+    const int end_right = cache_split_uploads ? split_texture_upload_cache_.right_valid_start() : video_width_;
     if (native_hdr_ && (need_left_upload || need_right_upload)) {
-      const int begin = cache_split_uploads ? split_texture_upload_cache_.left_valid_end() : 0;
-      const int end = cache_split_uploads ? split_texture_upload_cache_.right_valid_start() : video_width_;
-      const SDL_Rect left_roi{begin, 0, need_left_upload ? split_x - begin : 0, video_height_};
-      const SDL_Rect right_roi{start_right, 0, need_right_upload ? end - start_right : 0, video_height_};
+      const SDL_Rect left_roi{start_left, 0, need_left_upload ? split_x - start_left : 0, video_height_};
+      const SDL_Rect right_roi{start_right, 0, need_right_upload ? end_right - start_right : 0, video_height_};
       const SDL_Rect destination{tex_render_quad_right.x, tex_render_quad_right.y, right_roi.w, right_roi.h};
       upload_native_hdr_video(*left_frame, *right_frame, left_roi, right_roi, destination);
+    }
+    if (need_left_upload && !native_hdr_) {
+      const SDL_Rect upload_left{start_left, 0, split_x - start_left, video_height_};
+      if (use_10_bpc_) {
+        convert_to_packed_10_bpc(planes_left, pitches_left, left_planes_, pitches_left, upload_left);
+
+        update_texture(&upload_left, left_planes_[0] + start_left, pitches_left[0], "left update (10 bpc, video mode)");
+      } else {
+        update_texture(&upload_left, planes_left[0] + start_left * 3, pitches_left[0], "left update (video mode)");
+      }
+    }
+    if (need_right_upload && !native_hdr_) {
+      const SDL_Rect roi{start_right, 0, end_right - start_right, video_height_};
+      const SDL_Rect upload_right{tex_render_quad_right.x, tex_render_quad_right.y, roi.w, roi.h};
+      if (subtraction_mode_) {
+        update_difference(planes_left, pitches_left, planes_right, pitches_right, start_right);
+
+        if (use_10_bpc_) {
+          convert_to_packed_10_bpc(diff_planes_, diff_pitches_, right_planes_, pitches_right, roi);
+
+          update_texture(&upload_right, right_planes_[0] + start_right, pitches_right[0], "right update (10 bpc, subtraction mode)");
+        } else {
+          update_texture(&upload_right, diff_planes_[0] + start_right * 3, diff_pitches_[0], "right update (subtraction mode)");
+        }
+      } else {
+        if (use_10_bpc_) {
+          convert_to_packed_10_bpc(planes_right, pitches_right, right_planes_, pitches_right, roi);
+
+          update_texture(&upload_right, right_planes_[0] + start_right, pitches_right[0], "right update (10 bpc, video mode)");
+        } else {
+          update_texture(&upload_right, planes_right[0] + start_right * 3, pitches_right[0], "right update (video mode)");
+        }
+      }
+    }
+
+    if (cache_split_uploads) {
+      if (need_left_upload) {
+        split_texture_upload_cache_.left_uploaded(split_x);
+      }
+      if (need_right_upload) {
+        split_texture_upload_cache_.right_uploaded(start_right);
+      }
     }
 
     if (draw_left) {
       const SDL_FRect screen_render_quad_left = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_left, zoom_rect));
-      if (need_left_upload && !native_hdr_) {
-        if (use_10_bpc_) {
-          convert_to_packed_10_bpc(planes_left, pitches_left, left_planes_, pitches_left, tex_render_quad_left);
-
-          update_texture(&tex_render_quad_left, left_planes_[0], pitches_left[0], "left update (10 bpc, video mode)");
-        } else {
-          update_texture(&tex_render_quad_left, planes_left[0], pitches_left[0], "left update (video mode)");
-        }
-      }
-      if (need_left_upload && cache_split_uploads) {
-        split_texture_upload_cache_.left_uploaded(split_x);
-      }
-
       const SDL_FRect tex_render_quad_left_f = {static_cast<float>(tex_render_quad_left.x), static_cast<float>(tex_render_quad_left.y), static_cast<float>(tex_render_quad_left.w),
                                                 static_cast<float>(tex_render_quad_left.h)};
       check_sdl(SDL_RenderTexture(renderer_, video_texture_, &tex_render_quad_left_f, &screen_render_quad_left), "left video texture render copy");
     }
     if (draw_right) {
       const SDL_FRect screen_render_quad_right = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_right, zoom_rect));
-      if (need_right_upload && !native_hdr_) {
-        const SDL_Rect roi{start_right, 0, video_width_ - start_right, video_height_};
-        if (subtraction_mode_) {
-          update_difference(planes_left, pitches_left, planes_right, pitches_right, start_right);
-
-          if (use_10_bpc_) {
-            convert_to_packed_10_bpc(diff_planes_, diff_pitches_, right_planes_, pitches_right, roi);
-
-            update_texture(&tex_render_quad_right, right_planes_[0] + start_right, pitches_right[0], "right update (10 bpc, subtraction mode)");
-          } else {
-            update_texture(&tex_render_quad_right, diff_planes_[0] + start_right * 3, diff_pitches_[0], "right update (subtraction mode)");
-          }
-        } else {
-          if (use_10_bpc_) {
-            convert_to_packed_10_bpc(planes_right, pitches_right, right_planes_, pitches_right, roi);
-
-            update_texture(&tex_render_quad_right, right_planes_[0] + start_right, pitches_right[0], "right update (10 bpc, video mode)");
-          } else {
-            update_texture(&tex_render_quad_right, planes_right[0] + start_right * 3, pitches_right[0], "right update (video mode)");
-          }
-        }
-      }
-      if (need_right_upload && cache_split_uploads) {
-        split_texture_upload_cache_.right_uploaded(start_right);
-      }
-
       const SDL_FRect tex_render_quad_right_f = {static_cast<float>(tex_render_quad_right.x), static_cast<float>(tex_render_quad_right.y), static_cast<float>(tex_render_quad_right.w),
                                                  static_cast<float>(tex_render_quad_right.h)};
       check_sdl(SDL_RenderTexture(renderer_, video_texture_, &tex_render_quad_right_f, &screen_render_quad_right), "right video texture render copy");
@@ -2923,8 +2923,8 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   if (show_hud_) {
     static constexpr int HUD_SCANLINE_GAP = 2;
 
-    const float left_position = ffmpeg::pts_in_secs(left_frame);
-    const float right_position = ffmpeg::pts_in_secs(right_frame);
+    const double left_position = ffmpeg::pts_in_secs(left_frame);
+    const double right_position = ffmpeg::pts_in_secs(right_frame);
     const float left_progress = left_position + ffmpeg::frame_duration_in_secs(left_frame);
     const float right_progress = right_position + ffmpeg::frame_duration_in_secs(right_frame);
 
@@ -3031,7 +3031,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     std::string playback_speed_str;
     std::string playback_speed_factor_str;
 
-    const float playback_speed = 1000000.0f * playback_speed_factor_ / float(std::max(ffmpeg::frame_duration(left_frame), ffmpeg::frame_duration(right_frame)));
+    const float playback_speed = frame_duration > 0 ? 1000000.0f * playback_speed_factor_ / frame_duration : 0.0f;
     const uint64_t playback_speed_rounded = lrintf(playback_speed * 1000);
 
     if (playback_speed_rounded < 1000) {
@@ -3121,7 +3121,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
   // render (optional) message
   if (!pending_message_.empty()) {
-    message_shown_at_ = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
+    message_shown_at_ = SDL_GetTicks();
     text_surface = TTF_RenderText_Blended(big_font_, pending_message_.c_str(), pending_message_.length(), overlay_colors_.text);
 
     if (message_texture_ != nullptr) {
@@ -3135,9 +3135,14 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
     pending_message_.clear();
   }
+  constexpr Uint32 message_duration_ms = 4000;
+  const Uint64 elapsed_ms = SDL_GetTicks() - message_shown_at_;
+  if (message_texture_ != nullptr && elapsed_ms >= message_duration_ms) {
+    SDL_DestroyTexture(message_texture_);
+    message_texture_ = nullptr;
+  }
   if (message_texture_ != nullptr) {
-    std::chrono::milliseconds now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch());
-    const float keep_alpha = sqrtf(clamp_range(1.0F - (now - message_shown_at_).count() / 4000.0F, 0.0F, 1.0F));
+    const float keep_alpha = sqrtf(1.0F - static_cast<float>(elapsed_ms) / message_duration_ms);
 
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
     set_overlay_background(renderer_, overlay_colors_.background, keep_alpha);
@@ -3148,7 +3153,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     SDL_FRect text_rect_f = {static_cast<float>(drawable_width_ / 2 - message_width_ / 2), static_cast<float>(drawable_height_ / 2 - message_height_ / 2), static_cast<float>(message_width_), static_cast<float>(message_height_)};
     overlay_colors_.draw_text(renderer_, message_texture_, nullptr, &text_rect_f);
 
-    timer_based_update_performed_ = timer_based_update_performed_ || (keep_alpha > 0.0F);
+    timer_based_update_performed_ = true;
   }
 
   render_native_hdr_display_warning();
@@ -3190,6 +3195,9 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
   SDL_RenderPresent(renderer_);
 
+  if (timer_based_update_performed_) {
+    last_timer_update_ = SDL_GetTicks();
+  }
   input_received_ = false;
   previous_left_frame_pts_ = left_frame->pts;
   previous_right_frame_pts_ = right_frame->pts;
@@ -3455,6 +3463,25 @@ void Display::begin_input_frame() {
   toggle_scope_window_requested_.fill(false);
 }
 
+void Display::reject_seek_requests() {
+  // Buffered A/D and forward decoding (Shift+D) do not reposition the inputs.
+  if (seek_from_start_ || seek_relative_ != 0.0F || frame_navigation_delta_ < 0 || keyframe_navigation_delta_ != 0 || shift_right_frames_ != 0) {
+    seek_from_start_ = false;
+    seek_relative_ = 0.0F;
+    frame_navigation_delta_ = std::max(0, frame_navigation_delta_);
+    keyframe_navigation_delta_ = 0;
+    shift_right_frames_ = 0;
+    set_pending_message("Seeking requires seekable inputs");
+  }
+
+  if (pending_crop_request_.valid || pending_crop_request_.clear_requested || pending_crop_copy_.request != CropCopyRequest::None || pending_crop_clear_.request != CropClearRequest::None) {
+    pending_crop_request_ = PendingCropRequest{};
+    pending_crop_copy_ = PendingCropCopy{};
+    pending_crop_clear_ = PendingCropClear{};
+    set_pending_message("Interactive cropping requires seekable inputs");
+  }
+}
+
 void Display::mark_input_received() {
   input_received_ = true;
 }
@@ -3592,7 +3619,7 @@ void Display::handle_event(const SDL_Event& event) {
         }
 
         selection_end_ = selection_start_;
-      } else if (event_.button.button != SDL_BUTTON_RIGHT) {
+      } else if (event_.button.button != SDL_BUTTON_RIGHT && duration_ > 0 && window_width_ > 0) {
         seek_relative_ = static_cast<float>(mouse_x_) / static_cast<float>(window_width_);
         seek_from_start_ = true;
       }
@@ -3795,7 +3822,7 @@ void Display::handle_event(const SDL_Event& event) {
           break;
         case SDLK_C: {
           if (is_clipboard_mod_pressed()) {
-            const float previous_left_frame_secs = previous_left_frame_pts_ * AV_TIME_TO_SEC;
+            const double previous_left_frame_secs = previous_left_frame_pts_ * AV_TIME_TO_SEC;
             const std::string previous_left_frame_secs_str = format_position(previous_left_frame_secs, false);
 
             SDL_SetClipboardText(previous_left_frame_secs_str.c_str());
@@ -3821,12 +3848,22 @@ void Display::handle_event(const SDL_Event& event) {
             static const std::regex timestamp_regex(R"((?:(\d+):)?(?:(\d+):)?(\d+(?:\.\d+)?))");
             std::smatch match;
 
-            if (std::regex_search(clipboard_str, match, timestamp_regex)) {
-              std::string timestamp = match.str();
-              notify_user(string_sprintf("Timestamp pasted: %s", timestamp.c_str()));
-
-              seek_relative_ = parse_timestamp_for_seek_seconds(timestamp) / static_cast<float>(duration_);
-              seek_from_start_ = true;
+            if (duration_ <= 0) {
+              notify_user("Cannot seek to a timestamp when the video duration is unknown.");
+            } else if (std::regex_search(clipboard_str, match, timestamp_regex)) {
+              const std::string timestamp = match.str();
+              try {
+                const double position = parse_timestamp_for_seek_seconds(timestamp);
+                if (position > duration_) {
+                  notify_user("Timestamp is beyond the end of the video.");
+                } else {
+                  seek_relative_ = static_cast<float>(position / duration_);
+                  seek_from_start_ = true;
+                  notify_user(string_sprintf("Timestamp pasted: %s", timestamp.c_str()));
+                }
+              } catch (const std::logic_error&) {
+                notify_user("Invalid timestamp in clipboard.");
+              }
             } else {
               notify_user("No valid timestamp found in clipboard.");
             }

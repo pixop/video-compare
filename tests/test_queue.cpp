@@ -111,12 +111,22 @@ void test_pop_wakes_full_producer() {
   expect(queue.pop(item) && item == 2, "new item is stored correctly");
 }
 
+void test_stop_wakes_full_producer() {
+  Queue<int> queue(1);
+  expect(queue.push(1), "fill queue before stop");
+  AsyncQueueOperation<bool> producer(queue, [&]() { return queue.push(2); });
+  producer.expect_waiting("producer waits before stop");
+  queue.stop();
+  expect(!producer.get("stop did not unblock producer"), "stopped queue rejects pending push");
+  int item = 0;
+  expect(queue.pop(item) && item == 1 && queue.is_drained(), "stop preserves queued data for draining");
+}
+
 void test_stop_then_empty_wakes_full_producer() {
   Queue<int> queue(1);
   expect(queue.push(1), "fill queue before seek-like stop");
   AsyncQueueOperation<bool> producer(queue, [&]() { return queue.push(2); });
   producer.expect_waiting("producer waits before seek-like stop");
-  // This is video-compare's existing seek protocol; no changes to Queue::stop().
   queue.stop();
   queue.empty();
   expect(!producer.get("stop + empty did not unblock producer"), "stopped producer does not enqueue stale data");
@@ -204,6 +214,7 @@ int main() {
     test_waiting_consumer_receives_item();
     test_stop_wakes_empty_consumer();
     test_pop_wakes_full_producer();
+    test_stop_wakes_full_producer();
     test_stop_then_empty_wakes_full_producer();
     test_quit_wakes_full_producer();
     test_quit_wakes_empty_consumer();

@@ -46,7 +46,6 @@ VideoFilterer::VideoFilterer(const Side& side,
                              const hdr_metadata::NativeColorTags* native_color_tags)
     : SideAware(side),
       demuxer_(demuxer),
-      video_decoder_(video_decoder),
       tone_mapping_mode_(tone_mapping_mode),
       tone_map_algorithm_(tone_map_algorithm),
       boost_tone_(boost_tone),
@@ -55,8 +54,6 @@ VideoFilterer::VideoFilterer(const Side& side,
       check_still_icc_(native_hdr_presentation && hdr_metadata::is_still_jpeg_input(video_decoder->codec()->id, demuxer->format_name())),
       width_(video_decoder->width()),
       height_(video_decoder->height()),
-      crop_space_width_(std::max(1, static_cast<int>(video_decoder->width()))),
-      crop_space_height_(std::max(1, static_cast<int>(video_decoder->height()))),
       pixel_format_(video_decoder->pixel_format()),
       color_space_(video_decoder->color_space()),
       color_range_(video_decoder->color_range()),
@@ -102,7 +99,7 @@ VideoFilterer::VideoFilterer(const Side& side,
     }
 
     double this_frame_rate_dbl = av_q2d(demuxer->guess_frame_rate());
-    double max_other_frame_rate_dbl = video_filter_context->get_max_frame_rate_excluding(side);
+    const AVRational max_other_frame_rate = video_filter_context->get_max_frame_rate_excluding(side);
 
     if (this_is_interlaced) {
       this_frame_rate_dbl *= 2.0;
@@ -118,8 +115,13 @@ VideoFilterer::VideoFilterer(const Side& side,
     }
 
     // harmonize the frame rate to the most frames per second
-    if (this_frame_rate_dbl < (max_other_frame_rate_dbl * 0.9995)) {
-      pre_filters.push_back(string_sprintf("fps=%.3f", max_other_frame_rate_dbl));
+    if (this_frame_rate_dbl < (av_q2d(max_other_frame_rate) * 0.9995)) {
+      // Round on the comparison timeline. Rounding absolute PTS before
+      // subtracting the stream start can shift the cadence and lose a frame.
+      // Keep this origin fixed across seeks and graph rebuilds.
+      fps_origin_ticks_ = av_rescale_q(demuxer->video_start_time(), AV_R_MICROSECONDS, time_base_);
+      // Keep fractional rates exact so the filter clock cannot accumulate drift.
+      pre_filters.push_back(string_sprintf("fps=%d/%d", max_other_frame_rate.num, max_other_frame_rate.den));
     }
 
     // rotation
@@ -267,6 +269,7 @@ VideoFilterer::~VideoFilterer() {
 }
 
 void VideoFilterer::init() {
+  next_input_pts_ = AV_NOPTS_VALUE;
   filter_graph_ = avfilter_graph_alloc();
 
   ffmpeg::check(init_filters());
@@ -275,7 +278,6 @@ void VideoFilterer::init() {
 }
 
 void VideoFilterer::free() {
-  interactive_crop_supported_ = false;
   avfilter_graph_free(&filter_graph_);
 }
 
@@ -285,8 +287,6 @@ void VideoFilterer::reinit() {
 }
 
 int VideoFilterer::init_filters() {
-  interactive_crop_supported_ = false;
-
   AVFilterInOut* outputs = avfilter_inout_alloc();
   AVFilterInOut* inputs = avfilter_inout_alloc();
 
@@ -335,15 +335,14 @@ int VideoFilterer::init_filters() {
     inputs->pad_idx = 0;
     inputs->next = nullptr;
 
-    const std::string filters = resolved_filter_description();
+    configured_filters_ = resolved_filter_description();
 
-    if ((ret = avfilter_graph_parse_ptr(filter_graph_, filters.c_str(), &inputs, &outputs, nullptr)) >= 0) {
+    if ((ret = avfilter_graph_parse_ptr(filter_graph_, configured_filters_.c_str(), &inputs, &outputs, nullptr)) >= 0) {
       ret = avfilter_graph_config(filter_graph_, nullptr);
     }
 
     if (ret >= 0) {
-      capture_crop_space_dimensions();
-      capture_interactive_crop_support();
+      capture_crop_geometry();
     }
   }
 
@@ -423,22 +422,62 @@ bool VideoFilterer::send(AVFrame* decoded_frame) {
       mark_filter_changed();
       reinit();
     }
+
+    // The right filter can be fed by the left decoder. Its own decoder
+    // then has no end timestamp, and may also be flushing during a seek.
+    next_input_pts_ = decoded_frame->pts - fps_origin_ticks_ + ffmpeg::frame_duration(decoded_frame);
+    if (fps_origin_ticks_ != 0) {
+      // Some demuxers end the last packet at the stream duration instead
+      // of start + duration. Only correct that exact signature when the
+      // missing ticks complete one nominal frame. Never use container EOF.
+      if (fps_origin_ticks_ > 0 && next_input_pts_ + fps_origin_ticks_ == demuxer_->stream_duration_ticks()) {
+        const AVRational rate = demuxer_->guess_frame_rate();
+        if (rate.num > 0 && rate.den > 0 && ffmpeg::frame_duration(decoded_frame) + fps_origin_ticks_ == av_rescale_q(1, av_inv_q(rate), time_base_)) {
+          next_input_pts_ = demuxer_->stream_duration_ticks();
+        }
+      }
+
+      // The decoder may share the frame with another filter. Transfer a
+      // private reference to the graph without modifying the shared PTS.
+      AVFrame* relative = av_frame_clone(decoded_frame);
+      if (relative == nullptr) {
+        throw ffmpeg::Error{"Cannot reference frame for frame rate conversion"};
+      }
+      relative->pts -= fps_origin_ticks_;
+      const int ret = av_buffersrc_add_frame_flags(buffersrc_ctx_, relative, 0);
+      av_frame_free(&relative);
+      return ret >= 0;
+    }
   }
 
   return av_buffersrc_add_frame_flags(buffersrc_ctx_, decoded_frame, AV_BUFFERSRC_FLAG_KEEP_REF) >= 0;
 }
 
 void VideoFilterer::close_src() {
-  av_buffersrc_close(buffersrc_ctx_, video_decoder_->next_pts(), AV_BUFFERSRC_FLAG_PUSH);
+  av_buffersrc_close(buffersrc_ctx_, next_input_pts_, AV_BUFFERSRC_FLAG_PUSH);
 }
 
 bool VideoFilterer::receive(AVFrame* filtered_frame) {
-  auto ret = av_buffersink_get_frame_flags(buffersink_ctx_, filtered_frame, 0);
+  // Filters such as fps change the time base. Frame duration uses the same
+  // units as the output PTS, while legacy packet duration uses the input clock.
+  const AVRational output_time_base = av_buffersink_get_time_base(buffersink_ctx_);
+  for (;;) {
+    const int ret = av_buffersink_get_frame_flags(buffersink_ctx_, filtered_frame, 0);
+    if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
+      return false;
+    }
+    ffmpeg::check(ret);
 
-  if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
-    return false;
+    filtered_frame->pts = av_rescale_q(filtered_frame->pts, output_time_base, AV_R_MICROSECONDS) - (fps_origin_ticks_ == 0 ? demuxer_->video_start_time() : 0);
+    if (discard_through_pts_ == AV_NOPTS_VALUE) {
+      break;
+    }
+    if (filtered_frame->pts > discard_through_pts_) {
+      discard_through_pts_ = AV_NOPTS_VALUE;
+      break;
+    }
+    av_frame_unref(filtered_frame);
   }
-  ffmpeg::check(ret);
 
   if (native_hdr_presentation_ && filtered_frame->color_trc == AVCOL_TRC_UNSPECIFIED) {
     // A filter may drop the tag. Restore this input's qualified transfer,
@@ -464,12 +503,14 @@ bool VideoFilterer::receive(AVFrame* filtered_frame) {
     filtered_frame->color_range = native_color_tags_.range;
   }
 
-  // convert PTS and duration to microseconds
-  filtered_frame->pts = av_rescale_q(filtered_frame->pts, av_buffersink_get_time_base(buffersink_ctx_), AV_R_MICROSECONDS) - demuxer_->video_start_time();
+#if LIBAVUTIL_VERSION_MAJOR >= 58
+  ffmpeg::frame_duration(filtered_frame) = av_rescale_q(ffmpeg::frame_duration(filtered_frame), output_time_base, AV_R_MICROSECONDS);
+#else
   ffmpeg::frame_duration(filtered_frame) = av_rescale_q(ffmpeg::frame_duration(filtered_frame), time_base_, AV_R_MICROSECONDS);
+#endif
 
   FrameMetadata::set_filter_generation(filtered_frame, filter_generation_.load(std::memory_order_acquire));
-  FrameMetadata::set_resolved_filters(filtered_frame, resolved_filter_description());
+  FrameMetadata::set_resolved_filters(filtered_frame, configured_filters_);
 
   return true;
 }
@@ -495,33 +536,31 @@ AVPixelFormat VideoFilterer::src_pixel_format() const {
 }
 
 size_t VideoFilterer::dest_width() const {
-  return buffersink_ctx_->inputs[0]->w;
+  return crop_geometry().width;
 }
 
 size_t VideoFilterer::dest_height() const {
-  return buffersink_ctx_->inputs[0]->h;
+  return crop_geometry().height;
 }
 
 AVPixelFormat VideoFilterer::dest_pixel_format() const {
   return static_cast<AVPixelFormat>(buffersink_ctx_->inputs[0]->format);
 }
 
-void VideoFilterer::capture_crop_space_dimensions() {
-  const std::pair<int, int> space = video_filter_state::crop_space_from_configured_chain(buffersrc_ctx_, buffersink_ctx_, video_filter_state::count_linear_filter_instances(pre_filter_description_), width_, height_);
-  crop_space_width_ = space.first;
-  crop_space_height_ = space.second;
+void VideoFilterer::capture_crop_geometry() {
+  const int count = video_filter_state::count_linear_filter_instances(pre_filter_description_);
+  CropGeometry geometry;
+  geometry.width = buffersink_ctx_->inputs[0]->w;
+  geometry.height = buffersink_ctx_->inputs[0]->h;
+  geometry.crop_space = video_filter_state::crop_space_from_configured_chain(buffersrc_ctx_, buffersink_ctx_, count, width_, height_);
+  geometry.interactive_supported = video_filterer_detail::interactive_crop_supported_from_configured_chain(buffersrc_ctx_, buffersink_ctx_, count, crop_.enabled);
+  std::lock_guard<std::mutex> lock(crop_mutex_);
+  crop_geometry_ = geometry;
 }
 
-std::pair<int, int> VideoFilterer::crop_space_dimensions() const {
-  return {crop_space_width_, crop_space_height_};
-}
-
-void VideoFilterer::capture_interactive_crop_support() {
-  interactive_crop_supported_ = video_filterer_detail::interactive_crop_supported_from_configured_chain(buffersrc_ctx_, buffersink_ctx_, video_filter_state::count_linear_filter_instances(pre_filter_description_), crop_.enabled);
-}
-
-bool VideoFilterer::interactive_crop_supported() const {
-  return interactive_crop_supported_;
+VideoFilterer::CropGeometry VideoFilterer::crop_geometry() const {
+  std::lock_guard<std::mutex> lock(crop_mutex_);
+  return crop_geometry_;
 }
 
 void VideoFilterer::mark_filter_changed() {
@@ -535,7 +574,7 @@ bool VideoFilterer::set_crop_rect(const CropRect* rect) {
 bool VideoFilterer::set_crop_state(const CropState& state) {
   const CropState next = video_filter_state::copied_crop_state(state);
 
-  std::lock_guard<std::mutex> lock(pending_crop_mutex_);
+  std::lock_guard<std::mutex> lock(crop_mutex_);
   if (video_filter_state::crop_states_equal(pending_crop_, next)) {
     return false;
   }
@@ -546,7 +585,7 @@ bool VideoFilterer::set_crop_state(const CropState& state) {
 }
 
 CropState VideoFilterer::crop_state() const {
-  std::lock_guard<std::mutex> lock(pending_crop_mutex_);
+  std::lock_guard<std::mutex> lock(crop_mutex_);
   return pending_crop_;
 }
 
@@ -558,7 +597,7 @@ bool VideoFilterer::consume_filter_change() {
 
   CropState snapshot;
   {
-    std::lock_guard<std::mutex> lock(pending_crop_mutex_);
+    std::lock_guard<std::mutex> lock(crop_mutex_);
     snapshot = pending_crop_;
   }
   crop_ = snapshot;

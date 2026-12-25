@@ -1,4 +1,5 @@
 #include "video_decoder.h"
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include "ffmpeg.h"
@@ -80,7 +81,7 @@ VideoDecoder::VideoDecoder(const Side& side,
 
   // optionally set up hardware acceleration
   if (!hw_accel_spec.empty()) {
-    const char* device = nullptr;
+    std::string device_name;
 
     const size_t colon_pos = hw_accel_spec.find(":");
 
@@ -88,11 +89,7 @@ VideoDecoder::VideoDecoder(const Side& side,
       hw_accel_name_ = hw_accel_spec;
     } else {
       hw_accel_name_ = hw_accel_spec.substr(0, colon_pos);
-      auto device_name = hw_accel_spec.substr(colon_pos + 1);
-
-      if (!device_name.empty()) {
-        device = device_name.c_str();
-      }
+      device_name = hw_accel_spec.substr(colon_pos + 1);
     }
 
     const AVHWDeviceType hw_accel_type = av_hwdevice_find_type_by_name(hw_accel_name_.c_str());
@@ -116,7 +113,7 @@ VideoDecoder::VideoDecoder(const Side& side,
 
     AVBufferRef* hw_device_ctx;
 
-    if (av_hwdevice_ctx_create(&hw_device_ctx, hw_accel_type, device, hwaccel_options, 0) < 0) {
+    if (av_hwdevice_ctx_create(&hw_device_ctx, hw_accel_type, device_name.empty() ? nullptr : device_name.c_str(), hwaccel_options, 0) < 0) {
       throw ffmpeg::Error{"Failed to create a HW device context for " + hw_accel_name_};
     }
 
@@ -145,12 +142,12 @@ VideoDecoder::~VideoDecoder() {
   avcodec_free_context(&codec_context_);
 }
 
-int64_t VideoDecoder::metadata_duration(Demuxer* demuxer, AVFrame* frame) {
+int64_t VideoDecoder::metadata_duration(const Demuxer* demuxer) {
   if (metadata_duration_ > 0) {
     return metadata_duration_;
   }
 
-  const AVRational guessed_frame_rate = demuxer->guess_frame_rate(frame);
+  const AVRational guessed_frame_rate = demuxer->guess_frame_rate();
   if (guessed_frame_rate.num > 0 && guessed_frame_rate.den > 0) {
     const int64_t guessed_duration = av_rescale_q(1, av_inv_q(guessed_frame_rate), demuxer->time_base());
     if (guessed_duration > 0) {
@@ -200,13 +197,21 @@ bool VideoDecoder::receive(AVFrame* frame, Demuxer* demuxer) {
 #endif
 
   const bool use_avframe_state = trust_decoded_pts_ || next_pts_ == AV_NOPTS_VALUE || is_key || frame->pts == first_pts_;
-  const int64_t avframe_pts = frame->pts != AV_NOPTS_VALUE ? frame->pts : (frame->best_effort_timestamp != AV_NOPTS_VALUE ? frame->best_effort_timestamp : 0);
+  int64_t avframe_pts = frame->pts != AV_NOPTS_VALUE ? frame->pts : frame->best_effort_timestamp;
+  if (avframe_pts == AV_NOPTS_VALUE) {
+    // Raw streams can have no timestamps even on keyframes. Only start
+    // at zero when there is no preceding frame to extrapolate from.
+    avframe_pts = next_pts_ == AV_NOPTS_VALUE ? 0 : next_pts_;
+  }
 
-  // use an increasing timestamp via pkt_duration between keyframes; otherwise, fall back to the best effort timestamp when PTS is not available
-  frame->pts = (use_avframe_state || (next_pts_ + 1) == avframe_pts) ? avframe_pts : next_pts_;
+  // A millisecond clock can round 24 fps durations up to 42 ms. Accept
+  // the occasional 41 ms step too, or the prediction drifts until the next keyframe.
+  const bool rounded_up = !use_avframe_state && avframe_pts == next_pts_ - 1 && avframe_pts > previous_pts_ &&
+                          ffmpeg::frame_duration(frame) > 1 && av_cmp_q(demuxer->time_base(), AVRational{1, 1000}) == 0;
+  frame->pts = (use_avframe_state || rounded_up || (next_pts_ + 1) == avframe_pts) ? avframe_pts : next_pts_;
 
   if (rewrite_duration_) {
-    const auto derive_input = DurationDeriver::Input{ffmpeg::frame_duration(frame), metadata_duration(demuxer, frame), avframe_pts, previous_pts_, previous_pts_ != AV_NOPTS_VALUE};
+    const auto derive_input = DurationDeriver::Input{ffmpeg::frame_duration(frame), metadata_duration(demuxer), avframe_pts, previous_pts_, previous_pts_ != AV_NOPTS_VALUE};
     const auto derive_result = duration_deriver_.derive(derive_input);
     ffmpeg::frame_duration(frame) = derive_result.resolved_duration;
 
@@ -222,9 +227,9 @@ bool VideoDecoder::receive(AVFrame* frame, Demuxer* demuxer) {
       log_info(string_sprintf("rewrite_duration source transition: %s -> %s (resolved=%lld)", DurationDeriver::source_name(derive_result.previous_source), DurationDeriver::source_name(derive_result.source),
                               static_cast<long long>(derive_result.resolved_duration)));
     }
-  } else if (ffmpeg::frame_duration(frame) == 0) {
-    // ensure pkt_duration is always some sensible value
-    ffmpeg::frame_duration(frame) = av_rescale_q(1, av_inv_q(demuxer->guess_frame_rate(frame)), demuxer->time_base());
+  } else if (ffmpeg::frame_duration(frame) <= 0) {
+    // A missing frame rate cannot be inverted. Keep at least one tick.
+    ffmpeg::frame_duration(frame) = std::max<int64_t>(1, metadata_duration(demuxer));
 
     if (!use_avframe_state && previous_pts_ != AV_NOPTS_VALUE) {
       const int64_t avframe_delta_pts = avframe_pts - previous_pts_;

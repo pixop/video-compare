@@ -50,7 +50,7 @@ class ReadyToSeek {
 
   void init(const ProcessorThread i, const Side& j) { ready_to_seek_[to_index(i)][j].store(false, std::memory_order_relaxed); }
 
-  void set(const ProcessorThread i, const Side& j) { store(ready_to_seek_[to_index(i)][j], true); }
+  void set(const ProcessorThread i, const Side& j) { store(ready_to_seek_[to_index(i)].at(j), true); }
 
   void reset_all() {
     for (auto& thread_map : ready_to_seek_) {
@@ -73,9 +73,10 @@ class ReadyToSeek {
   }
 
  private:
-  static inline bool load(const std::atomic_bool& atomic_flag) { return atomic_flag.load(std::memory_order_relaxed); }
+  // The main thread takes over the FFmpeg contexts after all stages go idle.
+  static inline bool load(const std::atomic_bool& atomic_flag) { return atomic_flag.load(std::memory_order_acquire); }
 
-  static inline void store(std::atomic_bool& atomic_flag, const bool value) { atomic_flag.store(value, std::memory_order_relaxed); }
+  static inline void store(std::atomic_bool& atomic_flag, const bool value) { atomic_flag.store(value, std::memory_order_release); }
 
  private:
   static constexpr size_t to_index(const ProcessorThread thread) { return static_cast<size_t>(thread); }
@@ -146,7 +147,7 @@ class VideoCompare {
   bool keep_running() const;
   void quit_all_queues();
 
-  void update_decoder_mode(const int right_time_shift);
+  void update_decoder_mode(int64_t right_time_shift);
 
   void note_decoded_frame(const Side& side, const int64_t pts);
 

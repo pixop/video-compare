@@ -16,11 +16,11 @@ void Timer::reset() {
 }
 
 void Timer::update() {
-  target_time_ = std::chrono::high_resolution_clock::now();
+  target_time_ = std::chrono::steady_clock::now();
 }
 
 int64_t Timer::us_until_target() {
-  return std::chrono::duration_cast<std::chrono::microseconds>(target_time_ - std::chrono::high_resolution_clock::now()).count();
+  return std::chrono::duration_cast<std::chrono::microseconds>(target_time_ - std::chrono::steady_clock::now()).count();
 }
 
 void Timer::shift_target(int64_t period) {
@@ -32,7 +32,7 @@ void Timer::wait(const int64_t period) {
 
   std::this_thread::sleep_for(lag);
 
-  const int64_t error = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - target_time_).count();
+  const int64_t error = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - target_time_).count();
   derivative_ = error - proportional_;
   integral_ += error;
   proportional_ = error;

@@ -4,7 +4,7 @@
 
 class Timer {
  private:
-  std::chrono::time_point<std::chrono::high_resolution_clock> target_time_;
+  std::chrono::steady_clock::time_point target_time_;
 
   int64_t proportional_{};
   int64_t integral_{};
