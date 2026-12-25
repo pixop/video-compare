@@ -1,45 +1,12 @@
 #pragma once
-#include <memory>
-#include <string>
+#include "hdr_scope_presentation.h"
 
-struct SDL_Renderer;
-struct SDL_Texture;
-namespace hdr_scope_job {
-struct NativeHdrVectorscopeResult;
-}
-namespace hdr_vectorscope {
-struct VectorscopeData;
-}
-
-class HdrVectorscopePresentation {
+class HdrVectorscopePresentation final : public hdr_scope::Preview<hdr_scope_job::NativeHdrVectorscopeResult> {
  public:
-  HdrVectorscopePresentation();
-  ~HdrVectorscopePresentation();
-  HdrVectorscopePresentation(const HdrVectorscopePresentation&) = delete;
-  HdrVectorscopePresentation& operator=(const HdrVectorscopePresentation&) = delete;
-
-  void apply(hdr_scope_job::NativeHdrVectorscopeResult&& result);
-  void clear_preview();
-  void set_updating(bool updating);
-  void set_visible(bool visible);
-  void request_repaint() { needs_repaint_ = true; }
-  bool needs_repaint() const { return needs_repaint_; }
-  bool has_preview() const { return static_cast<bool>(vectorscope_data_); }
-  std::string title() const;
-  SDL_Texture* texture_for_present(SDL_Renderer* renderer);
-  void draw(SDL_Renderer* renderer, int drawable_w, int drawable_h);
+  explicit HdrVectorscopePresentation(const hdr_scope::VectorscopeOptions& options) : Preview("Vectorscope (HDR BT.2020 Cb/Cr signal)"), options_(options) {}
 
  private:
-  void update_labels(SDL_Renderer* renderer);
-  struct LabelTextures;
-  std::unique_ptr<LabelTextures> labels_;
-  SDL_Texture* texture_{nullptr};
-  int texture_width_{0};
-  int texture_height_{0};
-  bool raster_dirty_{false};
-  std::unique_ptr<hdr_vectorscope::VectorscopeData> vectorscope_data_;
-  std::string title_suffix_;
-  bool updating_{false};
-  bool visible_{false};
-  bool needs_repaint_{true};
+  void draw(hdr_scope::Canvas& canvas) override;
+  hdr_scope::VectorscopeOptions options_;
+  std::array<std::vector<SDL_FRect>, 221> traces_;
 };

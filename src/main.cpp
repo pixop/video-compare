@@ -627,14 +627,14 @@ int main(int argc, char** argv) {
          {"histogram-window", {"--histogram-window"}, "open always-on-top histogram scopes window", 0},
          {"vectorscope-window", {"--vectorscope-window"}, "open always-on-top vectorscope scopes window", 0},
          {"waveform-window", {"--waveform-window"}, "open always-on-top waveform scopes window", 0},
-         {"histogram-options", {"--histogram-options"}, "histogram FFmpeg filter options (e.g. 'display_mode=parade:colors_mode=coloronblack:level_height=256:levels_mode=logarithmic')", 1},
-         {"vectorscope-options", {"--vectorscope-options"}, "vectorscope FFmpeg filter options (e.g. 'mode=color4:graticule=green:envelope=instant+peak:flags=name+white+black')", 1},
-         {"waveform-options", {"--waveform-options"}, "waveform FFmpeg filter options (e.g. 'graticule=orange:display=stack:scale=ire:flags=numbers+dots:intensity=0.1:components=7:filter=lowpass')", 1},
+         {"histogram-options", {"--histogram-options"}, "SDR FFmpeg histogram options (e.g. 'display_mode=parade'). With --hdr: levels_mode=linear|logarithmic:max_nits=100..10000:graticule=white|none", 1},
+         {"vectorscope-options", {"--vectorscope-options"}, "SDR FFmpeg vectorscope options (e.g. 'mode=color4:graticule=green'). With --hdr: graticule=color|white|none:targets=1|0:labels=1|0:zoom=1|2|4:intensity=0..1", 1},
+         {"waveform-options", {"--waveform-options"}, "SDR FFmpeg waveform options (e.g. 'display=stack:scale=ire'). With --hdr: max_nits=100..10000:intensity=0..1:graticule=white|none", 1},
          {"scope-color-mode",
           {"--scope-color-mode"},
-          "scope analysis of the displayed frame (not the source format) as [histogram][:vectorscope][:waveform], each 'rgb' or 'yuv' (default rgb:yuv:yuv; one value for all, empty keeps default, e.g. 'yuv', '::rgb')",
+          "SDR only: scope analysis of the displayed frame (not the source format) as [histogram][:vectorscope][:waveform], each 'rgb' or 'yuv' (default rgb:yuv:yuv; one value for all, empty keeps default, e.g. 'yuv', '::rgb')",
           1},
-         {"scope-size", {"--scope-size"}, "set initial scope window size as WxH (total width by height); scope windows are resizable; default 1024x256", 1},
+         {"scope-size", {"--scope-size"}, "set initial scope window size as WxH (total width by height); default 1024x256 (HDR vectorscope 800x432)", 1},
          {"scope-notop", {"--scope-notop"}, "do not keep scope windows always on top", 0},
          {"find-protocols", {"--find-protocols"}, "find FFmpeg input protocols that match the provided search term (e.g. 'ipfs', 'srt', or 'rtmp'; use \"\" to list all)", 1},
          {"demuxer", {"--demuxer"}, "left FFmpeg video demuxer name for both sides, specified as [type?][:options?] (e.g. 'rawvideo:pixel_format=rgb24,video_size=320x240,framerate=10')", 1},
@@ -931,7 +931,20 @@ int main(int argc, char** argv) {
       if (args["waveform-options"]) {
         config.scopes.waveform_options = static_cast<const std::string&>(args["waveform-options"]);
       }
-      if (args["scope-color-mode"]) {
+      if (config.native_hdr) {
+        if (args["scope-color-mode"]) {
+          throw std::logic_error{"--scope-color-mode applies only to SDR scopes and cannot be used with --hdr"};
+        }
+        if (args["histogram-options"]) {
+          config.scopes.hdr.histogram = hdr_scope::parse_histogram(config.scopes.histogram_options);
+        }
+        if (args["vectorscope-options"]) {
+          config.scopes.hdr.vectorscope = hdr_scope::parse_vectorscope(config.scopes.vectorscope_options);
+        }
+        if (args["waveform-options"]) {
+          config.scopes.hdr.waveform = hdr_scope::parse_waveform(config.scopes.waveform_options);
+        }
+      } else if (args["scope-color-mode"]) {
         config.scopes.color_modes = parse_scope_color_modes(static_cast<const std::string&>(args["scope-color-mode"]));
       }
       if (args["scope-size"]) {
@@ -942,6 +955,10 @@ int main(int argc, char** argv) {
         }
         config.scopes.width = std::stoi(sm[1].str());
         config.scopes.height = std::stoi(sm[2].str());
+        config.scopes.size_explicit = true;
+        if (config.scopes.width < 2 || config.scopes.height < 1) {
+          throw std::logic_error{"--scope-size must be at least 2x1 for two panes"};
+        }
       }
       if (args["scope-notop"]) {
         config.scopes.always_on_top = false;

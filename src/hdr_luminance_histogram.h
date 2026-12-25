@@ -17,7 +17,8 @@ constexpr int kBinCount = 256;
 
 struct PaneHistogram {
   std::array<uint64_t, kBinCount> bins{};
-  uint64_t valid_total{0};
+  uint64_t valid_total{0};  // Includes above-range samples in the denominator.
+  uint64_t above_range{0};
 };
 
 struct HistogramData {
@@ -39,10 +40,7 @@ void accumulate_pane_histogram(const AVFrame& frame, const hdr_luminance_wavefor
                                float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
 void compute_histogram_data(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y, int roi_w,
-                            int roi_h, HistogramData& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
-
-bool build_hstack_histogram_bitmap(const HistogramData& data, int pane_width, int pane_height, std::vector<uint8_t>& rgb, hdr_luminance_waveform::HstackLayout& layout_out, std::string& title_suffix_out,
-                                   AVColorTransferCharacteristic left_trc, AVColorTransferCharacteristic right_trc);
+                            int roi_h, HistogramData& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits, int max_nits = hdr_scope::kMaxNits);
 
 std::string build_window_title_suffix(AVColorTransferCharacteristic left_trc, AVColorTransferCharacteristic right_trc, const HistogramData& data);
 

@@ -20,6 +20,8 @@ struct NativeHdrWaveformResult {
   std::vector<uint8_t> rgb;
   int width{0};
   int height{0};
+  std::array<hdr_luminance_waveform::PaneStats, 2> stats{};
+  std::array<AVColorTransferCharacteristic, 2> transfers{};
   std::string title_suffix;
 };
 
@@ -30,7 +32,6 @@ struct NativeHdrHistogramResult {
   int64_t completed_at_us{0};
   std::string left_key;
   std::string right_key;
-  std::vector<uint8_t> rgb;
   int width{0};
   int height{0};
   float percent_axis_ceiling{100.0F};

@@ -2,6 +2,7 @@
 
 #include "conversion_geometry.h"
 #include "hdr_color.h"
+#include "hdr_scope_options.h"
 #include <cstdint>
 #include <string>
 
@@ -47,6 +48,8 @@ struct NativeHdrWaveformJob {
   int pane_height{0};
   uint8_t output_mask{0};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
+  hdr_scope::WaveformOptions waveform_options;
+  int histogram_max_nits{hdr_scope::kMaxNits};
   FrameRef left;
   FrameRef right;
 };

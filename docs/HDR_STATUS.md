@@ -14,8 +14,54 @@ See the [playback review and benchmarks](benchmark_hdr_playback.md) for correctn
 - **P** pixel readout in native HDR: RGB48 post-conversion samples, per-side PQ/HLG, BT.2020 photometric `Yvideo` in nits (pre-OS texture/scRGB; not panel-measured), signed `dY(L-R)` when both sides hit valid content pixels (`tests/test_hdr_pixel_readout`).
 - **F** saves both source frames as tagged 16-bit PNGs. The BT.2020 PQ `_osd_` PNG includes visible overlays and captures the app’s output before OS or monitor tone mapping. Export requires an FFmpeg PNG encoder that writes color tags. HDR framebuffer readback still needs macOS and Windows testing.
 - **Shift+F** saves both tagged input cutouts and a joined PNG. Mixed color inputs are converted to full-range BT.2020 PQ using playback reference levels; original PQ code values are copied unchanged.
-- **F1** native HDR **luminance histogram**, **F2** native HDR **BT.2020 Cb/Cr vectorscope**, and **F3** native HDR **WIP live luminance waveform** share one lazy async worker (same mailbox, epoch, and submit cadence). Jobs carry an **F1/F2/F3 output mask**. Histogram and waveform panes classify absolute BT.2020 photometric **Y** in **256 PQ-code bins** (0–10 000 nits). F1 and F2 retain per-pane counts and rasterize on the main thread, so resize keeps the same statistics. Closing one scope while paused keeps the survivor’s preview and marks a **resubmit** for the remaining mask. Legacy FFmpeg scope color modes remain unavailable in `--hdr`. See `tests/test_hdr_luminance_histogram`, `tests/test_hdr_luminance_waveform`, `tests/test_hdr_scope_job`, `tests/test_hdr_native_scope_mailbox`, `tests/test_hdr_native_scope_acceptance`, `tests/test_hdr_scope_manager_lifecycle`, `tests/test_hdr_scope_resize`, `tests/test_hdr_scope_async_stress`, `docs/benchmark_hdr_histogram.md`, and `docs/benchmark_hdr_vectorscope.md`.
+- **F1** (histogram), **F2** (vectorscope) and **F3** (waveform) share one asynchronous worker that starts on demand. Only open scopes contribute to the job. Resizing reuses the latest counts or waveform preview. Closing one scope while paused keeps the other previews until the worker refreshes them.
 - **F2** projects native PQ/HLG directly from full-range nonlinear RGB48 to signed BT.2100 Table 6 Cb/Cr on a fixed **257×257** grid (−0.5…+0.5). The BT.2111-2 (2020) main chromatic bar targets use 10-bit HLG 75% narrow-range R′G′B′ (721 on, 64 off; normalize by subtracting 64 and dividing by 876) or PQ 58% full-range R′G′B′ (593 on, 0 off; divide by 1023). Tagged BT.709, sRGB and both BT.601 gamuts use their SDR transfer and gamut to reach linear BT.2020 at the configured reference white, then are encoded to BT.2020 PQ RGB48 for the common projection (labeled derived and referenced to the PQ bars). Unsupported metadata makes only that pane unavailable. Equal signal coordinates do not imply appearance matching across PQ/HLG. See `tests/test_hdr_vectorscope` and `tests/test_hdr_yuv_fixture`.
+
+## HDR scopes
+
+Use `F1`, `F2` or `F3` to toggle a scope, or open it at startup with the corresponding
+`--histogram-window`, `--vectorscope-window` or `--waveform-window` flag. Both panes use the
+same scale. The vectorscope opens at 800×432 and the other scopes at 1024×256. An explicit
+`--scope-size` applies to all three.
+
+With `--hdr`, each options flag takes a colon-separated list of native `key=value` settings.
+The settings also apply when you open the scope later. For example, to inspect near-neutral
+chroma and compare highlights up to 1,000 nits, run
+
+    video-compare --hdr --vectorscope-window --vectorscope-options zoom=4:intensity=0.8 \
+        --waveform-window --waveform-options max_nits=1000 reference.mkv encode.mkv
+
+| Flag | Setting | Accepted values | Default |
+|---|---|---|---|
+| `--histogram-options` | `levels_mode` | `linear`, `logarithmic` | `linear` |
+| `--histogram-options` and `--waveform-options` | `max_nits` | Integer from 100 to 10000 | `10000` |
+| `--histogram-options` and `--waveform-options` | `graticule` | `white`, `none` | `white` |
+| `--vectorscope-options` | `graticule` | `color`, `white`, `none` | `color` |
+| `--vectorscope-options` | `targets` | `1` or `0` for reference boxes | `1` |
+| `--vectorscope-options` | `labels` | `1` or `0` for axis and target names | `1` |
+| `--vectorscope-options` | `zoom` | `1`, `2`, `4` | `1` |
+| `--vectorscope-options` and `--waveform-options` | `intensity` | Trace brightness from 0 to 1 | `1` |
+
+- **F1** shows the percentage of pixels in each of 256 PQ bins. Use
+  `--histogram-options levels_mode=logarithmic` to reveal small populations. Only the
+  percentage axis changes. The logarithmic scale uses a soft floor of 0.0001% to include zero.
+  Pixels above `max_nits` still count toward the total. The orange readout shows their share
+  or, below 0.01%, their count.
+- **F2** shows the density of Cb/Cr samples in cyan. The colored boxes mark the BT.2111-2
+  reference bars for each pane. Rings divide the visible axis range into quarters. Zoom
+  magnifies the existing bins around neutral. Targets outside the view disappear and an
+  orange warning indicates samples outside the view. `graticule=none` hides the grid,
+  reference boxes and labels together.
+- **F3** plots a blue luminance trace by horizontal position. Gold marks the peak in each
+  column. The trace samples up to 540 rows per pane, while the peak scan includes every row.
+  Orange marks columns that exceed `max_nits`, even when `intensity=0`.
+
+F1 and F3 use PQ-spaced axes for BT.2020 photometric luminance in nits before display processing.
+Each scope has its own `max_nits`. Changing it affects the view only.
+
+In SDR mode the three options flags still accept FFmpeg filter options. HDR mode rejects
+unknown keys, duplicate keys, invalid values and `--scope-color-mode` at startup. If your
+`video-compare.opt` contains SDR-specific settings, use `--no-auto-options-file` to skip it.
 
 ## Playback details
 

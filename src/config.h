@@ -5,6 +5,7 @@
 #include "core_types.h"
 #include "display.h"
 #include "scope_color.h"
+#include "hdr_scope_options.h"
 #include "tone_mapping.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -32,6 +33,8 @@ struct ScopesConfig {
   std::string vectorscope_options;
   std::string waveform_options;
   ScopeColorModes color_modes{};
+  hdr_scope::Options hdr;
+  bool size_explicit{false};
   int width{1024};  // total scope window width (two panes side-by-side)
   int height{256};  // scope window height
   bool always_on_top{true};

@@ -170,6 +170,29 @@ void test_all_output_masks() {
   }
 }
 
+void test_hdr_window_sizes() {
+  const auto size = [](ScopeManager& manager, Type type, int expected_width, int expected_height) {
+    auto* window = SDL_GetWindowFromID(ScopeManagerLifecycleTestAccess::window_id(manager, type));
+    int width = 0, height = 0;
+    check(window && SDL_GetWindowSize(window, &width, &height), "read initial scope window size");
+    check(width == expected_width && height == expected_height, "wrong initial HDR scope size");
+  };
+  auto config = config_for_mask(kAllOutputs);
+  {
+    ScopeManager manager(config, true, 0, true);
+    size(manager, Type::Histogram, 1024, 256);
+    size(manager, Type::Waveform, 1024, 256);
+    size(manager, Type::Vectorscope, 800, 432);
+  }
+  config.size_explicit = true;
+  config.width = 640;
+  config.height = 384;
+  ScopeManager custom(config, true, 0, true);
+  for (const auto type : ScopeWindow::all_types()) {
+    size(custom, type, config.width, config.height);
+  }
+}
+
 void test_no_worker_until_valid_submit() {
   const FramePair frames(10);
   const auto disabled = config_for_mask(0);
@@ -364,6 +387,7 @@ int main() {
   }
   try {
     test_all_output_masks();
+    test_hdr_window_sizes();
     test_no_worker_until_valid_submit();
     test_close_scope_keeps_survivors(Type::Vectorscope, kNativeHdrOutputVectorscope, false);
     test_close_scope_keeps_survivors(Type::Vectorscope, kNativeHdrOutputVectorscope, true);

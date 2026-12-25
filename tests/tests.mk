@@ -110,6 +110,8 @@ tests/test_hdr_vectorscope$(EXE): src/hdr_vectorscope.o src/hdr_vectorscope_proj
 	src/hdr_native_fp16_upload.o src/hdr_difference.o src/hdr_scope_job.o src/hdr_scope_waveform_result.o
 tests/test_hdr_vectorscope$(EXE): TEST_LIBS = $(LDLIBS) -pthread
 
+tests/test_hdr_scope_options$(EXE): src/hdr_scope_options.o
+
 tests/test_hdr_scope_job$(EXE): src/hdr_scope_job.o src/core_types.o
 tests/test_hdr_scope_job$(EXE): TEST_LIBS = $(LDLIBS)
 
@@ -122,7 +124,7 @@ tests/test_hdr_native_scope_acceptance$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_hdr_scope_async_stress$(EXE): src/hdr_scope_job.o src/core_types.o
 tests/test_hdr_scope_async_stress$(EXE): TEST_LIBS = $(LDLIBS) -pthread
 
-tests/test_hdr_scope_resize$(EXE): src/scope_window.o src/scope_color.o src/sdl_event_info.o src/hdr_waveform_presentation.o src/hdr_histogram_presentation.o src/hdr_vectorscope_presentation.o src/font_selection.o \
+tests/test_hdr_scope_resize$(EXE): src/hdr_scope_presentation.o src/hdr_scope_options.o src/scope_window.o src/scope_color.o src/sdl_event_info.o src/hdr_waveform_presentation.o src/hdr_histogram_presentation.o src/hdr_vectorscope_presentation.o src/font_selection.o \
 	src/hdr_luminance_waveform.o src/hdr_luminance_waveform_slice.o src/hdr_luminance_histogram.o src/hdr_vectorscope.o src/hdr_vectorscope_projection.o src/hdr_luminance_scope_row.o src/hdr_color.o src/hdr_metadata.o src/core_types.o \
 	src/hdr_scope_waveform_result.o src/hdr_scope_job.o
 tests/test_hdr_scope_resize$(EXE): TEST_LIBS = $(LDLIBS)

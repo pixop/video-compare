@@ -263,6 +263,8 @@ bool ScopeManager::submit_native_hdr_waveform_async(const AVFrame* left, const A
   job->pane_height = pane_height;
   job->output_mask = output_mask;
   job->sdr_white_nits = sdr_white_nits;
+  job->waveform_options = config_.hdr.waveform;
+  job->histogram_max_nits = config_.hdr.histogram.max_nits;
   if (!hdr_scope_job::fill_frame_refs(*job, left, right)) {
     return false;
   }

@@ -1,226 +1,210 @@
 #include "hdr_vectorscope_presentation.h"
-#include "hdr_scope_waveform_result.h"
-#include "font_selection.h"
-#include "hdr_luminance_waveform.h"
 #include "hdr_vectorscope.h"
-#include <SDL3/SDL.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdint>
 #include <stdexcept>
-#include <utility>
-#include <vector>
 
 namespace {
-struct TextureDeleter {
-  void operator()(SDL_Texture* texture) const { SDL_DestroyTexture(texture); }
-};
-using OwnedTexture = std::unique_ptr<SDL_Texture, TextureDeleter>;
+using namespace hdr_scope;
+using namespace hdr_vectorscope;
 
-OwnedTexture make_label(SDL_Renderer* renderer, TTF_Font* font, const char* text, SDL_Color color) {
-  const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> surface{TTF_RenderText_Blended(font, text, 0, color), SDL_DestroySurface};
-  OwnedTexture texture{surface ? SDL_CreateTextureFromSurface(renderer, surface.get()) : nullptr};
-  if (!texture) {
-    throw std::runtime_error(std::string("Create HDR vectorscope label: ") + SDL_GetError());
+struct Plot {
+  int cx, cy, radius;
+  int zoom;
+  int x(float cb) const { return cx + static_cast<int>(std::lround(2 * radius * zoom * cb)); }
+  int y(float cr) const { return cy - static_cast<int>(std::lround(2 * radius * zoom * cr)); }
+};
+
+void rings(Canvas& canvas, const Plot& plot) {
+  // Radii mark quarters of the visible axis range. Keep a single circular scale in both panes.
+  constexpr int segments = 256;
+  static const auto circle = [] {
+    std::array<SDL_FPoint, segments + 1> points{};
+    for (int i = 0; i <= segments; ++i) {
+      const float theta = 6.28318530718F * i / segments;
+      points[i] = {std::cos(theta), std::sin(theta)};
+    }
+    return points;
+  }();
+  std::array<SDL_FPoint, segments + 1> points{};
+  for (int ring = 1; ring <= 4; ++ring) {
+    const float radius = plot.radius * (ring / 4.0F);
+    for (int i = 0; i <= segments; ++i) {
+      points[i] = {plot.cx + radius * circle[i].x, plot.cy + radius * circle[i].y};
+    }
+    const Uint8 shade = ring == 4 ? 65 : 36;
+    SDL_SetRenderDrawColor(canvas.renderer, shade, shade, shade, 255);
+    SDL_RenderLines(canvas.renderer, points.data(), static_cast<int>(points.size()));
   }
-  return texture;
+  constexpr SDL_Color axis{80, 80, 80, 255};
+  canvas.fill(plot.cx - plot.radius, plot.cy, 2 * plot.radius + 1, 1, axis);
+  canvas.fill(plot.cx, plot.cy - plot.radius, 1, 2 * plot.radius + 1, axis);
+  const int tick = std::max(1, canvas.pad / 2);
+  for (int i = -3; i <= 3; ++i) {
+    if (i) {
+      canvas.fill(plot.cx + i * plot.radius / 4, plot.cy - tick, 1, 2 * tick + 1, kMuted);
+      canvas.fill(plot.cx - tick, plot.cy + i * plot.radius / 4, 2 * tick + 1, 1, kMuted);
+    }
+  }
 }
 
-void draw_label(SDL_Renderer* renderer, const OwnedTexture& label, const float x, const float y, const float available_w) {
-  if (available_w <= 0.0F) {
+void graticule(Canvas& canvas, const Plot& plot, const PaneVectorscope& pane, const VectorscopeOptions& options) {
+  if (options.graticule == Graticule::None || plot.radius < 4) {
     return;
   }
-  const float scale = std::min(1.0F, available_w / label->w);
-  const SDL_FRect rect{x, y, label->w * scale, label->h * scale};
-  if (!SDL_RenderTexture(renderer, label.get(), nullptr, &rect)) {
-    throw std::runtime_error(std::string("Render HDR vectorscope label: ") + SDL_GetError());
+  const bool labels = options.labels && plot.radius >= 5 * canvas.font_size;
+  if (labels) {
+    canvas.text("+Cr", plot.cx + canvas.pad, plot.cy - plot.radius + canvas.pad * 2, kMuted);
+    canvas.text("+Cb", plot.cx + plot.radius - canvas.width("+Cb") - canvas.pad, plot.cy - 2 * canvas.pad, kMuted);
   }
+  if (!options.targets || pane.status != PaneStatus::Ok) {
+    return;
+  }
+  const auto& bars = pane.plot_transfer == PanePlotTransfer::NativeHlg ? bt2111_chromatic_bar_targets_hlg() : bt2111_chromatic_bar_targets_pq();
+  constexpr std::array<SDL_Color, 6> colors{{
+      {255, 108, 108, 255}, {100, 228, 131, 255}, {114, 152, 255, 255},
+      {86, 220, 227, 255}, {238, 122, 224, 255}, {245, 214, 96, 255},
+  }};
+  const int half = std::max(2, std::min(canvas.pad, plot.radius / 16));
+  const int line = std::max(1, canvas.font_size / 14);
+  for (size_t i = 0; i < bars.size(); ++i) {
+    const auto& bar = bars[i];
+    const int x = plot.x(bar.cb);
+    const int y = plot.y(bar.cr);
+    if (std::abs(x - plot.cx) > plot.radius || std::abs(y - plot.cy) > plot.radius) {
+      continue;
+    }
+    const auto color = options.graticule == Graticule::Color ? colors[i] : kText;
+    // Leave the center open so hitting a target never hides the measured trace.
+    for (int sign : {-1, 1}) {
+      canvas.fill(x - half, y + sign * half, 2 * half + line, line, color);
+      canvas.fill(x + sign * half, y - half, line, 2 * half + line, color);
+    }
+    if (labels) {
+      const int tw = canvas.width(bar.name);
+      const int tx = x > plot.cx ? x + half + canvas.pad : x - half - canvas.pad - tw;
+      canvas.text(bar.name, tx, y, color);
+    }
+  }
+}
+
+// Each occupied bin covers its own cell on the zoomed grid. Draw the brightest
+// densities last so small panes preserve peaks when several bins share a pixel.
+using Traces = std::array<std::vector<SDL_FRect>, 221>;
+
+bool collect_density(const PaneVectorscope& pane, const Plot& plot, int pad, double log_peak, Traces& traces) {
+  if (pane.status != PaneStatus::Ok || !pane.valid_total || log_peak <= 0.0) {
+    return false;
+  }
+  const int extent = kNeutralBin / plot.zoom;
+  const double scale = (traces.size() - 1) / log_peak;
+  // Most occupied bins contain only a few samples. Avoid a transcendental call
+  // per bin on the presentation thread while preserving the same log scale.
+  static const auto logs = [] {
+    std::array<double, 1024> table{};
+    for (size_t i = 0; i < table.size(); ++i) {
+      table[i] = std::log1p(static_cast<double>(i));
+    }
+    return table;
+  }();
+  const double step = static_cast<double>(plot.radius) / extent;
+  // Project once per axis. The square grid uses the same edges on both axes.
+  struct Span {
+    int first, size;
+  };
+  std::array<Span, kGridSize> spans;
+  std::array<Span, kGridSize> dots;
+  const int dot = plot.radius >= 12 * pad ? std::max(1, pad / 3) : 0;
+  for (int bin = -extent; bin <= extent; ++bin) {
+    const int center = static_cast<int>(std::lround(bin * step));
+    const int lo = step <= 1 ? center : std::max(-plot.radius, static_cast<int>(std::ceil((bin - 0.5) * step)));
+    const int hi = step <= 1 ? center + 1 : std::min(plot.radius + 1, static_cast<int>(std::ceil((bin + 0.5) * step)));
+    spans[bin + extent] = {lo, hi - lo};
+    // Keep concentrated signals such as a grayscale ramp visible at display scale.
+    const int a = std::max(-plot.radius, std::min(lo, center - dot));
+    const int b = std::min(plot.radius + 1, std::max(hi, center + dot + 1));
+    dots[bin + extent] = {a, b - a};
+  }
+  uint64_t visible = 0;
+  for (int cr = -extent; cr <= extent; ++cr) {
+    const auto* row = pane.bins.data() + cb_cr_bins_to_flat_index(kNeutralBin, kNeutralBin + cr);
+    for (int cb = -extent; cb <= extent; ++cb) {
+      const auto count = row[cb];
+      if (!count) {
+        continue;
+      }
+      visible += count;
+      const double weight = count < logs.size() ? logs[count] : std::log1p(static_cast<double>(count));
+      const size_t density = static_cast<size_t>(weight * scale + 0.5);
+      const auto& cells = count > pane.valid_total / 100 ? dots : spans;
+      const auto& x = cells[extent + cb];
+      const auto& y = cells[extent - cr];
+      traces[density].push_back({static_cast<float>(plot.cx + x.first), static_cast<float>(plot.cy + y.first), static_cast<float>(x.size), static_cast<float>(y.size)});
+    }
+  }
+  return visible < pane.valid_total;
+}
+
+void header(Canvas& canvas, int side, const PaneVectorscope& pane, const VectorscopeOptions& options, bool outside) {
+  if (pane.status == PaneStatus::Unavailable) {
+    canvas.header(side, "Unavailable", "", {"", "", kMuted});
+    return;
+  }
+  const bool hlg = pane.plot_transfer == PanePlotTransfer::NativeHlg;
+  const char* transfer = hlg ? "HLG" : pane.plot_transfer == PanePlotTransfer::SdrDerivedPq ? "SDR → PQ" : "PQ";
+  const bool bars = options.targets && options.graticule != Graticule::None && options.zoom == 1;
+  const std::string detail = bars ? (hlg ? "75% bars" : "58% bars") : "Cb/Cr";
+  const char* range = options.zoom == 1 ? "±0.5" : options.zoom == 2 ? "2×  ±0.25" : "4×  ±0.125";
+  std::string compact = std::to_string(options.zoom) + "×";
+  if (outside) {
+    compact += "  Off scale";
+  }
+  canvas.header(side, transfer, detail, {outside ? std::string(range) + "  Off scale" : range, compact, kMuted, outside});
 }
 }  // namespace
 
-struct HdrVectorscopePresentation::LabelTextures {
-  int font_size{0};
-  int pad{0};
-  std::array<OwnedTexture, 2> sides;
-  OwnedTexture no_samples;
-  OwnedTexture unavailable;
-  OwnedTexture axes;
-  std::array<OwnedTexture, 3> footer;
-
-  int header_height() const { return 2 * pad + std::max(axes->h, sides[0]->h); }
-
-  int footer_height() const {
-    int height = 2 * pad;
-    for (const auto& line : footer) {
-      height += line->h;
-    }
-    return height;
+void HdrVectorscopePresentation::draw(Canvas& canvas) {
+  const auto& data = *result_.vectorscope_data;
+  const int height = canvas.height - canvas.header_h;
+  const int radius = std::max(0, (std::min(canvas.pane_w, height) - 1) / 2 - canvas.pad);
+  for (auto& level : traces_) {
+    level.clear();
   }
-};
-
-HdrVectorscopePresentation::HdrVectorscopePresentation() = default;
-
-HdrVectorscopePresentation::~HdrVectorscopePresentation() {
-  if (texture_) {
-    SDL_DestroyTexture(texture_);
-  }
-}
-
-void HdrVectorscopePresentation::apply(hdr_scope_job::NativeHdrVectorscopeResult&& result) {
-  if (!result.ok || !result.vectorscope_data) {
-    return;
-  }
-  vectorscope_data_ = std::move(result.vectorscope_data);
-  title_suffix_ = std::move(result.title_suffix);
-  raster_dirty_ = true;
-  request_repaint();
-}
-
-void HdrVectorscopePresentation::clear_preview() {
-  vectorscope_data_.reset();
-  title_suffix_.clear();
-  request_repaint();
-}
-
-void HdrVectorscopePresentation::set_updating(const bool updating) {
-  if (updating_ != updating) {
-    updating_ = updating;
-    request_repaint();
-  }
-}
-
-void HdrVectorscopePresentation::set_visible(const bool visible) {
-  if (visible_ != visible) {
-    visible_ = visible;
-    request_repaint();
-  }
-}
-
-std::string HdrVectorscopePresentation::title() const {
-  std::string result = "Vectorscope (HDR BT.2020 Cb/Cr signal)";
-  if (!title_suffix_.empty()) {
-    result += " — " + title_suffix_;
-    if (updating_) {
-      result += " [updating]";
-    }
-  } else if (updating_) {
-    result += " [updating]";
-  }
-  return result;
-}
-
-SDL_Texture* HdrVectorscopePresentation::texture_for_present(SDL_Renderer* renderer) {
-  needs_repaint_ = false;
-  if (!visible_ || !vectorscope_data_) {
-    return nullptr;
-  }
-  int out_w = 0;
-  int out_h = 0;
-  if (!SDL_GetCurrentRenderOutputSize(renderer, &out_w, &out_h) || out_w < 2 || out_h <= 0) {
-    return nullptr;
-  }
-  update_labels(renderer);
-  const int pane_w = out_w / 2;
-  const int label_height = labels_->header_height() + labels_->footer_height();
-  const int min_plot_h = std::min(pane_w, 2 * labels_->header_height());
-  // Keep the plot visible even when the window is too short to fit the labels.
-  const int plot_h = (out_h >= label_height + min_plot_h) ? out_h - label_height : out_h;
-  const bool size_changed = texture_width_ != 2 * pane_w || texture_height_ != plot_h;
-  if (!raster_dirty_ && !size_changed) {
-    return texture_;
-  }
-
-  std::vector<uint8_t> rgb;
-  hdr_luminance_waveform::HstackLayout layout;
-  std::string ignored_title;
-  if (!hdr_vectorscope::build_hstack_vectorscope_bitmap(*vectorscope_data_, pane_w, plot_h, rgb, layout, ignored_title)) {
-    return nullptr;
-  }
-  OwnedTexture next;
-  if (size_changed) {
-    const SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGB24);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, layout.out_width);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, layout.out_height);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
-    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
-    next.reset(SDL_CreateTextureWithProperties(renderer, props));
-    SDL_DestroyProperties(props);
-    if (!next) {
-      throw std::runtime_error(std::string("SDL_CreateTexture (HDR vectorscope): ") + SDL_GetError());
+  const double peak = std::log1p(static_cast<double>(shared_density_scale_max(data)));
+  const auto plot_for = [&](int side) {
+    return Plot{side * canvas.pane_w + canvas.pane_w / 2, canvas.header_h + height / 2, radius, options_.zoom};
+  };
+  for (int side : {0, 1}) {
+    const auto& pane = side ? data.right : data.left;
+    const auto plot = plot_for(side);
+    const bool outside = collect_density(pane, plot, canvas.pad, peak, traces_);
+    header(canvas, side, pane, options_, outside);
+    if (pane.status == PaneStatus::Unavailable || !pane.valid_total) {
+      canvas.centered(side, pane.status == PaneStatus::Unavailable ? "Unsupported metadata" : "No samples");
+    } else if (options_.graticule != Graticule::None && radius >= 4) {
+      rings(canvas, plot);
     }
   }
-  if (!SDL_UpdateTexture(next ? next.get() : texture_, nullptr, rgb.data(), layout.out_width * 3)) {
-    throw std::runtime_error(std::string("SDL_UpdateTexture (HDR vectorscope): ") + SDL_GetError());
-  }
-  if (next) {
-    if (texture_) {
-      SDL_DestroyTexture(texture_);
-    }
-    texture_ = next.release();
-    texture_width_ = layout.out_width;
-    texture_height_ = layout.out_height;
-  }
-  raster_dirty_ = false;
-  return texture_;
-}
-
-void HdrVectorscopePresentation::update_labels(SDL_Renderer* renderer) {
-  const float scale = SDL_GetWindowDisplayScale(SDL_GetRenderWindow(renderer));
-  const int font_size = std::max(14, static_cast<int>(std::lround(14.0F * scale)));
-  if (labels_ && labels_->font_size == font_size) {
-    return;
-  }
-  auto labels = std::make_unique<LabelTextures>();
-  const std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> font{open_ui_font_at_size({}, EmbeddedFont::SourceCodePro, font_size, "HDR vectorscope labels"), TTF_CloseFont};
-  labels->sides[0] = make_label(renderer, font.get(), "L", {255, 160, 160, 255});
-  labels->sides[1] = make_label(renderer, font.get(), "R", {160, 160, 255, 255});
-  labels->no_samples = make_label(renderer, font.get(), "no samples", {180, 180, 180, 255});
-  labels->unavailable = make_label(renderer, font.get(), "unavailable", {200, 120, 120, 255});
-  labels->axes = make_label(renderer, font.get(), "+Cb →   +Cr ↑", {220, 220, 220, 255});
-  labels->footer[0] = make_label(renderer, font.get(), "signal Cb/Cr (not appearance match)", {170, 170, 170, 255});
-  labels->footer[1] = make_label(renderer, font.get(), "Gold: BT.2111-2 75% HLG / 58% PQ", {220, 180, 60, 255});
-  labels->footer[2] = make_label(renderer, font.get(), "58% PQ: native and SDR-derived", {220, 180, 60, 255});
-  labels->font_size = font_size;
-  labels->pad = std::max(6, static_cast<int>(std::lround(font_size * 0.375F)));
-  labels_ = std::move(labels);
-}
-
-void HdrVectorscopePresentation::draw(SDL_Renderer* renderer, const int drawable_w, const int drawable_h) {
-  const bool show_labels = drawable_h > texture_height_;
-  const float plot_x = static_cast<float>((drawable_w - texture_width_) / 2);
-  const float plot_y = show_labels ? static_cast<float>(labels_->header_height()) : 0.0F;
-  const float plot_h = static_cast<float>(texture_height_);
-  // The raster already contains the letterboxed square plots in drawable pixels.
-  const SDL_FRect dst{plot_x, plot_y, static_cast<float>(texture_width_), plot_h};
-  if (!SDL_RenderTexture(renderer, texture_, nullptr, &dst)) {
-    throw std::runtime_error(std::string("Render HDR vectorscope: ") + SDL_GetError());
-  }
-
-  const float pane_w = static_cast<float>(texture_width_ / 2);
-  const float pad = static_cast<float>(labels_->pad);
-  for (size_t side = 0; side < labels_->sides.size(); ++side) {
-    const float pane_x = plot_x + side * pane_w;
-    const auto& pane = (side == 0) ? vectorscope_data_->left : vectorscope_data_->right;
-    if (pane.status == hdr_vectorscope::PaneStatus::Unavailable || pane.valid_total == 0) {
-      const auto& label = (pane.status == hdr_vectorscope::PaneStatus::Unavailable) ? labels_->unavailable : labels_->no_samples;
-      const float width = std::min(static_cast<float>(label->w), pane_w - 2 * pad);
-      draw_label(renderer, label, pane_x + (pane_w - width) / 2, plot_y + (plot_h - label->h) / 2, width);
-    }
-    const auto& label = labels_->sides[side];
-    if (show_labels && pane_w >= label->w + 2 * pad) {
-      const float side_x = pane_x + pane_w - pad - label->w;
-      draw_label(renderer, label, side_x, pad, label->w);
-      draw_label(renderer, labels_->axes, pane_x + pad, pad, side_x - pane_x - 2 * pad);
+  if (options_.intensity > 0) {
+    for (int v = 0; v < static_cast<int>(traces_.size()); ++v) {
+      const auto& rects = traces_[v];
+      if (rects.empty()) {
+        continue;
+      }
+      const auto green = static_cast<Uint8>(std::lround(std::min(255, v + 40) * options_.intensity));
+      const auto blue = static_cast<Uint8>(std::lround(std::min(255, v + 80) * options_.intensity));
+      SDL_SetRenderDrawColor(canvas.renderer, 0, green, blue, 255);
+      if (!SDL_RenderFillRects(canvas.renderer, rects.data(), static_cast<int>(rects.size()))) {
+        throw std::runtime_error(std::string("Render HDR vectorscope: ") + SDL_GetError());
+      }
     }
   }
-
-  if (show_labels) {
-    float y = plot_y + plot_h + pad;
-    for (const auto& line : labels_->footer) {
-      draw_label(renderer, line, pad, y, drawable_w - 2 * pad);
-      y += line->h;
+  // Dense signals may cover the entire plot. Keep targets and axis names legible.
+  for (int side : {0, 1}) {
+    const auto& pane = side ? data.right : data.left;
+    if (pane.status == PaneStatus::Ok && pane.valid_total) {
+      graticule(canvas, plot_for(side), pane, options_);
     }
   }
 }

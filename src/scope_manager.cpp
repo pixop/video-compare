@@ -30,7 +30,9 @@ static ScopeColorMode get_scope_color_mode(const ScopesConfig& config, const Sco
 }
 
 static std::unique_ptr<ScopeWindow> make_scope_window(const ScopesConfig& config, bool use_10_bpc, int display_number, ScopeWindow::Type type, bool native_hdr) {
-  return std::make_unique<ScopeWindow>(type, config.width / 2, config.height, config.always_on_top, display_number, use_10_bpc, get_scope_color_mode(config, type), get_scope_filter_options(config, type), native_hdr);
+  const bool square_panes = native_hdr && type == ScopeWindow::Type::Vectorscope && !config.size_explicit;
+  return std::make_unique<ScopeWindow>(type, square_panes ? 400 : config.width / 2, square_panes ? 432 : config.height, config.always_on_top, display_number, use_10_bpc,
+                                       get_scope_color_mode(config, type), get_scope_filter_options(config, type), native_hdr, config.hdr);
 }
 
 ScopeManager::ScopeManager(const ScopesConfig& config, const bool use_10_bpc, const int display_number, const bool native_hdr)

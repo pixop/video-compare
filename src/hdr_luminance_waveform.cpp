@@ -9,17 +9,17 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace hdr_luminance_waveform {
 
-int pq_spaced_plot_y_impl(const float nits, const int plot_y, const int plot_h);
+int pq_spaced_plot_y_impl(float nits, int plot_y, int plot_h, float pq_scale = 1.0F);
 
 namespace {
 
-constexpr int kNitsLutBins = 10001;
-constexpr int kNitsLutRoundMin = 16;
 constexpr int kMaxDistributionRows = 540;
 
 struct IsectRect {
@@ -42,36 +42,47 @@ using SampleBounds = hdr_luminance_scope_row::SampleBounds;
 struct PqPlotYLut {
   int plot_y{0};
   int plot_h{0};
-  std::array<uint16_t, kNitsLutBins> plot_row{};
+  int max_nits{0};
+  float pq_scale{1.0F};
+  // Positive binary32 values sort by exponent and fraction. Cache a plot row
+  // only when the whole bucket maps to it, including at the shadow end of PQ.
+  static_assert(sizeof(float) == sizeof(uint32_t) && std::numeric_limits<float>::is_iec559, "binary32 required");
+  static constexpr int kShift = 23 - 8;
+  std::vector<int> plot_row;
 
-  void ensure(const int py, const int ph) {
-    if (py == plot_y && ph == plot_h && plot_h > 0) {
+  static uint32_t index(float nits) {
+    uint32_t bits;
+    std::memcpy(&bits, &nits, sizeof(bits));
+    return bits >> kShift;
+  }
+
+  void ensure(const int py, const int ph, const int limit = hdr_scope::kMaxNits) {
+    if (py == plot_y && ph == plot_h && limit == max_nits) {
       return;
     }
     plot_y = py;
     plot_h = ph;
-    for (int n = 0; n < kNitsLutRoundMin; ++n) {
-      plot_row[static_cast<size_t>(n)] = static_cast<uint16_t>(pq_spaced_plot_y_impl(static_cast<float>(n), py, ph));
-    }
-    for (int n = kNitsLutRoundMin; n < kNitsLutBins; ++n) {
-      plot_row[static_cast<size_t>(n)] = static_cast<uint16_t>(pq_spaced_plot_y_impl(static_cast<float>(n), py, ph));
+    max_nits = limit;
+    pq_scale = 1.0F / hdr_color::linear_nits_to_pq_signal(static_cast<float>(limit));
+    plot_row.resize(index(static_cast<float>(limit)) + 1);
+    int upper = py;
+    for (size_t i = plot_row.size(); i-- > 0;) {
+      const auto bits = static_cast<uint32_t>(i) << kShift;
+      float nits;
+      std::memcpy(&nits, &bits, sizeof(nits));
+      const int lower = pq_spaced_plot_y_impl(nits, py, ph, pq_scale);
+      plot_row[i] = lower == upper ? lower : -1;
+      upper = lower;
     }
   }
 
   int lookup(const float nits) const {
-    if (plot_h <= 0) {
-      return plot_y;
+    const auto key = index(nits);
+    if (key >= plot_row.size()) {
+      return nits > 0.0F ? plot_y : plot_y + plot_h - 1;
     }
-    if (nits < static_cast<float>(kNitsLutRoundMin)) {
-      return pq_spaced_plot_y_impl(nits, plot_y, plot_h);
-    }
-    int idx = static_cast<int>(std::lround(nits));
-    if (idx < kNitsLutRoundMin) {
-      idx = kNitsLutRoundMin;
-    } else if (idx >= kNitsLutBins) {
-      idx = kNitsLutBins - 1;
-    }
-    return static_cast<int>(plot_row[static_cast<size_t>(idx)]);
+    const int row = plot_row[key];
+    return row >= 0 ? row : pq_spaced_plot_y_impl(nits, plot_y, plot_h, pq_scale);
   }
 };
 
@@ -93,19 +104,14 @@ void draw_hline(std::vector<uint8_t>& rgb, const int width, const int height, co
   }
 }
 
-void draw_graticule(std::vector<uint8_t>& rgb, const int pane_width, const int pane_height, const PanePlotParams& pane, const PqPlotYLut& lut) {
+void draw_graticule(std::vector<uint8_t>& rgb, const int width, const int height, const PqPlotYLut& lut) {
+  draw_hline(rgb, width, height, 0, width - 1, 0, 60, 60, 60);
   for (const auto& tick : kAxisTicks) {
-    const int y = lut.lookup(tick.nits);
-    draw_hline(rgb, pane_width, pane_height, pane.plot_x, pane.plot_x + pane.plot_w - 1, y, 40, 40, 40);
-    draw_hline(rgb, pane_width, pane_height, pane.plot_x - kAxisTickWidth, pane.plot_x - 1, y, 120, 120, 120);
+    if (tick.nits < lut.max_nits) {
+      const uint8_t level = reference_tick(tick.nits) ? 64 : 38;
+      draw_hline(rgb, width, height, 0, width - 1, lut.lookup(tick.nits), level, level, level);
+    }
   }
-}
-
-void init_pane_layout(const int pane_width, const int pane_height, PanePlotParams& params_out) {
-  params_out.plot_x = kDefaultAxisLabelMargin;
-  params_out.plot_y = kPlotTopMargin;
-  params_out.plot_w = std::max(1, pane_width - kDefaultAxisLabelMargin - 4);
-  params_out.plot_h = std::max(1, pane_height - kPlotBottomLegend - params_out.plot_y);
 }
 
 float hlg_scene_luminance_to_nits(const float y_scene) {
@@ -241,12 +247,15 @@ void merge_peak_slices(const std::vector<PeakScanSlice>& slices, PeakScanSlice& 
 }
 
 void draw_distribution_trace_rows(const PeakScanContext& ctx, const int bounds_y0, const int bounds_y1, const int dist_stride, const PqPlotYLut& plot_y_lut, const int pane_width, const int pane_height,
-                                  std::vector<uint8_t>& rgb) {
+                                  std::vector<uint8_t>& rgb, const float intensity) {
+  const auto red = static_cast<uint8_t>(std::lround(140 * intensity));
+  const auto green = static_cast<uint8_t>(std::lround(184 * intensity));
+  const auto blue = static_cast<uint8_t>(std::lround(235 * intensity));
   for (int sy = bounds_y0; sy < bounds_y1; sy += dist_stride) {
     visit_row_luminance<LuminancePass::Trace>(ctx, sy, [&](const int sx, const float y_nits) {
       const int ox = (*ctx.rel_x_to_ox)[static_cast<size_t>(sx - ctx.horizon_x)];
-      const int py = plot_y_lut.lookup(std::min(y_nits, kFixedAxisMaxNits));
-      set_pixel(rgb, pane_width, pane_height, ox, py, 170, 170, 170);
+      const int py = plot_y_lut.lookup(y_nits);
+      set_pixel(rgb, pane_width, pane_height, ox, py, red, green, blue);
     });
   }
 }
@@ -255,12 +264,12 @@ void draw_distribution_trace_rows(const PeakScanContext& ctx, const int bounds_y
 
 void release_waveform_row_workers() { release_waveform_row_workers_tls(); }
 
-int pq_spaced_plot_y_impl(const float nits, const int plot_y, const int plot_h) {
+int pq_spaced_plot_y_impl(const float nits, const int plot_y, const int plot_h, const float pq_scale) {
   if (plot_h <= 0) {
     return plot_y;
   }
   const float clamped = std::max(0.0F, std::min(nits, kFixedAxisMaxNits));
-  const float pq = hdr_color::linear_nits_to_pq_signal(clamped);
+  const float pq = std::min(1.0F, hdr_color::linear_nits_to_pq_signal(clamped) * pq_scale);
   return plot_y + static_cast<int>(std::lround((1.0F - pq) * static_cast<float>(plot_h - 1)));
 }
 
@@ -316,17 +325,17 @@ int canvas_x_to_plot_column(const int canvas_x, const WaveformHorizon& horizon, 
   return std::min(plot_w - 1, (rel * plot_w) / horizon.w);
 }
 
-int pq_spaced_plot_y(const float nits, const int plot_y, const int plot_h) {
-  return pq_spaced_plot_y_impl(nits, plot_y, plot_h);
+int pq_spaced_plot_y(const float nits, const int plot_y, const int plot_h, const int max_nits) {
+  return pq_spaced_plot_y_impl(nits, plot_y, plot_h, 1.0F / hdr_color::linear_nits_to_pq_signal(max_nits));
 }
 
 int nits_to_pq_spaced_plot_y(const float nits, const PanePlotParams& pane) {
   return pq_spaced_plot_y(nits, pane.plot_y, pane.plot_h);
 }
 
-int pq_spaced_plot_row_lookup(const float nits, const int plot_y, const int plot_h) {
+int pq_spaced_plot_row_lookup(const float nits, const int plot_y, const int plot_h, const int max_nits) {
   thread_local PqPlotYLut lut;
-  lut.ensure(plot_y, plot_h);
+  lut.ensure(plot_y, plot_h, max_nits);
   return lut.lookup(nits);
 }
 
@@ -336,9 +345,6 @@ int pq_plot_y_lut_max_graticule_error(const int plot_y, const int plot_h) {
   int max_err = 0;
   for (const auto& tick : kAxisTicks) {
     const float nits = tick.nits;
-    if (nits < static_cast<float>(kNitsLutRoundMin)) {
-      continue;
-    }
     const int exact = pq_spaced_plot_y_impl(nits, plot_y, plot_h);
     const int approx = lut.lookup(nits);
     max_err = std::max(max_err, std::abs(exact - approx));
@@ -347,9 +353,9 @@ int pq_plot_y_lut_max_graticule_error(const int plot_y, const int plot_h) {
 }
 
 void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const int pane_width, const int pane_height,
-                          const AVColorTransferCharacteristic trc, std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out, const float sdr_white_nits) {
+                          const AVColorTransferCharacteristic trc, std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out, const float sdr_white_nits, const hdr_scope::WaveformOptions& options) {
   rgb.assign(static_cast<size_t>(pane_width) * static_cast<size_t>(pane_height) * 3, 0);
-  init_pane_layout(pane_width, pane_height, params_out);
+  params_out = {0, 0, pane_width, pane_height};
   stats_out = {};
 
   if (frame.format != AV_PIX_FMT_RGB48LE || frame.data[0] == nullptr || frame.linesize[0] < frame.width * 6 || !horizon.valid) {
@@ -359,8 +365,10 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
     return;
   }
   thread_local PqPlotYLut plot_y_lut;
-  plot_y_lut.ensure(params_out.plot_y, params_out.plot_h);
-  draw_graticule(rgb, pane_width, pane_height, params_out, plot_y_lut);
+  plot_y_lut.ensure(params_out.plot_y, params_out.plot_h, options.max_nits);
+  if (options.graticule) {
+    draw_graticule(rgb, pane_width, pane_height, plot_y_lut);
+  }
 
   const SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
   if (!bounds.valid) {
@@ -417,13 +425,19 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
     merge_peak_slices(slices, peaks);
   }
 
-  draw_distribution_trace_rows(scan_ctx, bounds.y0, bounds.y1, dist_stride, plot_y_lut, pane_width, pane_height, rgb);
+  if (options.intensity > 0) {
+    draw_distribution_trace_rows(scan_ctx, bounds.y0, bounds.y1, dist_stride, plot_y_lut, pane_width, pane_height, rgb, options.intensity);
+  }
 
   // The HLG brightness curve is monotonic. Applying it only to the overall
   // and column maxima retains single-pixel peaks without a pow() per pixel.
   const bool hlg = trc == AVCOL_TRC_ARIB_STD_B67;
   stats_out.peak_nits = hlg ? hlg_scene_luminance_to_nits(peaks.peak_luminance) : peaks.peak_luminance;
-  stats_out.any_above_10k = stats_out.peak_nits > kFixedAxisMaxNits + 0.5F;
+  stats_out.has_samples = true;
+  stats_out.peak_rows.assign(plot_w, kNoPeak);
+  const auto red = static_cast<uint8_t>(std::lround(255 * options.intensity));
+  const auto green = static_cast<uint8_t>(std::lround(220 * options.intensity));
+  const auto blue = static_cast<uint8_t>(std::lround(110 * options.intensity));
   for (int bin = 0; bin < plot_w; ++bin) {
     const float luminance = peaks.column_peak[static_cast<size_t>(bin)];
     const float peak = hlg ? hlg_scene_luminance_to_nits(luminance) : luminance;
@@ -431,18 +445,18 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
       continue;
     }
     const int ox = params_out.plot_x + bin;
-    const int py = plot_y_lut.lookup(std::min(peak, kFixedAxisMaxNits));
-    set_pixel(rgb, pane_width, pane_height, ox, py, 255, 220, 110);
-    if (peak > kFixedAxisMaxNits + 0.5F) {
-      set_pixel(rgb, pane_width, pane_height, ox, params_out.plot_y, 255, 80, 80);
+    if (peak > options.max_nits) {
+      // Preserve the horizontal location even if the brightest row wasn't sampled for the trace.
+      stats_out.peak_rows[bin] = kPeakAboveRange;
+      set_pixel(rgb, pane_width, pane_height, ox, 0, 255, 115, 80);
+    } else if (options.intensity > 0) {
+      stats_out.peak_rows[bin] = plot_y_lut.lookup(peak);
+      set_pixel(rgb, pane_width, pane_height, ox, stats_out.peak_rows[bin], red, green, blue);
     }
   }
-
-  const int legend_y = pane_height - kPlotBottomLegend + 4;
-  draw_hline(rgb, pane_width, pane_height, params_out.plot_x, pane_width - 2, legend_y, 60, 60, 60);
 }
 
-std::string build_window_title_suffix(const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const PaneStats& left_stats, const PaneStats& right_stats) {
+std::string build_window_title_suffix(const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const PaneStats& left_stats, const PaneStats& right_stats, const int max_nits) {
   std::string trc_label = hdr_color::native_hdr_transfer_label(left_trc);
   if (left_trc != right_trc) {
     trc_label = "L " + trc_label + " / R " + hdr_color::native_hdr_transfer_label(right_trc);
@@ -459,15 +473,10 @@ std::string build_window_title_suffix(const AVColorTransferCharacteristic left_t
   };
   format_peak(left_stats.peak_nits, left_peak, sizeof(left_peak));
   format_peak(right_stats.peak_nits, right_peak, sizeof(right_peak));
-  char buf[480];
-  std::snprintf(buf, sizeof(buf),
-                "Yvideo nits pre-display (%s) | fixed 0-10k PQ-Y | L peak=%s R peak=%s | peaks=full scan; trace~1/%d rows; gold=column peak | WIP live",
-                trc_label.c_str(), left_peak, right_peak, dist_stride);
-  std::string s(buf);
-  if (left_stats.any_above_10k || right_stats.any_above_10k) {
-    s += " [>10k]";
-  }
-  return s;
+  char buf[240];
+  const std::string interval = dist_stride == 1 ? "row" : std::to_string(dist_stride) + " rows";
+  std::snprintf(buf, sizeof(buf), "%s | 0–%d nits | L peak=%s R peak=%s | full column peaks, trace every %s", trc_label.c_str(), max_nits, left_peak, right_peak, interval.c_str());
+  return buf;
 }
 
 HstackLayout hstack_layout(const int pane_width, const int pane_height) {
@@ -483,11 +492,12 @@ HstackLayout hstack_layout(const int pane_width, const int pane_height) {
 
 bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w,
                                   const int right_content_h, const int roi_x, const int roi_y, const int roi_w, const int roi_h, const int pane_width, const int pane_height,
-                                  std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::string& title_suffix_out, const float sdr_white_nits) {
+                                  std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::string& title_suffix_out, const float sdr_white_nits,
+                                  const hdr_scope::WaveformOptions& options, std::array<PaneStats, 2>* stats_out) {
   if (left.format != AV_PIX_FMT_RGB48LE || right.format != AV_PIX_FMT_RGB48LE) {
     return false;
   }
-  if (left.width <= 0 || left.height <= 0 || right.width != left.width || right.height != left.height) {
+  if (pane_width <= 0 || pane_height <= 0 || left.width <= 0 || left.height <= 0 || right.width != left.width || right.height != left.height) {
     return false;
   }
   const AVColorTransferCharacteristic left_trc = hdr_metadata::is_native_comparison_transfer(left.color_trc) ? left.color_trc : AVCOL_TRC_UNSPECIFIED;
@@ -511,8 +521,8 @@ bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, con
   PaneStats left_stats;
   PaneStats right_stats;
 
-  raster_waveform_pane(left, horizon, fit, left_content_w, left_content_h, pane_width, pane_height, left_trc, left_pane, left_params, left_stats, sdr_white_nits);
-  raster_waveform_pane(right, horizon, fit, right_content_w, right_content_h, pane_width, pane_height, right_trc, right_pane, right_params, right_stats, sdr_white_nits);
+  raster_waveform_pane(left, horizon, fit, left_content_w, left_content_h, pane_width, pane_height, left_trc, left_pane, left_params, left_stats, sdr_white_nits, options);
+  raster_waveform_pane(right, horizon, fit, right_content_w, right_content_h, pane_width, pane_height, right_trc, right_pane, right_params, right_stats, sdr_white_nits, options);
 
   if (left_params.plot_w != right_params.plot_w || left_params.plot_h != right_params.plot_h) {
     return false;
@@ -525,7 +535,10 @@ bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, con
                 right_pane.data() + static_cast<size_t>(y) * static_cast<size_t>(pane_width) * 3, static_cast<size_t>(pane_width) * 3);
   }
 
-  title_suffix_out = build_window_title_suffix(left_trc, right_trc, left_stats, right_stats);
+  title_suffix_out = build_window_title_suffix(left_trc, right_trc, left_stats, right_stats, options.max_nits);
+  if (stats_out) {
+    *stats_out = {{std::move(left_stats), std::move(right_stats)}};
+  }
   return true;
 }
 

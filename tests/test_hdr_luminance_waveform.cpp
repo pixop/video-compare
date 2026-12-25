@@ -100,9 +100,8 @@ int test_both_panes_fixed_same_scale() {
   if (title.find("L peak=203") == std::string::npos || title.find("R peak=4000") == std::string::npos) {
     return fail("title must label both pane peaks");
   }
-  if (title.find("fixed 0-10k") == std::string::npos || title.find("trace~1/") == std::string::npos || title.find("peaks=full scan") == std::string::npos ||
-      title.find("WIP live") == std::string::npos) {
-    return fail("title must state fixed axis, dist stride, full peak scan, WIP live");
+  if (title.find("0–10000 nits") == std::string::npos || title.find("trace every") == std::string::npos || title.find("full column peaks") == std::string::npos) {
+    return fail("title must state the axis range, trace stride and full column peaks");
   }
   hdr_luminance_waveform::PanePlotParams params;
   params.plot_y = 4;
@@ -223,6 +222,49 @@ int test_plot_y_lut_graticule() {
   return EXIT_SUCCESS;
 }
 
+int test_waveform_range() {
+  using namespace hdr_luminance_waveform;
+  // Change limits without changing dimensions to exercise LUT invalidation.
+  for (const int limit : {10000, 1000, 100, 203, 1234, 4000, 10000}) {
+    const int height = 431;
+    for (int code = 0; code <= 65535; code += 7) {
+      const float nits = hdr_color::pq_rgb48_full_range_sample_to_nits(static_cast<uint16_t>(code));
+      const int y = pq_spaced_plot_row_lookup(nits, 0, height, limit);
+      const int exact = pq_spaced_plot_y(nits, 0, height, limit);
+      if (y < 0 || y >= height || std::abs(y - exact) > 1 || (nits > limit && y != 0)) {
+        return fail("PQ lookup for a custom waveform range");
+      }
+    }
+    if (pq_spaced_plot_row_lookup(0, 0, height, limit) != height - 1 || pq_spaced_plot_row_lookup(limit, 0, height, limit) != 0) {
+      return fail("waveform must span black to the selected maximum");
+    }
+  }
+
+  FrameHolder frame(16, 600, AVCOL_TRC_SMPTE2084);
+  frame.fill_neutral_pq(203);
+  frame.set_pixel_pq(7, 599, 1100);  // Peak outside the sampled trace rows.
+  const auto horizon = shared_waveform_horizon(16, 600, 0, 0, 16, 600);
+  hdr_scope::WaveformOptions options;
+  options.max_nits = 1000;
+  options.graticule = false;
+  std::vector<uint8_t> rgb;
+  PaneStats stats;
+  PanePlotParams plot;
+  for (const float intensity : {1.0F, 0.5F, 0.0F}) {
+    options.intensity = intensity;
+    raster_waveform_pane(*frame.frame, horizon, ConversionFit::Stretch, 16, 600, 16, 240, AVCOL_TRC_SMPTE2084, rgb, plot, stats, 100, options);
+    const int y = pq_spaced_plot_y(203, 0, 240, 1000);
+    const auto pixel = [&](int x, int row, int channel) { return rgb[(row * 16 + x) * 3 + channel]; };
+    if (stats.peak_nits < 1099 || stats.peak_rows[7] != kPeakAboveRange || pixel(7, 0, 0) != 255 || pixel(7, 0, 1) != 115 || pixel(0, 0, 0) != 0) {
+      return fail("over-range column must be marked even with intensity zero and no graticule");
+    }
+    if (pixel(0, y, 0) != std::lround(255 * intensity) || pixel(7, y, 2) != std::lround(235 * intensity)) {
+      return fail("intensity scales both the peak and the distribution");
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_low_nits_exact_plot_rows() {
   constexpr int plot_y = 4;
   constexpr int plot_h = 108;
@@ -295,7 +337,7 @@ int test_hlg_peak_in_unsampled_batch_tail() {
     hdr_luminance_waveform::PanePlotParams params;
     hdr_luminance_waveform::PaneStats stats;
     hdr_luminance_waveform::raster_waveform_pane(*frame.frame, horizon, ConversionFit::Stretch, frame_w, frame_h, pane_w, pane_h, trc, rgb, params, stats);
-    if (stats.distribution_row_stride != 2 || (peak_y - horizon.y) % stats.distribution_row_stride == 0 || stats.any_above_10k ||
+    if (stats.distribution_row_stride != 2 || (peak_y - horizon.y) % stats.distribution_row_stride == 0 || !stats.has_samples ||
         std::fabs(stats.peak_nits - expected) > 0.001F) {
       return fail("HLG full scan must keep a colored peak in the batch tail on an unsampled row");
     }
@@ -306,7 +348,7 @@ int test_hlg_peak_in_unsampled_batch_tail() {
       const size_t idx = (static_cast<size_t>(y) * pane_w + static_cast<size_t>(ox)) * 3;
       return rgb[idx] == r && rgb[idx + 1] == g && rgb[idx + 2] == b;
     };
-    if (!color_at(expected, 255, 220, 110) || !color_at(background_y, 170, 170, 170)) {
+    if (!color_at(expected, 255, 220, 110) || !color_at(background_y, 140, 184, 235)) {
       return fail("HLG peak and trace must plot in their own display-nits rows");
     }
     if (slices == 0) {
@@ -408,7 +450,7 @@ int test_mixed_transfer_panes() {
   };
   const auto peak_row = [&](int pane_x) {
     for (int y = 0; y < pane_h; ++y) {
-      const auto idx = (y * layout.out_width + pane_x + hdr_luminance_waveform::kDefaultAxisLabelMargin) * 3;
+      const auto idx = (y * layout.out_width + pane_x) * 3;
       if (rgb[idx] == 255 && rgb[idx + 1] == 220 && rgb[idx + 2] == 110) {
         return y;
       }
@@ -542,6 +584,7 @@ int main() {
       {"graticule_1k", test_graticule_not_erasing_1000_nit_trace},
       {"lut_graticule", test_plot_y_lut_graticule},
       {"low_nits_exact", test_low_nits_exact_plot_rows},
+      {"range", test_waveform_range},
       {"mixed_transfer", test_mixed_transfer_panes},
       {"sdr_nits", test_sdr_pane_nits},
       {"invalid_trc", test_invalid_transfer},
@@ -557,7 +600,7 @@ int main() {
     }
   }
   std::cout << "test_hdr_luminance_waveform: OK\n";
-  std::cout << "  axis: fixed 0-10k PQ-Y LUT; peaks=full scan; trace capped ~540 rows/pane\n";
+  std::cout << "  axis: configurable PQ-Y LUT; peaks=full scan; trace capped ~540 rows/pane\n";
   std::cout << "  interactive HDR waveform on macOS/Windows: hardware-unverified\n";
   return EXIT_SUCCESS;
 }

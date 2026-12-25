@@ -8,7 +8,6 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -51,133 +50,6 @@ std::array<Bt2111BarTarget, 6> build_bt2111_bar_targets(const int high_code, con
     bt2020_rgb_unit_to_cb_cr(bar.r ? high : 0.0F, bar.g ? high : 0.0F, bar.b ? high : 0.0F, target.cb, target.cr);
   }
   return out;
-}
-
-void set_pixel(std::vector<uint8_t>& rgb, const int width, const int height, const int x, const int y, const uint8_t r, const uint8_t g, const uint8_t b) {
-  if (x < 0 || y < 0 || x >= width || y >= height) {
-    return;
-  }
-  uint8_t* px = rgb.data() + (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) * 3;
-  px[0] = r;
-  px[1] = g;
-  px[2] = b;
-}
-
-void draw_vline(std::vector<uint8_t>& rgb, const int width, const int height, const int x, const int y0, const int y1, const uint8_t r, const uint8_t g, const uint8_t b) {
-  const int ya = std::max(0, y0);
-  const int yb = std::min(height - 1, y1);
-  for (int y = ya; y <= yb; ++y) {
-    set_pixel(rgb, width, height, x, y, r, g, b);
-  }
-}
-
-void draw_hline(std::vector<uint8_t>& rgb, const int width, const int height, const int x0, const int x1, const int y, const uint8_t r, const uint8_t g, const uint8_t b) {
-  const int xa = std::max(0, x0);
-  const int xb = std::min(width - 1, x1);
-  for (int x = xa; x <= xb; ++x) {
-    set_pixel(rgb, width, height, x, y, r, g, b);
-  }
-}
-
-struct PanePlot {
-  int plot_x{0};
-  int plot_y{0};
-  int plot_w{0};
-  int plot_h{0};
-};
-
-void init_square_pane_plot(const int pane_width, const int pane_height, PanePlot& plot) {
-  // Leave room for the axis ticks and center neutral on a whole pixel.
-  const int half_extent = std::max(0, (std::min(pane_width, pane_height) - 2 * kAxisTickWidth - 1) / 2);
-  plot.plot_w = plot.plot_h = 2 * half_extent + 1;
-  plot.plot_x = (pane_width - plot.plot_w) / 2;
-  plot.plot_y = (pane_height - plot.plot_h) / 2;
-}
-
-int axis_value_to_plot_x(const float axis_value, const PanePlot& plot) {
-  const float t = (axis_value - kAxisMin) / (kAxisMax - kAxisMin);
-  return plot.plot_x + static_cast<int>(std::lround(t * static_cast<float>(plot.plot_w - 1)));
-}
-
-int axis_value_to_plot_y_display(const float cr_value, const PanePlot& plot) {
-  const float t = (cr_value - kAxisMin) / (kAxisMax - kAxisMin);
-  const int row = static_cast<int>(std::lround(t * static_cast<float>(plot.plot_h - 1)));
-  return plot.plot_y + (plot.plot_h - 1) - row;
-}
-
-void draw_axes_graticule(std::vector<uint8_t>& rgb, const int pane_width, const int pane_height, const PanePlot& plot) {
-  const int cx = axis_value_to_plot_x(0.0F, plot);
-  const int cy = axis_value_to_plot_y_display(0.0F, plot);
-  draw_vline(rgb, pane_width, pane_height, cx, plot.plot_y, plot.plot_y + plot.plot_h - 1, 50, 50, 50);
-  draw_hline(rgb, pane_width, pane_height, plot.plot_x, plot.plot_x + plot.plot_w - 1, cy, 50, 50, 50);
-  draw_hline(rgb, pane_width, pane_height, plot.plot_x - kAxisTickWidth, plot.plot_x - 1, cy, 120, 120, 120);
-  draw_vline(rgb, pane_width, pane_height, cx, plot.plot_y + plot.plot_h - 1, plot.plot_y + plot.plot_h - 1 + kAxisTickWidth - 1, 120, 120, 120);
-}
-
-void draw_bar_targets(std::vector<uint8_t>& rgb, const int pane_width, const int pane_height, const PanePlot& plot, const PanePlotTransfer transfer) {
-  const auto& bars = (transfer == PanePlotTransfer::NativeHlg) ? bt2111_chromatic_bar_targets_hlg() : bt2111_chromatic_bar_targets_pq();
-  for (const Bt2111BarTarget& bar : bars) {
-    const int x = axis_value_to_plot_x(bar.cb, plot);
-    const int y = axis_value_to_plot_y_display(bar.cr, plot);
-    for (int dy = -2; dy <= 2; ++dy) {
-      for (int dx = -2; dx <= 2; ++dx) {
-        if (dx * dx + dy * dy <= 5) {
-          set_pixel(rgb, pane_width, pane_height, x + dx, y + dy, 220, 180, 60);
-        }
-      }
-    }
-  }
-}
-
-float log_intensity(const uint64_t count, const uint64_t max_count) {
-  if (count == 0 || max_count == 0) {
-    return 0.0F;
-  }
-  const double numer = std::log1p(static_cast<double>(count));
-  const double denom = std::log1p(static_cast<double>(max_count));
-  return (denom > 0.0) ? static_cast<float>(numer / denom) : 0.0F;
-}
-
-void raster_vectorscope_pane(const PaneVectorscope& pane, const int pane_width, const int pane_height, const uint64_t density_scale_max, std::vector<uint8_t>& rgb) {
-  rgb.assign(static_cast<size_t>(pane_width) * static_cast<size_t>(pane_height) * 3, 0);
-  PanePlot plot;
-  init_square_pane_plot(pane_width, pane_height, plot);
-  draw_axes_graticule(rgb, pane_width, pane_height, plot);
-
-  if (pane.status == PaneStatus::Unavailable) {
-    const int msg_y = plot.plot_y + plot.plot_h / 2;
-    draw_hline(rgb, pane_width, pane_height, plot.plot_x + 8, plot.plot_x + plot.plot_w - 8, msg_y, 120, 80, 80);
-    return;
-  }
-  if (pane.valid_total == 0) {
-    const int msg_y = plot.plot_y + plot.plot_h / 2;
-    draw_hline(rgb, pane_width, pane_height, plot.plot_x + 8, plot.plot_x + plot.plot_w - 8, msg_y, 80, 80, 80);
-    return;
-  }
-
-  draw_bar_targets(rgb, pane_width, pane_height, plot, pane.plot_transfer);
-
-  for (int cr_bin = 0; cr_bin < kGridSize; ++cr_bin) {
-    for (int cb_bin = 0; cb_bin < kGridSize; ++cb_bin) {
-      const uint64_t count = pane.bins[static_cast<size_t>(cb_bin + cr_bin * kGridSize)];
-      if (count == 0) {
-        continue;
-      }
-      const float intensity = log_intensity(count, density_scale_max);
-      const uint8_t v = static_cast<uint8_t>(std::lround(intensity * 220.0F));
-      const float cb_val = kAxisMin + (static_cast<float>(cb_bin) / static_cast<float>(kGridSize - 1)) * (kAxisMax - kAxisMin);
-      const float cr_val = kAxisMin + (static_cast<float>(cr_bin) / static_cast<float>(kGridSize - 1)) * (kAxisMax - kAxisMin);
-      const int x = axis_value_to_plot_x(cb_val, plot);
-      const int y = axis_value_to_plot_y_display(cr_val, plot);
-      const uint8_t green = static_cast<uint8_t>(std::min(255, v + 40));
-      const size_t pixel = (static_cast<size_t>(y) * pane_width + x) * 3;
-      // Only trace pixels have zero red and positive green. Keep the brightest
-      // bin mapped to each pixel, independently of bin traversal order.
-      if (rgb[pixel] != 0 || rgb[pixel + 1] < green) {
-        set_pixel(rgb, pane_width, pane_height, x, y, 0, green, static_cast<uint8_t>(std::min(255, v + 80)));
-      }
-    }
-  }
 }
 
 enum class PaneAccumMode {
@@ -514,23 +386,6 @@ std::string build_window_title_suffix(const VectorscopeData& data) {
   std::snprintf(buf, sizeof(buf), "L: %s (%llu px) / R: %s (%llu px)", data.left.pane_label.c_str(), static_cast<unsigned long long>(data.left.valid_total), data.right.pane_label.c_str(),
                 static_cast<unsigned long long>(data.right.valid_total));
   return buf;
-}
-
-bool build_hstack_vectorscope_bitmap(const VectorscopeData& data, const int pane_width, const int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::string& title_suffix_out) {
-  layout_out = hstack_layout(pane_width, pane_height);
-  rgb.assign(static_cast<size_t>(layout_out.out_width) * static_cast<size_t>(layout_out.out_height) * 3, 0);
-  const uint64_t scale_max = shared_density_scale_max(data);
-  std::vector<uint8_t> pane_rgb;
-  raster_vectorscope_pane(data.left, pane_width, pane_height, scale_max, pane_rgb);
-  for (int y = 0; y < pane_height; ++y) {
-    std::memcpy(rgb.data() + (static_cast<size_t>(y) * layout_out.out_width + layout_out.left_pane_x) * 3, pane_rgb.data() + static_cast<size_t>(y) * pane_width * 3, static_cast<size_t>(pane_width) * 3);
-  }
-  raster_vectorscope_pane(data.right, pane_width, pane_height, scale_max, pane_rgb);
-  for (int y = 0; y < pane_height; ++y) {
-    std::memcpy(rgb.data() + (static_cast<size_t>(y) * layout_out.out_width + layout_out.right_pane_x) * 3, pane_rgb.data() + static_cast<size_t>(y) * pane_width * 3, static_cast<size_t>(pane_width) * 3);
-  }
-  title_suffix_out = build_window_title_suffix(data);
-  return true;
 }
 
 }  // namespace hdr_vectorscope

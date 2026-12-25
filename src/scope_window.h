@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include "scope_color.h"
+#include "hdr_scope_options.h"
 
 namespace hdr_scope_job {
 struct NativeHdrWaveformResult;
@@ -25,6 +26,9 @@ struct SDL_Renderer;
 struct SDL_Texture;
 union SDL_Event;
 
+namespace hdr_scope {
+class Presentation;
+}
 class HdrWaveformPresentation;
 class HdrHistogramPresentation;
 class HdrVectorscopePresentation;
@@ -39,7 +43,7 @@ class ScopeWindow {
   static std::array<Type, kNumScopes> all_types();
 
   ScopeWindow(Type type, const int pane_width, const int pane_height, const bool always_on_top, const int display_number, const bool use_10_bpc, const ScopeColorMode color_mode, const std::string& filter_options,
-              bool native_hdr_mode = false);
+              bool native_hdr_mode = false, const hdr_scope::Options& hdr_options = {});
   ~ScopeWindow();
 
   // Feed the current frames and update the scope window if an output is produced.
@@ -115,6 +119,8 @@ class ScopeWindow {
   };
   InputState left_input_{0, 0, -1, 0, 0};
   InputState right_input_{0, 0, -1, 0, 0};
+
+  hdr_scope::Presentation* hdr_presentation() const;
 
   // Config
   Type type_;

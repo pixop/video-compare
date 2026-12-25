@@ -247,6 +247,45 @@ int test_counts_and_mixtures() {
   return EXIT_SUCCESS;
 }
 
+int test_visible_range() {
+  using namespace hdr_luminance_histogram;
+  // 999 and 1001 nits share a PQ bin. Cutting by bin number would lose one
+  // side of this boundary or mislabel the in-range portion of the bin.
+  const int bin = bin_index_for_display_nits(999.0F);
+  if (bin != bin_index_for_display_nits(1001.0F)) {
+    return fail("expected a shared PQ bin across the limit");
+  }
+  for (int size : {8, 512}) {
+    FrameHolder left(size, size, AVCOL_TRC_SMPTE2084);
+    FrameHolder right(size, size, AVCOL_TRC_SMPTE2084);
+    left.fill_neutral_pq(999);
+    right.fill_neutral_pq(1001);
+    for (int y = 0; y < size; ++y) {
+      auto* row = reinterpret_cast<uint16_t*>(right.frame->data[0] + y * right.frame->linesize[0]);
+      std::fill_n(row, 3 * size / 2, pq_sample(999));
+    }
+    hdr_scope_job::NativeHdrWaveformJob job;
+    job.roi_w = job.roi_h = size;
+    job.left_content_w = job.left_content_h = job.right_content_w = job.right_content_h = size;
+    job.histogram_max_nits = 1000;
+    hdr_scope_job::NativeHdrHistogramResult result;
+    if (!hdr_scope_job::fill_frame_refs(job, left.frame, right.frame) || !hdr_scope_job::rasterize_native_hdr_histogram(job, result)) {
+      return fail("histogram range job");
+    }
+    const auto& data = result.histogram_data;
+    const auto total = static_cast<uint64_t>(size * size);
+    if (data.left.valid_total != total || data.right.valid_total != total || data.left.above_range || data.left.bins[bin] != total ||
+        data.right.above_range != total / 2 || data.right.bins[bin] != total / 2 || percent_of_valid(data.right.bins[bin], data.right.valid_total) != 50) {
+      return fail("histogram range must retain all samples in its percentage denominator");
+    }
+    job.histogram_max_nits = 10000;
+    if (!hdr_scope_job::rasterize_native_hdr_histogram(job, result) || data.right.above_range || data.right.bins[bin] != total) {
+      return fail("full histogram after a limited range");
+    }
+  }
+  return EXIT_SUCCESS;
+}
+
 int test_transfer_equivalence() {
   hdr_color::ensure_pq_rgb48_lut_initialized();
   hdr_color::ensure_hlg_rgb48_lut_initialized();
@@ -1196,6 +1235,9 @@ int main(const int argc, char** argv) {
     return EXIT_FAILURE;
   }
   if (test_counts_and_mixtures() != EXIT_SUCCESS) {
+    return EXIT_FAILURE;
+  }
+  if (test_visible_range() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
   if (test_transfer_equivalence() != EXIT_SUCCESS) {

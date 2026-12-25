@@ -94,9 +94,6 @@ void release_vectorscope_row_workers();
 void compute_vectorscope_data(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y,
                               int roi_w, int roi_h, VectorscopeData& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
-bool build_hstack_vectorscope_bitmap(const VectorscopeData& data, int pane_width, int pane_height, std::vector<uint8_t>& rgb, hdr_luminance_waveform::HstackLayout& layout_out,
-                                     std::string& title_suffix_out);
-
 std::string build_window_title_suffix(const VectorscopeData& data);
 
 }  // namespace hdr_vectorscope

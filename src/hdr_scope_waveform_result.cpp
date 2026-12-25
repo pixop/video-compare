@@ -39,9 +39,10 @@ bool rasterize_native_hdr_waveform(const NativeHdrWaveformJob& job, NativeHdrWav
   }
   hdr_luminance_waveform::HstackLayout layout;
   if (!hdr_luminance_waveform::build_hstack_waveform_bitmap(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, roi_effective.x,
-                                                            roi_effective.y, roi_effective.w, roi_effective.h, job.pane_width, job.pane_height, out.rgb, layout, out.title_suffix, job.sdr_white_nits)) {
+                                                            roi_effective.y, roi_effective.w, roi_effective.h, job.pane_width, job.pane_height, out.rgb, layout, out.title_suffix, job.sdr_white_nits, job.waveform_options, &out.stats)) {
     return false;
   }
+  out.transfers = {{job.left.frame->color_trc, job.right.frame->color_trc}};
   out.width = layout.out_width;
   out.height = layout.out_height;
   out.ok = true;
@@ -59,7 +60,7 @@ bool rasterize_native_hdr_histogram(const NativeHdrWaveformJob& job, NativeHdrHi
   }
   hdr_luminance_histogram::HistogramData data;
   hdr_luminance_histogram::compute_histogram_data(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, job.roi_x, job.roi_y, job.roi_w,
-                                                  job.roi_h, data, job.sdr_white_nits);
+                                                  job.roi_h, data, job.sdr_white_nits, job.histogram_max_nits);
   out.histogram_data = data;
   out.histogram_data_valid = true;
   out.percent_axis_ceiling = hdr_luminance_histogram::shared_percent_axis_ceiling(data);

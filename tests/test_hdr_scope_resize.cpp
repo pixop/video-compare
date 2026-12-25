@@ -144,7 +144,7 @@ void test_histogram_percent_tick_labels() {
   }
 }
 
-int check_vectorscope_probes(SDL_Renderer* renderer) {
+int check_vectorscope_probes(SDL_Renderer* renderer, bool adjacent_visible) {
   const std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> pixels{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
   check(pixels != nullptr, "read vectorscope renderer");
   int axis_distance = 0;
@@ -170,7 +170,7 @@ int check_vectorscope_probes(SDL_Renderer* renderer) {
     }
     check(hits[0] == 1, "dense neutral probe must survive its sparse collision at full brightness");
     check(hits[1] == 1 && hits[2] == 1, "axis probes must keep their brightness in exactly one pixel");
-    check(hits[3] == 1, "isolated sparse probe must remain visible");
+    check(hits[3] == (adjacent_visible ? 2 : 1), "sparse probes must survive unless they share a pixel with the neutral peak");
     const SDL_Point neutral = probes[0];
     check(probes[1].y == neutral.y && probes[2].x == neutral.x, "vectorscope axis probes must align with neutral");
     const int cb_distance = probes[1].x - neutral.x;
@@ -185,16 +185,16 @@ int check_vectorscope_probes(SDL_Renderer* renderer) {
     const double cr = side == 0 ? 0.28983 : 0.375;
     const int red_x = neutral.x + static_cast<int>(std::lround(4 * cb_distance * cb));
     const int red_y = neutral.y - static_cast<int>(std::lround(4 * cr_distance * cr));
-    bool gold = false;
-    for (int y = red_y - 3; y <= red_y + 3; ++y) {
-      for (int x = red_x - 3; x <= red_x + 3; ++x) {
+    bool red_target = false;
+    for (int y = red_y - 6; y <= red_y + 6; ++y) {
+      for (int x = red_x - 6; x <= red_x + 6; ++x) {
         Uint8 r = 0, g = 0, b = 0;
-        if (SDL_ReadSurfacePixel(pixels.get(), x, y, &r, &g, &b, nullptr) && r == 220 && g == 180 && b == 60) {
-          gold = true;
+        if (SDL_ReadSurfacePixel(pixels.get(), x, y, &r, &g, &b, nullptr) && r == 255 && g == 108 && b == 108) {
+          red_target = true;
         }
       }
     }
-    check(gold, "transfer-specific red bar target must remain registered to the trace axes");
+    check(red_target, "transfer-specific red bar target must remain registered to the trace axes");
   }
   return axis_distance;
 }
@@ -217,7 +217,7 @@ void test_vectorscope_resize_repaints_retained() {
     left.valid_total += count;
   };
   set_bin(0, 0, 255);
-  set_bin(1, 0, 1);  // Both drawable plot sizes place this later bin on the neutral pixel.
+  set_bin(1, 0, 1);  // Collides with neutral only at the initial width.
   set_bin(64, 0, 15);
   set_bin(0, 64, 63);
   set_bin(-64, -64, 1);
@@ -229,7 +229,7 @@ void test_vectorscope_resize_repaints_retained() {
   right.valid_total -= 255 - 127;
   scope.apply_native_hdr_vectorscope_result(std::move(result));
   scope.render();
-  const int before = check_vectorscope_probes(renderer);
+  const int before = check_vectorscope_probes(renderer, false);
 
   SDL_Event event{};
   event.type = SDL_EVENT_WINDOW_RESIZED;
@@ -242,15 +242,151 @@ void test_vectorscope_resize_repaints_retained() {
   check(scope.native_hdr_should_present(), "vectorscope resize requests repaint");
   check(!scope.consume_refresh_request(), "vectorscope resize must not invalidate async job");
   scope.render();
-  const int after = check_vectorscope_probes(renderer);
-  check(after < before, "resize must re-rasterize retained counts to the new plot size");
+  const int after = check_vectorscope_probes(renderer, true);
+  check(after > before, "resize must enlarge the square plot when the narrow initial pane widens");
   check(!scope.native_hdr_should_present(), "vectorscope should stop repainting when clean");
   for (const auto type : {SDL_EVENT_WINDOW_EXPOSED, SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED}) {
     event.type = type;
     check(scope.handle_event(event) && scope.native_hdr_should_present() && !scope.consume_refresh_request(), "expose/scale change must only request a repaint");
     scope.render();
-    check(check_vectorscope_probes(renderer) == after, "repaint must retain the plotted counts");
+    check(check_vectorscope_probes(renderer, true) == after, "repaint must retain the plotted counts");
   }
+}
+
+using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
+
+Surface snapshot(ScopeWindow& scope) {
+  scope.render();
+  auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
+  Surface pixels{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
+  check(pixels != nullptr, "read HDR scope");
+  return pixels;
+}
+
+template <typename Match>
+int count_pixels(const Surface& surface, SDL_Rect area, Match match) {
+  int count = 0;
+  for (int y = area.y; y < area.y + area.h; ++y) {
+    for (int x = area.x; x < area.x + area.w; ++x) {
+      Uint8 r = 0, g = 0, b = 0;
+      check(SDL_ReadSurfacePixel(surface.get(), x, y, &r, &g, &b, nullptr), "read HDR pixel");
+      count += match(r, g, b);
+    }
+  }
+  return count;
+}
+
+void test_vectorscope_options() {
+  using namespace hdr_vectorscope;
+  const auto render = [](const char* spec) {
+    hdr_scope::Options options;
+    options.vectorscope = hdr_scope::parse_vectorscope(spec);
+    ScopeWindow scope{ScopeWindow::Type::Vectorscope, 400, 432, false, 0, true, ScopeColorMode::Yuv, "", true, options};
+    scope.set_roi({0, 0, 800, 432});
+    hdr_scope_job::NativeHdrVectorscopeResult result;
+    result.ok = true;
+    result.vectorscope_data = std::make_unique<VectorscopeData>();
+    auto& pane = result.vectorscope_data->left;
+    pane.status = PaneStatus::Ok;
+    pane.bins[cb_cr_bins_to_flat_index(kNeutralBin + 16, kNeutralBin)] = 100;
+    pane.bins[cb_cr_bins_to_flat_index(kNeutralBin - 96, kNeutralBin)] = 100;
+    pane.valid_total = 200;
+    result.vectorscope_data->right = pane;
+    scope.apply_native_hdr_vectorscope_result(std::move(result));
+    return snapshot(scope);
+  };
+  const auto cyan = [](int r, int g, int b) { return !r && g == 255 && b == 255; };
+  const auto red = [](int r, int g, int b) { return r == 255 && g == 108 && b == 108; };
+  const auto gray = [](int r, int g, int b) { return r > 20 && r == g && g == b; };
+  const SDL_Rect plot{0, 28, 400, 404};
+  const auto normal = render("zoom=1");
+  const auto white = render("graticule=white");
+  const auto no_labels = render("labels=0");
+  const auto no_targets = render("targets=0");
+  const auto no_grid = render("graticule=none");
+  check(count_pixels(normal, plot, red) > 40 && count_pixels(white, plot, red) == 0, "red box must use the chosen target palette");
+  check(count_pixels(white, plot, gray) > count_pixels(no_targets, plot, gray), "white graticule must retain target boxes");
+  const auto text = [](int r, int g, int b) { return r > 90 && b > g && g > r; };
+  check(count_pixels(normal, {205, 40, 35, 25}, text) > 10 && !count_pixels(no_labels, {205, 40, 35, 25}, text), "axis labels must toggle");
+  check(count_pixels(no_labels, plot, red) > 40 && !count_pixels(no_targets, plot, red), "target boxes must toggle independently of labels");
+  check(!count_pixels(no_grid, plot, gray) && !count_pixels(no_grid, plot, red), "graticule=none hides grid and reference marks");
+  check(count_pixels(normal, {220, 226, 9, 9}, cyan) >= 9, "isolated dense signal should be legible");
+  const auto zoomed = render("zoom=4:intensity=.5");
+  const auto dim = [](int r, int g, int b) { return !r && g == 128 && b == 128; };
+  for (int origin : {0, 400}) {
+    check(count_pixels(zoomed, {origin + 292, 226, 9, 9}, dim) >= 9, "4x zoom and intensity must align both panes");
+    check(!count_pixels(zoomed, {origin, 28, 200, 404}, dim), "off-scale bins must not be clamped to the edge");
+    check(count_pixels(zoomed, {origin + 100, 0, 300, 28}, [](int r, int g, int b) { return r > 180 && g < 140 && b < 100; }) > 5,
+          "zoom must report off-scale samples");
+  }
+  check(!count_pixels(zoomed, plot, red), "off-scale targets must not be clamped to the edge");
+  const auto muted = render("intensity=0:graticule=none");
+  check(!count_pixels(muted, plot, [](int r, int g, int b) { return r || g || b; }), "intensity zero must suppress all trace pixels");
+}
+
+void test_waveform_peak_overlay() {
+  hdr_scope::Options options;
+  options.waveform = hdr_scope::parse_waveform("max_nits=400:intensity=.5");
+  ScopeWindow scope{ScopeWindow::Type::Waveform, 180, 120, false, 0, true, ScopeColorMode::Yuv, "", true, options};
+  scope.set_roi({0, 0, 360, 120});
+  hdr_scope_job::NativeHdrWaveformResult result;
+  result.ok = true;
+  result.transfers = {{AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084}};
+  result.width = 1024;
+  result.height = 256;
+  // Simulate isolated peaks that would be lost to texture downsampling.
+  result.rgb.assign(result.width * result.height * 3, 0);
+  for (auto& stats : result.stats) {
+    stats.has_samples = true;
+    stats.peak_nits = 203;
+    stats.peak_rows.assign(512, hdr_luminance_waveform::kNoPeak);
+    stats.peak_rows.back() = hdr_luminance_waveform::pq_spaced_plot_y(203, 0, result.height, 400);
+  }
+  result.stats[1].peak_nits = 1000;
+  result.stats[1].peak_rows[12] = hdr_luminance_waveform::kPeakAboveRange;
+  scope.apply_native_hdr_waveform_result(std::move(result));
+  const auto pixels = snapshot(scope);
+  const auto gold = [](int r, int g, int b) { return r == 128 && g == 110 && b == 55; };
+  const auto warning = [](int r, int g, int b) { return r == 255 && g == 115 && b == 80; };
+  for (const int side : {0, 1}) {
+    const SDL_Rect plot{side * 180, 28, 180, 92};
+    check(count_pixels(pixels, plot, gold) == 1, "downscaled waveform lost the last column peak");
+    check(count_pixels(pixels, plot, warning) == side, "over-range marker must remain on the correct side at full brightness");
+  }
+}
+
+void test_histogram_options() {
+  const auto render = [](const char* spec) {
+    hdr_scope::Options options;
+    options.histogram = hdr_scope::parse_histogram(spec);
+    ScopeWindow scope{ScopeWindow::Type::Histogram, 512, 256, false, 0, true, ScopeColorMode::Rgb, "", true, options};
+    scope.set_roi({0, 0, 1024, 256});
+    hdr_scope_job::NativeHdrHistogramResult result;
+    result.ok = result.histogram_data_valid = true;
+    result.left_trc = result.right_trc = AVCOL_TRC_SMPTE2084;
+    auto& left = result.histogram_data.left;
+    left.valid_total = 10000;
+    left.bins[0] = 9999;
+    left.bins[128] = 1;
+    auto& right = result.histogram_data.right;
+    right = left;
+    if (options.histogram.max_nits < 10000) {
+      right.above_range = 1;
+      --right.bins[0];
+    }
+    scope.apply_native_hdr_histogram_result(std::move(result));
+    return snapshot(scope);
+  };
+  const auto linear = render("levels_mode=linear");
+  const auto log = render("levels_mode=logarithmic");
+  const auto limited = render("max_nits=1000:graticule=none:levels_mode=logarithmic");
+  const auto bar = [](int r, int g, int b) { return r == 140 && g == 184 && b == 235; };
+  const SDL_Rect probe{240, 150, 70, 80};
+  check(count_pixels(linear, probe, bar) <= 3 && count_pixels(log, probe, bar) > 50, "log mode must reveal the sparse bin");
+  check(!count_pixels(log, {0, 229, 1024, 27}, bar), "histogram bars must not touch the nit labels");
+  check(count_pixels(limited, {335, 150, 60, 80}, bar) > 50 && !count_pixels(limited, probe, bar), "histogram range must expand on the PQ axis");
+  const auto warning = [](int r, int g, int b) { return r == 255 && g == 115 && b == 80; };
+  check(count_pixels(limited, {512, 30, 512, 200}, warning) > 100 && !count_pixels(limited, {0, 30, 512, 200}, warning), "only the clipped pane should warn");
 }
 
 void test_histogram_resize_keeps_counts() {
@@ -308,6 +444,9 @@ int main() {
     test_histogram_percent_tick_labels();
     test_histogram_resize_keeps_counts();
     test_vectorscope_resize_repaints_retained();
+    test_vectorscope_options();
+    test_histogram_options();
+    test_waveform_peak_overlay();
     std::puts("test_hdr_scope_resize: OK");
   } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());
