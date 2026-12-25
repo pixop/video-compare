@@ -149,9 +149,10 @@ int check_vectorscope_probes(SDL_Renderer* renderer, bool adjacent_visible) {
   check(pixels != nullptr, "read vectorscope renderer");
   int axis_distance = 0;
   for (int side = 0; side < 2; ++side) {
-    // Both panes share the left pane's scale peak of 255. The right neutral
-    // count is 127; the other probes have identical counts of 15, 63 and 1.
-    const std::array<Uint8, 4> expected_green{{static_cast<Uint8>(side == 0 ? 255 : 233), 150, 205, 68}};
+    // With a shared peak of 1023, 220 * log(1 + count) / log(1024)
+    // gives exactly 22 levels per doubling of (1 + count). Avoid half-level
+    // ties so optimized compilers agree without relaxing the RGB checks.
+    const std::array<Uint8, 4> expected_green{{static_cast<Uint8>(side == 0 ? 255 : 238), 128, 172, 62}};
     std::array<SDL_Point, 4> probes{};
     std::array<int, 4> hits{};
     for (int y = 0; y < pixels->h; ++y) {
@@ -162,7 +163,10 @@ int check_vectorscope_probes(SDL_Renderer* renderer, bool adjacent_visible) {
           continue;
         }
         const auto match = std::find(expected_green.begin(), expected_green.end(), g);
-        check(match != expected_green.end() && b == std::min(255, g + 40), "unexpected vectorscope pixel brightness");
+        if (match == expected_green.end() || b != std::min(255, g + 40)) {
+          std::fprintf(stderr, "Vectorscope pane %d at (%d,%d) RGB (%d,%d,%d), expected green in {%d,%d,%d,%d}\n", side, x, y, r, g, b, expected_green[0], expected_green[1], expected_green[2], expected_green[3]);
+          throw std::runtime_error("unexpected vectorscope pixel brightness");
+        }
         const auto probe = match - expected_green.begin();
         probes[probe] = {x, y};
         ++hits[probe];
@@ -216,7 +220,9 @@ void test_vectorscope_resize_repaints_retained() {
     left.bins[hdr_vectorscope::cb_cr_bins_to_flat_index(neutral + cb_offset, neutral + cr_offset)] = count;
     left.valid_total += count;
   };
-  set_bin(0, 0, 255);
+  constexpr uint64_t left_peak = 1023;
+  constexpr uint64_t right_peak = 511;
+  set_bin(0, 0, left_peak);
   set_bin(1, 0, 1);  // Collides with neutral only at the initial width.
   set_bin(64, 0, 15);
   set_bin(0, 64, 63);
@@ -225,8 +231,8 @@ void test_vectorscope_resize_repaints_retained() {
   right = left;
   right.plot_transfer = hdr_vectorscope::PanePlotTransfer::NativeHlg;
   const auto neutral_index = hdr_vectorscope::cb_cr_bins_to_flat_index(hdr_vectorscope::kNeutralBin, hdr_vectorscope::kNeutralBin);
-  right.bins[neutral_index] = 127;
-  right.valid_total -= 255 - 127;
+  right.bins[neutral_index] = right_peak;
+  right.valid_total -= left_peak - right_peak;
   scope.apply_native_hdr_vectorscope_result(std::move(result));
   scope.render();
   const int before = check_vectorscope_probes(renderer, false);
