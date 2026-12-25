@@ -2811,10 +2811,10 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     const bool need_right_upload =
         draw_right && (cache_split_uploads ? split_texture_upload_cache_.needs_right_upload(start_right) : input_received_ || has_updated_right_frame || (subtraction_mode_ && has_updated_left_frame));
 
-    // Updating a texture referenced by a queued SDL draw flushes the batch.
-    // Finish both uploads before sampling either side of the texture.
     const int start_left = cache_split_uploads ? split_texture_upload_cache_.left_valid_end() : 0;
     const int end_right = cache_split_uploads ? split_texture_upload_cache_.right_valid_start() : video_width_;
+    // Finish the shared FP16 upload before queuing either draw. Keep the
+    // left draw between SDR uploads for steadier OpenGL frame times.
     if (native_hdr_ && (need_left_upload || need_right_upload)) {
       const SDL_Rect left_roi{start_left, 0, need_left_upload ? split_x - start_left : 0, video_height_};
       const SDL_Rect right_roi{start_right, 0, need_right_upload ? end_right - start_right : 0, video_height_};
@@ -2830,6 +2830,12 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       } else {
         update_texture(&upload_left, planes_left[0] + start_left * 3, pitches_left[0], "left update (video mode)");
       }
+    }
+    if (draw_left) {
+      const SDL_FRect screen_render_quad_left = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_left, zoom_rect));
+      const SDL_FRect tex_render_quad_left_f = {static_cast<float>(tex_render_quad_left.x), static_cast<float>(tex_render_quad_left.y), static_cast<float>(tex_render_quad_left.w),
+                                                static_cast<float>(tex_render_quad_left.h)};
+      check_sdl(SDL_RenderTexture(renderer_, video_texture_, &tex_render_quad_left_f, &screen_render_quad_left), "left video texture render copy");
     }
     if (need_right_upload && !native_hdr_) {
       const SDL_Rect roi{start_right, 0, end_right - start_right, video_height_};
@@ -2864,12 +2870,6 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       }
     }
 
-    if (draw_left) {
-      const SDL_FRect screen_render_quad_left = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_left, zoom_rect));
-      const SDL_FRect tex_render_quad_left_f = {static_cast<float>(tex_render_quad_left.x), static_cast<float>(tex_render_quad_left.y), static_cast<float>(tex_render_quad_left.w),
-                                                static_cast<float>(tex_render_quad_left.h)};
-      check_sdl(SDL_RenderTexture(renderer_, video_texture_, &tex_render_quad_left_f, &screen_render_quad_left), "left video texture render copy");
-    }
     if (draw_right) {
       const SDL_FRect screen_render_quad_right = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_right, zoom_rect));
       const SDL_FRect tex_render_quad_right_f = {static_cast<float>(tex_render_quad_right.x), static_cast<float>(tex_render_quad_right.y), static_cast<float>(tex_render_quad_right.w),
