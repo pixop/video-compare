@@ -183,8 +183,7 @@ class Display {
   const overlay::Colors overlay_colors_;
   float sdr_white_nits_{hdr_color::kDefaultSdrWhiteNits};
   float scrgb_content_white_nits_{hdr_color::platform_scrgb_content_white_nits()};
-  float sdl_sdr_white_level_{1.0F};
-  bool native_hdr_output_active_{false};
+  hdr_output::NativeHdrStatus native_hdr_status_;
   bool fast_input_alignment_;
   bool bilinear_texture_filtering_;
   const ConversionFit conversion_fit_;

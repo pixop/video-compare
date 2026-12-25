@@ -7,12 +7,15 @@
 namespace hdr_output {
 namespace {
 
-bool renderer_is_supported_native_hdr_backend(const std::string& renderer_name) {
+const char* native_hdr_backend_label(const std::string& renderer_name) {
   std::string lower = renderer_name;
   for (char& c : lower) {
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   }
-  return lower.find("direct3d11") != std::string::npos || lower.find("metal") != std::string::npos;
+  if (lower.find("direct3d11") != std::string::npos) {
+    return "Direct3D 11";
+  }
+  return lower.find("metal") != std::string::npos ? "Metal" : nullptr;
 }
 
 }  // namespace
@@ -27,7 +30,7 @@ NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Wind
   status.renderer_name = SDL_GetStringProperty(renderer_props, SDL_PROP_RENDERER_NAME_STRING, "unknown");
   status.output_hdr_capable = SDL_GetNumberProperty(renderer_props, SDL_PROP_RENDERER_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB) == SDL_COLORSPACE_SRGB_LINEAR;
   status.sdl_sdr_white_level = SDL_GetFloatProperty(renderer_props, SDL_PROP_RENDERER_SDR_WHITE_POINT_FLOAT, 1.0F);
-  status.hdr_headroom = SDL_GetFloatProperty(renderer_props, SDL_PROP_RENDERER_HDR_HEADROOM_FLOAT, 1.0F);
+  status.hdr_headroom = SDL_GetFloatProperty(renderer_props, SDL_PROP_RENDERER_HDR_HEADROOM_FLOAT, 0.0F);
 
   bool renderer_hdr = SDL_GetBooleanProperty(renderer_props, SDL_PROP_RENDERER_HDR_ENABLED_BOOLEAN, false);
   bool window_hdr = false;
@@ -53,7 +56,7 @@ void require_viable_native_hdr_output(const NativeHdrStatus& status) {
         "Native HDR (--hdr) requires SDL_COLORSPACE_SRGB_LINEAR output; backend '%s' did not select linear HDR output.",
         status.renderer_name.c_str())};
   }
-  if (!renderer_is_supported_native_hdr_backend(status.renderer_name)) {
+  if (!native_hdr_backend_label(status.renderer_name)) {
     throw std::runtime_error{string_sprintf(
         "Native HDR (--hdr) requires a D3D11 or Metal renderer; got '%s'.",
         status.renderer_name.c_str())};
@@ -65,6 +68,25 @@ void require_viable_native_hdr_output(const NativeHdrStatus& status) {
   if (status.sdl_sdr_white_level <= 0.0F) {
     throw std::runtime_error{"Native HDR: invalid SDL SDR white level"};
   }
+}
+
+std::string format_native_hdr_output(const NativeHdrStatus& status, const NativeHdrStatus* previous) {
+  // SDL can send several events for a display move, or adjust EDR headroom
+  // continuously. Only announce startup and changes in HDR availability.
+  if (previous && previous->display_hdr_enabled == status.display_hdr_enabled) {
+    return {};
+  }
+  if (!status.display_hdr_enabled) {
+    return std::string("[OUTPUT] WARNING: ") + kNativeHdrDisplayInactiveWarning;
+  }
+
+  const char* backend = native_hdr_backend_label(status.renderer_name);
+  std::string message = string_sprintf("[OUTPUT] Native HDR %s (%s, linear scRGB, FP16)", previous ? "restored" : "active", backend ? backend : status.renderer_name.c_str());
+  message += status.hdr_headroom > 0.0F ? string_sprintf("\n[OUTPUT] HDR headroom: %.1f× SDR white", status.hdr_headroom) : "\n[OUTPUT] HDR headroom unavailable";
+  if (!previous) {
+    message += "\n[OUTPUT] FFmpeg tone mapping disabled";
+  }
+  return message;
 }
 
 }  // namespace hdr_output

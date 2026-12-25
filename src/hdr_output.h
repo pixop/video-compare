@@ -10,7 +10,7 @@ struct NativeHdrStatus {
   bool output_hdr_capable{false};
   bool display_hdr_enabled{false};
   float sdl_sdr_white_level{1.0F};
-  float hdr_headroom{1.0F};
+  float hdr_headroom{0.0F};  // Zero means SDL did not report headroom.
   std::string renderer_name;
 
   bool display_output_may_clip() const { return !display_hdr_enabled; }
@@ -40,7 +40,7 @@ bool try_write_fp16_texture(SDL_Texture* texture, const SDL_Rect& destination, W
   return true;
 }
 
-constexpr const char* kNativeHdrDisplayInactiveWarning = "HDR/EDR disabled on current display; output may clip";
+constexpr const char* kNativeHdrDisplayInactiveWarning = "HDR/EDR disabled on current display. Highlights may clip.";
 
 struct NativeHdrInactiveWarningLayout {
   float text_x{0.f};
@@ -66,5 +66,6 @@ inline NativeHdrInactiveWarningLayout layout_inactive_display_warning(const int 
 
 NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Window* window);
 void require_viable_native_hdr_output(const NativeHdrStatus& status);
+std::string format_native_hdr_output(const NativeHdrStatus& status, const NativeHdrStatus* previous = nullptr);
 
 }  // namespace hdr_output

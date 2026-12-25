@@ -26,6 +26,9 @@ int main() {
 
   hdr_output::NativeHdrStatus active;
   active.display_hdr_enabled = true;
+  active.output_hdr_capable = true;
+  active.renderer_name = "metal";
+  active.hdr_headroom = 4.0F;
   if (!check(!active.display_output_may_clip(), "HDR-active display must not show clip warning")) {
     return EXIT_FAILURE;
   }
@@ -34,6 +37,30 @@ int main() {
   if (!check(inactive.display_output_may_clip(), "HDR-inactive display must request clip warning")) {
     return EXIT_FAILURE;
   }
+
+  const std::string startup = "[OUTPUT] Native HDR active (Metal, linear scRGB, FP16)\n"
+                              "[OUTPUT] HDR headroom: 4.0× SDR white\n"
+                              "[OUTPUT] FFmpeg tone mapping disabled";
+  if (!check(hdr_output::format_native_hdr_output(active) == startup, "startup must describe the validated output once") ||
+      !check(hdr_output::format_native_hdr_output(inactive, &active) == std::string("[OUTPUT] WARNING: ") + hdr_output::kNativeHdrDisplayInactiveWarning, "report HDR loss") ||
+      !check(hdr_output::format_native_hdr_output(inactive, &inactive).empty(), "repeated inactive events must stay quiet")) {
+    return EXIT_FAILURE;
+  }
+
+  auto updated = active;
+  updated.hdr_headroom = 2.5F;
+  if (!check(hdr_output::format_native_hdr_output(updated, &active).empty(), "changing headroom alone must not spam the console") ||
+      !check(hdr_output::format_native_hdr_output(updated, &inactive) == "[OUTPUT] Native HDR restored (Metal, linear scRGB, FP16)\n[OUTPUT] HDR headroom: 2.5× SDR white",
+             "restoration must report current headroom without repeating startup details")) {
+    return EXIT_FAILURE;
+  }
+  updated.renderer_name = "direct3d11";
+  updated.hdr_headroom = 0.0F;
+  if (!check(hdr_output::format_native_hdr_output(updated, &inactive) == "[OUTPUT] Native HDR restored (Direct3D 11, linear scRGB, FP16)\n[OUTPUT] HDR headroom unavailable",
+             "missing headroom must not be reported as a measurement")) {
+    return EXIT_FAILURE;
+  }
+
   const hdr_output::NativeHdrInactiveWarningLayout centered = hdr_output::layout_inactive_display_warning(800, 220, 48);
   if (!check(centered.text_x == 290.f && centered.fill_w == 228.f, "warning layout must center label with padding")) {
     return EXIT_FAILURE;

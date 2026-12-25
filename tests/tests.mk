@@ -69,6 +69,7 @@ tests/test_font_selection$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_hud_text_cache$(EXE): TEST_LIBS = $(LDLIBS)
 
+tests/test_hdr_native_display_warning$(EXE): src/hdr_output.o
 tests/test_hdr_native_display_warning$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_video_filterer$(EXE): $(decoder_test_objects) src/video_filterer.o src/video_filter_context.o src/frame_metadata.o src/tone_mapping.o src/hdr_metadata.o

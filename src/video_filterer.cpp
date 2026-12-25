@@ -145,9 +145,7 @@ VideoFilterer::VideoFilterer(const Side& side,
   // resolve initial peak luminance
   peak_luminance_nits_ = video_decoder->safe_peak_luminance_nits(dynamic_range_);
 
-  if (native_hdr_presentation_) {
-    log_info("Native HDR presentation (--hdr): FFmpeg tone mapping disabled; Source transfer preserved for linear scRGB upload.");
-  } else if (tone_mapping_mode == ToneMapping::Auto && is_hdr_trc) {
+  if (!native_hdr_presentation_ && tone_mapping_mode == ToneMapping::Auto && is_hdr_trc) {
     const char* msg;
 
     if (dynamic_range_ == DynamicRange::PQ) {

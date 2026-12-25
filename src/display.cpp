@@ -27,6 +27,7 @@
 #include "png_saver.h"
 #include "progress_dots.h"
 #include "scope_window.h"
+#include "side_aware_logger.h"
 #include "version.h"
 #include "video_compare_icon.h"
 #include "vmaf_calculator.h"
@@ -371,10 +372,9 @@ Display::Display(const int display_number,
   renderer_ = check_sdl(SDL_CreateRendererWithProperties(renderer_properties), "renderer");
   SDL_DestroyProperties(renderer_properties);
   if (native_hdr_) {
-    const hdr_output::NativeHdrStatus hdr_status = hdr_output::probe_native_hdr_after_renderer(renderer_, window_);
-    hdr_output::require_viable_native_hdr_output(hdr_status);
+    native_hdr_status_ = hdr_output::probe_native_hdr_after_renderer(renderer_, window_);
+    hdr_output::require_viable_native_hdr_output(native_hdr_status_);
     scrgb_content_white_nits_ = hdr_color::platform_scrgb_content_white_nits();
-    sync_native_hdr_display_output(hdr_status);
   }
   // Use native drawable pixels. Setting SDL's logical size would also remap
   // mouse events to drawable coordinates, while input expects window coordinates.
@@ -472,6 +472,10 @@ Display::Display(const int display_number,
 
   if (start_in_fullscreen_) {
     set_fullscreen(true);
+  }
+
+  if (native_hdr_) {
+    sa_log_info(NONE, hdr_output::format_native_hdr_output(native_hdr_status_));
   }
 }
 
@@ -847,12 +851,9 @@ void Display::print_verbose_info() {
   std::cout << "SDL video px format:   " << stringify_format_and_bpp(video_pixel_format) << std::endl;
 
   if (native_hdr_) {
-    const float hdr_headroom = SDL_GetFloatProperty(SDL_GetRendererProperties(renderer_), SDL_PROP_RENDERER_HDR_HEADROOM_FLOAT, 1.0F);
-    std::cout << "HDR display active:    " << std::boolalpha << native_hdr_output_active_ << std::endl;
     std::cout << "SDR reference white:   " << sdr_white_nits_ << " nits" << std::endl;
     std::cout << "scRGB content scale:   " << scrgb_content_white_nits_ << " nits = 1.0" << std::endl;
-    std::cout << "SDL SDR white level:   " << sdl_sdr_white_level_ << std::endl;
-    std::cout << "Renderer HDR headroom: " << hdr_headroom << " x SDR white" << std::endl;
+    std::cout << "SDL SDR white level:   " << native_hdr_status_.sdl_sdr_white_level << std::endl;
   }
 
   std::cout << "FFmpeg version:        " << av_version_info() << std::endl;
@@ -2792,7 +2793,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   }
   split_cache_active_ = cache_split_uploads;
 
-  const float video_scale = native_hdr_ ? hdr_output::native_video_color_scale(sdl_sdr_white_level_) : 1.0F;
+  const float video_scale = native_hdr_ ? hdr_output::native_video_color_scale(native_hdr_status_.sdl_sdr_white_level) : 1.0F;
   if (video_scale != 1.0F) {
     check_sdl(SDL_SetRenderColorScale(renderer_, video_scale), "native HDR video color scale");
   }
@@ -3215,21 +3216,19 @@ void Display::sync_native_hdr_display_output(const hdr_output::NativeHdrStatus& 
   if (!native_hdr_) {
     return;
   }
-  const bool was_active = native_hdr_output_active_;
-  sdl_sdr_white_level_ = status.sdl_sdr_white_level;
-  native_hdr_output_active_ = status.display_hdr_enabled;
-  if (was_active != native_hdr_output_active_) {
+  if (native_hdr_status_.display_hdr_enabled != status.display_hdr_enabled) {
     hud_text_caches_[static_cast<size_t>(HudLabel::NativeHdrDisplayWarning)].clear();
+  }
+
+  const std::string message = hdr_output::format_native_hdr_output(status, &native_hdr_status_);
+  native_hdr_status_ = status;
+  if (!message.empty()) {
+    sa_log(NONE, status.display_hdr_enabled ? AV_LOG_INFO : AV_LOG_WARNING, message);
   }
 }
 
 void Display::render_native_hdr_display_warning() {
-  if (!native_hdr_) {
-    return;
-  }
-  hdr_output::NativeHdrStatus status;
-  status.display_hdr_enabled = native_hdr_output_active_;
-  if (!status.display_output_may_clip()) {
+  if (!native_hdr_ || !native_hdr_status_.display_output_may_clip()) {
     return;
   }
   static constexpr int WARNING_HORIZONTAL_MARGIN = 16;
