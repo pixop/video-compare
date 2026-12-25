@@ -205,8 +205,9 @@ Native HDR output still needs testing on real hardware. See [HDR status](docs/HD
 
 After the input details, `[OUTPUT] Native HDR active` confirms HDR output. If the window
 loses HDR output, the console and video window warn that highlights may clip. The console
-also reports when HDR returns. Use `-v` or `--verbose` for the renderer, HDR headroom
-relative to SDR white, texture format, tone mapping, white point and scaling details.
+also reports when HDR returns. In both SDR and HDR modes, `-v` or `--verbose` reports
+whether native HDR is active. With `--hdr`, it also shows headroom relative to SDR white,
+white point and scaling details.
 
 In native HDR mode, overlay text defaults to twice its original luminance. Use
 `--hdr-text-boost 1` for the original brightness or try `--hdr-text-boost 1.5`

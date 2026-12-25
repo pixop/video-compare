@@ -850,10 +850,8 @@ void Display::print_verbose_info() {
   SDL_PixelFormat video_pixel_format = static_cast<SDL_PixelFormat>(SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_FORMAT_NUMBER, SDL_PIXELFORMAT_UNKNOWN));
   std::cout << "SDL video px format:   " << stringify_format_and_bpp(video_pixel_format) << std::endl;
 
+  std::cout << "Native HDR active:     " << std::boolalpha << (native_hdr_ && native_hdr_status_.display_hdr_enabled) << std::endl;
   if (native_hdr_) {
-    std::cout << "HDR display active:    " << std::boolalpha << native_hdr_status_.display_hdr_enabled << std::endl;
-    std::cout << "HDR video texture:     linear scRGB, FP16" << std::endl;
-    std::cout << "FFmpeg tone mapping:   disabled" << std::endl;
     std::cout << "SDR reference white:   " << sdr_white_nits_ << " nits" << std::endl;
     std::cout << "scRGB content scale:   " << scrgb_content_white_nits_ << " nits = 1.0" << std::endl;
     std::cout << "SDL SDR white level:   " << native_hdr_status_.sdl_sdr_white_level << std::endl;
