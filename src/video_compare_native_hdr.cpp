@@ -84,8 +84,7 @@ void VideoCompare::sync_native_hdr_scope_view(const ScopeWindow::Roi& scope_wind
     return;
   }
   sync_native_hdr_roi_invalid(scope_window_roi);
-  const bool roi_geometry_changed = last_native_hdr_scope_roi_tracked_ && (scope_window_roi.x != last_native_hdr_scope_roi_.x || scope_window_roi.y != last_native_hdr_scope_roi_.y ||
-                                                                         scope_window_roi.w != last_native_hdr_scope_roi_.w || scope_window_roi.h != last_native_hdr_scope_roi_.h);
+  const bool roi_geometry_changed = last_native_hdr_scope_roi_tracked_ && scope_window_roi != last_native_hdr_scope_roi_;
   if (roi_geometry_changed && scope_window_roi.w > 0 && scope_window_roi.h > 0) {
     invalidate_native_hdr_scope();
   }

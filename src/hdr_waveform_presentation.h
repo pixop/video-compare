@@ -3,7 +3,7 @@
 
 class HdrWaveformPresentation final : public hdr_scope::Preview<hdr_scope_job::NativeHdrWaveformResult> {
  public:
-  explicit HdrWaveformPresentation(const hdr_scope::WaveformOptions& options) : Preview("Waveform (HDR luminance)"), options_(options) {}
+  explicit HdrWaveformPresentation(const hdr_scope::WaveformOptions& options) : options_(options) {}
 
  private:
   void draw(hdr_scope::Canvas& canvas) override;

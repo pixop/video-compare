@@ -7,11 +7,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <utility>
 #include <vector>
 
 namespace hdr_luminance_waveform {
@@ -456,29 +454,6 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
   }
 }
 
-std::string build_window_title_suffix(const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const PaneStats& left_stats, const PaneStats& right_stats, const int max_nits) {
-  std::string trc_label = hdr_color::native_hdr_transfer_label(left_trc);
-  if (left_trc != right_trc) {
-    trc_label = "L " + trc_label + " / R " + hdr_color::native_hdr_transfer_label(right_trc);
-  }
-  const int dist_stride = std::max(left_stats.distribution_row_stride, right_stats.distribution_row_stride);
-  char left_peak[24];
-  char right_peak[24];
-  auto format_peak = [](const float peak, char* out, const size_t out_size) {
-    if (peak < 16.0F) {
-      std::snprintf(out, out_size, "%.1f", peak);
-    } else {
-      std::snprintf(out, out_size, "%.0f", peak);
-    }
-  };
-  format_peak(left_stats.peak_nits, left_peak, sizeof(left_peak));
-  format_peak(right_stats.peak_nits, right_peak, sizeof(right_peak));
-  char buf[240];
-  const std::string interval = dist_stride == 1 ? "row" : std::to_string(dist_stride) + " rows";
-  std::snprintf(buf, sizeof(buf), "%s | 0–%d nits | L peak=%s R peak=%s | full column peaks, trace every %s", trc_label.c_str(), max_nits, left_peak, right_peak, interval.c_str());
-  return buf;
-}
-
 HstackLayout hstack_layout(const int pane_width, const int pane_height) {
   HstackLayout layout;
   layout.pane_width = pane_width;
@@ -492,8 +467,8 @@ HstackLayout hstack_layout(const int pane_width, const int pane_height) {
 
 bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w,
                                   const int right_content_h, const int roi_x, const int roi_y, const int roi_w, const int roi_h, const int pane_width, const int pane_height,
-                                  std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::string& title_suffix_out, const float sdr_white_nits,
-                                  const hdr_scope::WaveformOptions& options, std::array<PaneStats, 2>* stats_out) {
+                                  std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, const float sdr_white_nits,
+                                  const hdr_scope::WaveformOptions& options) {
   if (left.format != AV_PIX_FMT_RGB48LE || right.format != AV_PIX_FMT_RGB48LE) {
     return false;
   }
@@ -518,11 +493,9 @@ bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, con
   std::vector<uint8_t> right_pane;
   PanePlotParams left_params;
   PanePlotParams right_params;
-  PaneStats left_stats;
-  PaneStats right_stats;
 
-  raster_waveform_pane(left, horizon, fit, left_content_w, left_content_h, pane_width, pane_height, left_trc, left_pane, left_params, left_stats, sdr_white_nits, options);
-  raster_waveform_pane(right, horizon, fit, right_content_w, right_content_h, pane_width, pane_height, right_trc, right_pane, right_params, right_stats, sdr_white_nits, options);
+  raster_waveform_pane(left, horizon, fit, left_content_w, left_content_h, pane_width, pane_height, left_trc, left_pane, left_params, stats_out[0], sdr_white_nits, options);
+  raster_waveform_pane(right, horizon, fit, right_content_w, right_content_h, pane_width, pane_height, right_trc, right_pane, right_params, stats_out[1], sdr_white_nits, options);
 
   if (left_params.plot_w != right_params.plot_w || left_params.plot_h != right_params.plot_h) {
     return false;
@@ -535,10 +508,6 @@ bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, con
                 right_pane.data() + static_cast<size_t>(y) * static_cast<size_t>(pane_width) * 3, static_cast<size_t>(pane_width) * 3);
   }
 
-  title_suffix_out = build_window_title_suffix(left_trc, right_trc, left_stats, right_stats, options.max_nits);
-  if (stats_out) {
-    *stats_out = {{std::move(left_stats), std::move(right_stats)}};
-  }
   return true;
 }
 

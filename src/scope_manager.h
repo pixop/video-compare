@@ -28,8 +28,8 @@ class ScopeManager {
   // Request toggle; returns true if a window was opened (so caller can refocus main window)
   bool request_toggle(ScopeWindow::Type type);
 
-  // Update ROI for all open scope windows
-  void set_roi(const ScopeWindow::Roi& roi);
+  // Update visible regions and window titles on the main thread.
+  void set_roi(const ScopeWindow::Roi& roi, int canvas_width, int canvas_height);
   void bump_native_hdr_waveform_epoch();
   void clear_native_hdr_waveform_preview();
   bool submit_native_hdr_waveform_async(const AVFrame* left, const AVFrame* right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h,
@@ -105,9 +105,7 @@ class ScopeManager {
     hdr_scope_job::NativeHdrScopeCompleted completed_;
     bool completed_ready_{false};
     bool stop_{false};
-    bool in_flight_{false};
     std::thread thread_;
-    bool scope_busy_locked() const;
   };
 
   std::atomic<uint64_t> native_hdr_epoch_{1};
@@ -121,6 +119,5 @@ class ScopeManager {
   void invalidate_native_hdr_work_without_clearing_previews();
   void shutdown_native_hdr_waveform_worker();
   void native_hdr_waveform_worker_main();
-  void update_native_hdr_updating_flag();
   uint8_t native_hdr_scope_output_mask() const;
 };

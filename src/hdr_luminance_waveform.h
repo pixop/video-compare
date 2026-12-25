@@ -5,7 +5,6 @@
 #include "hdr_scope_options.h"
 #include <array>
 #include <cstdint>
-#include <string>
 #include <vector>
 
 extern "C" {
@@ -71,8 +70,6 @@ struct PanePlotParams {
 void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, int pane_width, int pane_height, AVColorTransferCharacteristic trc,
                           std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits, const hdr_scope::WaveformOptions& options = {});
 
-std::string build_window_title_suffix(AVColorTransferCharacteristic left_trc, AVColorTransferCharacteristic right_trc, const PaneStats& left_stats, const PaneStats& right_stats, int max_nits = hdr_scope::kMaxNits);
-
 // PQ-spaced plot row with exact fallback at bucket boundaries (tests).
 int pq_spaced_plot_row_lookup(float nits, int plot_y, int plot_h, int max_nits = hdr_scope::kMaxNits);
 
@@ -91,8 +88,8 @@ struct HstackLayout {
 HstackLayout hstack_layout(int pane_width, int pane_height);
 
 bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y,
-                                  int roi_w, int roi_h, int pane_width, int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::string& title_suffix_out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits,
-                                  const hdr_scope::WaveformOptions& options = {}, std::array<PaneStats, 2>* stats_out = nullptr);
+                                  int roi_w, int roi_h, int pane_width, int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits,
+                                  const hdr_scope::WaveformOptions& options = {});
 
 // Exposed for unit tests (PQ-spaced Y from nits).
 int nits_to_pq_spaced_plot_y(float nits, const PanePlotParams& pane);

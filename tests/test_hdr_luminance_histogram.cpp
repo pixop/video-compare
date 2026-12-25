@@ -1084,9 +1084,9 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
   const auto scope_job = [&](int64_t& histogram_us) {
     std::vector<uint8_t> rgb;
     hdr_luminance_waveform::HstackLayout layout;
-    std::string title;
+    std::array<hdr_luminance_waveform::PaneStats, 2> stats;
     if (with_waveform) {
-      hdr_luminance_waveform::build_hstack_waveform_bitmap(*left.frame, *right.frame, ConversionFit::Stretch, kWidth, kHeight, kWidth, kHeight, 0, 0, kWidth, kHeight, kPaneW, kPaneH, rgb, layout, title);
+      hdr_luminance_waveform::build_hstack_waveform_bitmap(*left.frame, *right.frame, ConversionFit::Stretch, kWidth, kHeight, kWidth, kHeight, 0, 0, kWidth, kHeight, kPaneW, kPaneH, rgb, layout, stats);
       if (!rgb.empty()) {
         sink.fetch_add(rgb.back(), std::memory_order_relaxed);
       }

@@ -22,7 +22,6 @@ struct NativeHdrWaveformResult {
   int height{0};
   std::array<hdr_luminance_waveform::PaneStats, 2> stats{};
   std::array<AVColorTransferCharacteristic, 2> transfers{};
-  std::string title_suffix;
 };
 
 struct NativeHdrHistogramResult {
@@ -39,7 +38,6 @@ struct NativeHdrHistogramResult {
   bool histogram_data_valid{false};
   AVColorTransferCharacteristic left_trc{AVCOL_TRC_UNSPECIFIED};
   AVColorTransferCharacteristic right_trc{AVCOL_TRC_UNSPECIFIED};
-  std::string title_suffix;
 };
 
 struct NativeHdrVectorscopeResult {
@@ -50,7 +48,6 @@ struct NativeHdrVectorscopeResult {
   std::string left_key;
   std::string right_key;
   std::unique_ptr<hdr_vectorscope::VectorscopeData> vectorscope_data;
-  std::string title_suffix;
 };
 
 struct NativeHdrScopeCompleted {

@@ -135,6 +135,7 @@ void check_previews(const ScopeManager& manager, const uint8_t mask) {
 
 void test_all_output_masks() {
   const FramePair frames(1);
+  frames.right->color_trc = AVCOL_TRC_ARIB_STD_B67;
   NativeHdrWaveformJob job;
   job.roi_w = job.roi_h = kFrameSize;
   job.left_content_w = job.left_content_h = job.right_content_w = job.right_content_h = kFrameSize;
@@ -153,6 +154,7 @@ void test_all_output_masks() {
     const auto& raster = completed.waveform;
     check(raster.ok == waveform && raster.rgb.empty() == !waveform, label + ": waveform raster");
     if (waveform) {
+      check(raster.transfers[0] == AVCOL_TRC_SMPTE2084 && raster.transfers[1] == AVCOL_TRC_ARIB_STD_B67, label + ": waveform pane transfers");
       check(raster.width > 0 && raster.height > 0 && raster.rgb.size() == static_cast<size_t>(raster.width) * raster.height * 3, label + ": waveform dimensions");
     }
     check(completed.histogram.ok == histogram && completed.histogram.histogram_data_valid == histogram, label + ": histogram payload");
@@ -167,6 +169,52 @@ void test_all_output_masks() {
                 vectorscope_data->left.bins[neutral] == kSamples && vectorscope_data->right.bins[neutral] == kSamples,
             label + ": vectorscope counts");
     }
+  }
+}
+
+void test_scope_titles() {
+  const auto config = config_for_mask(kAllOutputs);
+  for (const bool hdr : {false, true}) {
+    ScopeManager manager(config, hdr, 0, hdr);
+    const auto check_titles = [&](const std::string& region) {
+      const auto expect = [&](const Type type, const std::string& name) {
+        auto* window = SDL_GetWindowFromID(ScopeManagerLifecycleTestAccess::window_id(manager, type));
+        check(window != nullptr, "find scope window");
+        const std::string expected = name + (hdr ? " (HDR)" : "") + region;
+        const std::string actual = SDL_GetWindowTitle(window);
+        check(actual == expected, "expected '" + expected + "', got '" + actual + "'");
+      };
+      expect(Type::Histogram, "Histogram");
+      expect(Type::Vectorscope, "Vectorscope");
+      expect(Type::Waveform, "Waveform");
+    };
+    check_titles("");
+    manager.set_roi(kFullRoi, kFrameSize, kFrameSize);
+    check_titles("");
+
+    constexpr ScopeWindow::Roi zoomed{7, 11, 32, 24};
+    manager.set_roi(zoomed, kFrameSize, kFrameSize);
+    check_titles("   (7,11)-(38,34)");
+    if (hdr) {
+      const FramePair frames(10);
+      frames.right->color_trc = AVCOL_TRC_ARIB_STD_B67;
+      check(submit(manager, config, frames, zoomed), "submit zoomed HDR scope job");
+      manager.render_native_hdr_waveform_if_needed();
+      check_titles("   (7,11)-(38,34)");
+      poll_until_applied(manager, frames, kAllOutputs);
+      check_titles("   (7,11)-(38,34)");
+    }
+
+    manager.set_roi({15, 20, 32, 24}, kFrameSize, kFrameSize);
+    check_titles("   (15,20)-(46,43)");
+    manager.set_roi({63, 63, 32, 24}, kFrameSize, kFrameSize);
+    check_titles("   (63,63)-(63,63)");
+    manager.set_roi({}, kFrameSize, kFrameSize);
+    check_titles("");
+    manager.set_roi({0, 0, 32, 24}, kFrameSize, kFrameSize);
+    check_titles("   (0,0)-(31,23)");
+    manager.set_roi({0, 0, 32, 24}, 32, 24);
+    check_titles("");
   }
 }
 
@@ -387,6 +435,7 @@ int main() {
   }
   try {
     test_all_output_masks();
+    test_scope_titles();
     test_hdr_window_sizes();
     test_no_worker_until_valid_submit();
     test_close_scope_keeps_survivors(Type::Vectorscope, kNativeHdrOutputVectorscope, false);

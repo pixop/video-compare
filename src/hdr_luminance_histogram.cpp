@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -382,16 +381,6 @@ void compute_histogram_data(const AVFrame& left, const AVFrame& right, const Con
   };
   scan(left, left_content_w, left_content_h, out.left);
   scan(right, right_content_w, right_content_h, out.right);
-}
-
-std::string build_window_title_suffix(const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const HistogramData& data) {
-  std::string trc_label = hdr_color::native_hdr_transfer_label(left_trc);
-  if (left_trc != right_trc) {
-    trc_label = "L " + trc_label + " / R " + hdr_color::native_hdr_transfer_label(right_trc);
-  }
-  char buf[96];
-  std::snprintf(buf, sizeof(buf), "%s — L %llu px / R %llu px", trc_label.c_str(), static_cast<unsigned long long>(data.left.valid_total), static_cast<unsigned long long>(data.right.valid_total));
-  return buf;
 }
 
 }  // namespace hdr_luminance_histogram

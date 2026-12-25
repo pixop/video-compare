@@ -59,19 +59,23 @@ class ScopeWindow {
   bool close_requested() const { return close_requested_.load(); }
   void request_close() { close_requested_.store(true); }
 
-  // Visible region of interest (ROI) in video coordinates
+  // Visible region of interest (ROI) in single-frame canvas coordinates.
   struct Roi {
     int x;
     int y;
     int w;
     int h;
+
+    bool operator==(const Roi& other) const { return x == other.x && y == other.y && w == other.w && h == other.h; }
+    bool operator!=(const Roi& other) const { return !(*this == other); }
   };
-  void set_roi(const Roi& roi);
+
+  // Main thread only. The title follows the view even while a preview is pending.
+  void set_roi(const Roi& roi, int canvas_width, int canvas_height);
   void apply_native_hdr_waveform_result(hdr_scope_job::NativeHdrWaveformResult&& result);
   void apply_native_hdr_histogram_result(hdr_scope_job::NativeHdrHistogramResult&& result);
   void apply_native_hdr_vectorscope_result(hdr_scope_job::NativeHdrVectorscopeResult&& result);
   void clear_native_hdr_preview();
-  void set_native_hdr_preview_updating(bool updating);
   bool native_hdr_should_present() const;
   bool native_hdr_preview_retained() const;
 
@@ -91,7 +95,7 @@ class ScopeWindow {
 
   void present_frame(const AVFrame* filtered_frame, bool allow_cached);
   void present_texture(SDL_Texture* texture);
-  void set_title(const std::string& title);
+  void update_title(const Roi& roi, int canvas_width, int canvas_height);
 
  private:
   // SDL
@@ -134,8 +138,8 @@ class ScopeWindow {
   std::unique_ptr<HdrVectorscopePresentation> hdr_vectorscope_;
   ScopeColorMode color_mode_;
   std::string filter_options_;
-  std::string base_title_;
-  std::string last_window_title_;
+  const std::string base_title_;
+  Roi title_roi_{};  // Empty for the base title, including the full frame.
 
   // PTS tracking to detect non-monotonic browsing and reset the graph
   int64_t last_pts_left_{INT64_MIN};
@@ -146,8 +150,6 @@ class ScopeWindow {
   bool roi_enabled_{false};
   Roi roi_{0, 0, 0, 0};
   Roi prev_roi_{-1, -1, -1, -1};
-  int source_width_{0};
-  int source_height_{0};
 
   // Cross-thread coordination
   std::mutex state_mutex_;

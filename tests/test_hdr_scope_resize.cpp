@@ -49,7 +49,7 @@ std::array<int, 2> check_trace_and_labels(SDL_Renderer* renderer) {
 
 void test_resize() {
   ScopeWindow scope{ScopeWindow::Type::Waveform, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
-  scope.set_roi({0, 0, 320, 240});
+  scope.set_roi({0, 0, 320, 240}, 320, 240);
   auto* window = SDL_GetWindowFromID(scope.window_id());
   auto* renderer = SDL_GetRenderer(window);
   check(renderer != nullptr, "get scope renderer");
@@ -205,7 +205,7 @@ int check_vectorscope_probes(SDL_Renderer* renderer, bool adjacent_visible) {
 
 void test_vectorscope_resize_repaints_retained() {
   ScopeWindow scope{ScopeWindow::Type::Vectorscope, 140, 240, false, 0, true, ScopeColorMode::Yuv, "", true};
-  scope.set_roi({0, 0, 280, 240});
+  scope.set_roi({0, 0, 280, 240}, 280, 240);
   auto* window = SDL_GetWindowFromID(scope.window_id());
   auto* renderer = SDL_GetRenderer(window);
   check(renderer != nullptr, "get vectorscope renderer");
@@ -288,7 +288,7 @@ void test_vectorscope_options() {
     hdr_scope::Options options;
     options.vectorscope = hdr_scope::parse_vectorscope(spec);
     ScopeWindow scope{ScopeWindow::Type::Vectorscope, 400, 432, false, 0, true, ScopeColorMode::Yuv, "", true, options};
-    scope.set_roi({0, 0, 800, 432});
+    scope.set_roi({0, 0, 800, 432}, 800, 432);
     hdr_scope_job::NativeHdrVectorscopeResult result;
     result.ok = true;
     result.vectorscope_data = std::make_unique<VectorscopeData>();
@@ -334,7 +334,7 @@ void test_waveform_peak_overlay() {
   hdr_scope::Options options;
   options.waveform = hdr_scope::parse_waveform("max_nits=400:intensity=.5");
   ScopeWindow scope{ScopeWindow::Type::Waveform, 180, 120, false, 0, true, ScopeColorMode::Yuv, "", true, options};
-  scope.set_roi({0, 0, 360, 120});
+  scope.set_roi({0, 0, 360, 120}, 360, 120);
   hdr_scope_job::NativeHdrWaveformResult result;
   result.ok = true;
   result.transfers = {{AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084}};
@@ -366,7 +366,7 @@ void test_histogram_options() {
     hdr_scope::Options options;
     options.histogram = hdr_scope::parse_histogram(spec);
     ScopeWindow scope{ScopeWindow::Type::Histogram, 512, 256, false, 0, true, ScopeColorMode::Rgb, "", true, options};
-    scope.set_roi({0, 0, 1024, 256});
+    scope.set_roi({0, 0, 1024, 256}, 1024, 256);
     hdr_scope_job::NativeHdrHistogramResult result;
     result.ok = result.histogram_data_valid = true;
     result.left_trc = result.right_trc = AVCOL_TRC_SMPTE2084;
@@ -397,7 +397,7 @@ void test_histogram_options() {
 
 void test_histogram_resize_keeps_counts() {
   ScopeWindow scope{ScopeWindow::Type::Histogram, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
-  scope.set_roi({0, 0, 320, 240});
+  scope.set_roi({0, 0, 320, 240}, 320, 240);
   auto* window = SDL_GetWindowFromID(scope.window_id());
   auto* renderer = SDL_GetRenderer(window);
   check(renderer != nullptr, "get histogram renderer");

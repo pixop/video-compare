@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -209,28 +208,6 @@ std::array<PaneVectorscope, kMaxVectorscopeRowWorkers>& vectorscope_worker_parti
   return partials;
 }
 
-std::string pane_display_label(const PaneVectorscope& pane) {
-  if (pane.status == PaneStatus::Unavailable) {
-    return pane.unavailable_reason;
-  }
-  if (pane.plot_transfer == PanePlotTransfer::SdrDerivedPq) {
-    const char* source = "BT.709 SDR";
-    if (pane.source_trc == AVCOL_TRC_IEC61966_2_1) {
-      source = "sRGB";
-    } else if (pane.source_primaries == AVCOL_PRI_BT470BG) {
-      source = "BT.601 625-line SDR";
-    } else if (pane.source_primaries == AVCOL_PRI_SMPTE170M) {
-      source = "BT.601 525-line SDR";
-    }
-    const char* gamma = pane.source_trc == AVCOL_TRC_GAMMA28 ? " (gamma 2.8)" : "";
-    return std::string(source) + gamma + " → BT.2020 PQ (derived)";
-  }
-  if (pane.plot_transfer == PanePlotTransfer::NativeHlg) {
-    return "BT.2020 HLG signal";
-  }
-  return "BT.2020 PQ signal";
-}
-
 }  // namespace
 
 void bt2020_rgb_unit_to_cb_cr(const float r_unit, const float g_unit, const float b_unit, float& cb_out, float& cr_out) {
@@ -279,9 +256,6 @@ uint64_t shared_density_scale_max(const VectorscopeData& data) {
 void qualify_pane(const AVFrame& frame, PaneVectorscope& pane_out) {
   clear_counts(pane_out);
   pane_out.plot_transfer = PanePlotTransfer::NativePq;
-  pane_out.unavailable_reason.clear();
-  pane_out.source_trc = frame.color_trc;
-  pane_out.source_primaries = frame.color_primaries;
   try {
     // The converter preserves the effective source tags on full-range RGB48.
     // Do not infer a gamut here: in particular, an untagged BT.601 matrix is ambiguous.
@@ -290,8 +264,6 @@ void qualify_pane(const AVFrame& frame, PaneVectorscope& pane_out) {
         "vectorscope", {frame.color_primaries, frame.color_trc, frame.colorspace, frame.color_range, static_cast<AVPixelFormat>(frame.format)});
   } catch (const std::runtime_error&) {
     pane_out.status = PaneStatus::Unavailable;
-    pane_out.unavailable_reason = "unsupported color metadata";
-    pane_out.pane_label = pane_display_label(pane_out);
     return;
   }
   pane_out.status = PaneStatus::Ok;
@@ -302,7 +274,6 @@ void qualify_pane(const AVFrame& frame, PaneVectorscope& pane_out) {
   } else {
     pane_out.plot_transfer = PanePlotTransfer::SdrDerivedPq;
   }
-  pane_out.pane_label = pane_display_label(pane_out);
 }
 
 void accumulate_bounds_row_scan(const AVFrame& frame, const float sdr_white_nits, const SampleBounds& bounds, PaneVectorscope& out, const int force_row_workers) {
@@ -379,13 +350,6 @@ void compute_vectorscope_data(const AVFrame& left, const AVFrame& right, const C
   accumulate_pane_vectorscope_optimized(left, horizon, fit, left_content_w, left_content_h, out.left, sdr_white_nits);
   const WaveformHorizon right_horizon = shared_waveform_horizon(right.width, right.height, roi_x, roi_y, roi_w, roi_h);
   accumulate_pane_vectorscope_optimized(right, right_horizon, fit, right_content_w, right_content_h, out.right, sdr_white_nits);
-}
-
-std::string build_window_title_suffix(const VectorscopeData& data) {
-  char buf[160];
-  std::snprintf(buf, sizeof(buf), "L: %s (%llu px) / R: %s (%llu px)", data.left.pane_label.c_str(), static_cast<unsigned long long>(data.left.valid_total), data.right.pane_label.c_str(),
-                static_cast<unsigned long long>(data.right.valid_total));
-  return buf;
 }
 
 }  // namespace hdr_vectorscope

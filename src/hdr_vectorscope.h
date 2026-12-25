@@ -4,7 +4,6 @@
 #include "hdr_luminance_waveform.h"
 #include <array>
 #include <cstdint>
-#include <string>
 #include <vector>
 
 extern "C" {
@@ -37,10 +36,6 @@ struct PaneVectorscope {
   uint64_t valid_total{0};
   PaneStatus status{PaneStatus::Unavailable};
   PanePlotTransfer plot_transfer{PanePlotTransfer::NativePq};
-  AVColorTransferCharacteristic source_trc{AVCOL_TRC_UNSPECIFIED};
-  AVColorPrimaries source_primaries{AVCOL_PRI_UNSPECIFIED};
-  std::string unavailable_reason;
-  std::string pane_label;
 };
 
 struct VectorscopeData {
@@ -93,7 +88,5 @@ void release_vectorscope_row_workers();
 
 void compute_vectorscope_data(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y,
                               int roi_w, int roi_h, VectorscopeData& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
-
-std::string build_window_title_suffix(const VectorscopeData& data);
 
 }  // namespace hdr_vectorscope

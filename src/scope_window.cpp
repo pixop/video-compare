@@ -149,7 +149,8 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
       hdr_histogram_(native_hdr_mode && type == Type::Histogram ? std::make_unique<HdrHistogramPresentation>(hdr_options.histogram) : nullptr),
       hdr_vectorscope_(native_hdr_mode && type == Type::Vectorscope ? std::make_unique<HdrVectorscopePresentation>(hdr_options.vectorscope) : nullptr),
       color_mode_(color_mode),
-      filter_options_(filter_options) {
+      filter_options_(filter_options),
+      base_title_(std::string(get_scope_info(type).title) + (native_hdr_mode ? " (HDR)" : "")) {
   const int window_width = pane_width_ * 2;
   const int window_height = pane_height_;
 
@@ -181,12 +182,7 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
     initial_position_y = std::min(std::max(proposed_y, usable_bounds.y + margin_pixels), max_y);
   }
 
-  const auto& scope_info_title = get_scope_info(type_);
-  const char* window_title = scope_info_title.title;
-  base_title_ = window_title;
-  last_window_title_ = window_title;
-
-  window_ = static_cast<SDL_Window*>(sdl_check_ptr(SDL_CreateWindow(window_title, window_width, window_height, window_flags), "SDL_CreateWindow"));
+  window_ = static_cast<SDL_Window*>(sdl_check_ptr(SDL_CreateWindow(base_title_.c_str(), window_width, window_height, window_flags), "SDL_CreateWindow"));
   SDL_SetWindowPosition(window_, initial_position_x, initial_position_y);
 
   const SDL_PropertiesID renderer_properties = SDL_CreateProperties();
@@ -322,7 +318,7 @@ void ScopeWindow::ensure_graph(const AVFrame* left_frame, const AVFrame* right_f
                            right_frame->colorspace != right_input_.colorspace || right_frame->color_range != right_input_.range;
 
   // Trigger rebuild when ROI changes
-  const bool roi_changed = roi_enabled_local && (prev_roi_.x != roi_effective.x || prev_roi_.y != roi_effective.y || prev_roi_.w != roi_effective.w || prev_roi_.h != roi_effective.h);
+  const bool roi_changed = roi_enabled_local && prev_roi_ != roi_effective;
 
   must_reinitialize = must_reinitialize || roi_changed;
 
@@ -343,11 +339,6 @@ void ScopeWindow::ensure_graph(const AVFrame* left_frame, const AVFrame* right_f
   right_input_.colorspace = right_frame->colorspace;
   right_input_.range = right_frame->color_range;
   prev_roi_ = roi_enabled_local ? roi_effective : Roi{-1, -1, -1, -1};
-  {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    source_width_ = left_frame->width;
-    source_height_ = left_frame->height;
-  }
 
   const AVFilter* buffersrc = avfilter_get_by_name("buffer");
   const AVFilter* buffersink = avfilter_get_by_name("buffersink");
@@ -471,12 +462,6 @@ void ScopeWindow::clear_native_hdr_preview() {
   }
 }
 
-void ScopeWindow::set_native_hdr_preview_updating(const bool updating) {
-  if (auto* hdr = hdr_presentation()) {
-    hdr->set_updating(updating);
-  }
-}
-
 bool ScopeWindow::native_hdr_preview_retained() const {
   const auto* hdr = hdr_presentation();
   return hdr && hdr->has_preview();
@@ -584,42 +569,38 @@ bool ScopeWindow::prepare(const AVFrame* left_frame, const AVFrame* right_frame)
   return false;
 }
 
-void ScopeWindow::set_title(const std::string& title) {
-  if (title != last_window_title_) {
-    SDL_SetWindowTitle(window_, title.c_str());
-    last_window_title_ = title;
+void ScopeWindow::update_title(const Roi& roi, const int canvas_width, const int canvas_height) {
+  Roi region{};
+  if (roi.w > 0 && roi.h > 0) {
+    region = clamp_roi_to_frame(roi, canvas_width, canvas_height);
+    if (region.w == canvas_width && region.h == canvas_height) {
+      region = {};
+    }
+  }
+  if (region == title_roi_) {
+    return;
+  }
+
+  std::string title = base_title_;
+  if (region.w > 0 && region.h > 0) {
+    title += string_sprintf("   (%d,%d)-(%d,%d)", region.x, region.y, region.x + region.w - 1, region.y + region.h - 1);
+  }
+  if (SDL_SetWindowTitle(window_, title.c_str())) {
+    title_roi_ = region;
   }
 }
 
 void ScopeWindow::render() {
-  if (const auto* hdr = hdr_presentation()) {
-    set_title(hdr->title());
+  if (hdr_presentation()) {
     present_texture(nullptr);
     return;
   }
 
-  Roi roi_local;
   bool roi_enabled_local = false;
-  int source_width = 0;
-  int source_height = 0;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    roi_local = roi_;
     roi_enabled_local = roi_enabled_;
-    source_width = source_width_;
-    source_height = source_height_;
   }
-
-  // Update title (main thread only) when ROI is smaller than the full frame.
-  std::string title = base_title_;
-  if (roi_enabled_local && source_width > 0 && source_height > 0) {
-    const Roi effective_roi = clamp_roi_to_frame(roi_local, source_width, source_height);
-    const bool is_full = (effective_roi.w == source_width && effective_roi.h == source_height);
-    if (!is_full) {
-      title += string_sprintf("   (%d,%d)-(%d,%d)", effective_roi.x, effective_roi.y, effective_roi.x + effective_roi.w - 1, effective_roi.y + effective_roi.h - 1);
-    }
-  }
-  set_title(title);
 
   // Always clear/present to keep the window responsive.
   if (!roi_enabled_local) {
@@ -726,7 +707,8 @@ bool ScopeWindow::consume_refresh_request() {
   return refresh_requested_.exchange(false, std::memory_order_relaxed);
 }
 
-void ScopeWindow::set_roi(const Roi& roi) {
+void ScopeWindow::set_roi(const Roi& roi, const int canvas_width, const int canvas_height) {
+  update_title(roi, canvas_width, canvas_height);
   if (auto* hdr = hdr_presentation()) {
     hdr->set_visible(roi.w > 0 && roi.h > 0);
     return;

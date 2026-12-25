@@ -106,10 +106,10 @@ bool ScopeManager::request_toggle(ScopeWindow::Type type) {
   return true;
 }
 
-void ScopeManager::set_roi(const ScopeWindow::Roi& roi) {
+void ScopeManager::set_roi(const ScopeWindow::Roi& roi, const int canvas_width, const int canvas_height) {
   for (auto& window : windows_) {
     if (window) {
-      window->set_roi(roi);
+      window->set_roi(roi, canvas_width, canvas_height);
     }
   }
 }

@@ -186,10 +186,7 @@ class VideoCompare {
 
       bool operator==(const Sample& other) const {
         const bool same_frame_keys = left_frame_key == other.left_frame_key && right_frame_key == other.right_frame_key;
-        const bool same_roi = roi.x == other.roi.x && roi.y == other.roi.y && roi.w == other.roi.w && roi.h == other.roi.h;
-        const bool same_swap = swapped == other.swapped;
-
-        return same_frame_keys && same_roi && same_swap;
+        return same_frame_keys && roi == other.roi && swapped == other.swapped;
       }
     };
 

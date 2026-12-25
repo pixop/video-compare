@@ -24,6 +24,11 @@ Use `F1`, `F2` or `F3` to toggle a scope, or open it at startup with the corresp
 same scale. The vectorscope opens at 800×432 and the other scopes at 1024×256. An explicit
 `--scope-size` applies to all three.
 
+When zoom or pan limits the visible region, each scope title shows its top-left and
+bottom-right pixels in the same coordinates as SDR, for example
+`Waveform (HDR)   (100,50)-(599,349)`. Both endpoints are inclusive. At full frame
+the title is simply `Waveform (HDR)`.
+
 With `--hdr`, each options flag takes a colon-separated list of native `key=value` settings.
 The settings also apply when you open the scope later. For example, to inspect near-neutral
 chroma and compare highlights up to 1,000 nits, run

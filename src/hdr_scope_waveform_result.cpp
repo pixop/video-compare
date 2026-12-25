@@ -39,7 +39,7 @@ bool rasterize_native_hdr_waveform(const NativeHdrWaveformJob& job, NativeHdrWav
   }
   hdr_luminance_waveform::HstackLayout layout;
   if (!hdr_luminance_waveform::build_hstack_waveform_bitmap(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, roi_effective.x,
-                                                            roi_effective.y, roi_effective.w, roi_effective.h, job.pane_width, job.pane_height, out.rgb, layout, out.title_suffix, job.sdr_white_nits, job.waveform_options, &out.stats)) {
+                                                            roi_effective.y, roi_effective.w, roi_effective.h, job.pane_width, job.pane_height, out.rgb, layout, out.stats, job.sdr_white_nits, job.waveform_options)) {
     return false;
   }
   out.transfers = {{job.left.frame->color_trc, job.right.frame->color_trc}};
@@ -66,7 +66,6 @@ bool rasterize_native_hdr_histogram(const NativeHdrWaveformJob& job, NativeHdrHi
   out.percent_axis_ceiling = hdr_luminance_histogram::shared_percent_axis_ceiling(data);
   out.left_trc = hdr_metadata::is_native_comparison_transfer(job.left.frame->color_trc) ? job.left.frame->color_trc : AVCOL_TRC_UNSPECIFIED;
   out.right_trc = hdr_metadata::is_native_comparison_transfer(job.right.frame->color_trc) ? job.right.frame->color_trc : AVCOL_TRC_UNSPECIFIED;
-  out.title_suffix = hdr_luminance_histogram::build_window_title_suffix(out.left_trc, out.right_trc, data);
   out.width = job.pane_width * 2;
   out.height = job.pane_height;
   out.ok = true;
@@ -85,7 +84,6 @@ bool rasterize_native_hdr_vectorscope(const NativeHdrWaveformJob& job, NativeHdr
   out.vectorscope_data = std::make_unique<hdr_vectorscope::VectorscopeData>();
   hdr_vectorscope::compute_vectorscope_data(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, job.roi_x, job.roi_y,
                                             job.roi_w, job.roi_h, *out.vectorscope_data, job.sdr_white_nits);
-  out.title_suffix = hdr_vectorscope::build_window_title_suffix(*out.vectorscope_data);
   out.ok = true;
   return true;
 }

@@ -2,6 +2,7 @@
 #include "hdr_luminance_waveform.h"
 #include "hdr_luminance_waveform_slice.h"
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -93,15 +94,15 @@ int test_both_panes_fixed_same_scale() {
   right.fill_neutral_pq(4000.0F);
   std::vector<uint8_t> rgb;
   hdr_luminance_waveform::HstackLayout layout;
-  std::string title;
-  if (!hdr_luminance_waveform::build_hstack_waveform_bitmap(*left.frame, *right.frame, ConversionFit::Stretch, 64, 32, 64, 32, 0, 0, 64, 32, 128, 64, rgb, layout, title)) {
+  std::array<hdr_luminance_waveform::PaneStats, 2> stats;
+  if (!hdr_luminance_waveform::build_hstack_waveform_bitmap(*left.frame, *right.frame, ConversionFit::Stretch, 64, 32, 64, 32, 0, 0, 64, 32, 128, 64, rgb, layout, stats)) {
     return fail("hstack build");
   }
-  if (title.find("L peak=203") == std::string::npos || title.find("R peak=4000") == std::string::npos) {
-    return fail("title must label both pane peaks");
+  if (!stats[0].has_samples || !stats[1].has_samples || std::lround(stats[0].peak_nits) != 203 || std::lround(stats[1].peak_nits) != 4000) {
+    return fail("waveform must retain both pane peaks");
   }
-  if (title.find("0–10000 nits") == std::string::npos || title.find("trace every") == std::string::npos || title.find("full column peaks") == std::string::npos) {
-    return fail("title must state the axis range, trace stride and full column peaks");
+  if (stats[0].distribution_row_stride != 1 || stats[1].distribution_row_stride != 1) {
+    return fail("short waveforms should sample every row");
   }
   hdr_luminance_waveform::PanePlotParams params;
   params.plot_y = 4;
@@ -361,10 +362,10 @@ int test_hlg_peak_in_unsampled_batch_tail() {
   return EXIT_SUCCESS;
 }
 
-static int build_hstack_case(const AVFrame& left, const AVFrame& right, ConversionFit fit, int lcw, int lch, int rcw, int rch, int rx, int ry, int rw, int rh, int pw, int ph, std::vector<uint8_t>& rgb,
-                             std::string& title) {
+static int build_hstack_case(const AVFrame& left, const AVFrame& right, ConversionFit fit, int lcw, int lch, int rcw, int rch, int rx, int ry, int rw, int rh, int pw, int ph, std::vector<uint8_t>& rgb) {
   hdr_luminance_waveform::HstackLayout layout;
-  return hdr_luminance_waveform::build_hstack_waveform_bitmap(left, right, fit, lcw, lch, rcw, rch, rx, ry, rw, rh, pw, ph, rgb, layout, title);
+  std::array<hdr_luminance_waveform::PaneStats, 2> stats;
+  return hdr_luminance_waveform::build_hstack_waveform_bitmap(left, right, fit, lcw, lch, rcw, rch, rx, ry, rw, rh, pw, ph, rgb, layout, stats);
 }
 
 int test_row_slice_bitmap_parity() {
@@ -416,15 +417,14 @@ int test_row_slice_bitmap_parity() {
     }
 
     std::vector<uint8_t> reference;
-    std::string title;
     set_waveform_row_slices_env(0);
-      if (!build_hstack_case(*left.frame, *right.frame, sc.fit, sc.lcw, sc.lch, sc.rcw, sc.rch, sc.roi_x, sc.roi_y, sc.roi_w, sc.roi_h, sc.pane_w, sc.pane_h, reference, title)) {
+    if (!build_hstack_case(*left.frame, *right.frame, sc.fit, sc.lcw, sc.lch, sc.rcw, sc.rch, sc.roi_x, sc.roi_y, sc.roi_w, sc.roi_h, sc.pane_w, sc.pane_h, reference)) {
       return fail(std::string("slice parity reference build: ") + sc.name);
     }
     for (const int slices : {2, 4, 8}) {
       std::vector<uint8_t> candidate;
       set_waveform_row_slices_env(slices);
-      if (!build_hstack_case(*left.frame, *right.frame, sc.fit, sc.lcw, sc.lch, sc.rcw, sc.rch, sc.roi_x, sc.roi_y, sc.roi_w, sc.roi_h, sc.pane_w, sc.pane_h, candidate, title)) {
+      if (!build_hstack_case(*left.frame, *right.frame, sc.fit, sc.lcw, sc.lch, sc.rcw, sc.rch, sc.roi_x, sc.roi_y, sc.roi_w, sc.roi_h, sc.pane_w, sc.pane_h, candidate)) {
         return fail(std::string("slice parity build: ") + sc.name);
       }
       if (!bitmaps_equal(reference, candidate)) {
@@ -444,9 +444,9 @@ int test_mixed_transfer_panes() {
   constexpr int pane_w = 128, pane_h = 256;
   std::vector<uint8_t> rgb;
   hdr_luminance_waveform::HstackLayout layout;
-  std::string title;
+  std::array<hdr_luminance_waveform::PaneStats, 2> stats;
   const auto build = [&](const AVFrame& l, const AVFrame& r) {
-    return hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, 32, 32, 32, 32, 0, 0, 32, 32, pane_w, pane_h, rgb, layout, title);
+    return hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, 32, 32, 32, 32, 0, 0, 32, 32, pane_w, pane_h, rgb, layout, stats);
   };
   const auto peak_row = [&](int pane_x) {
     for (int y = 0; y < pane_h; ++y) {
@@ -457,13 +457,11 @@ int test_mixed_transfer_panes() {
     }
     return -1;
   };
-  if (!build(*pq.frame, *hlg.frame) || title.find("L PQ / R HLG") == std::string::npos ||
-      peak_row(0) < 0 || peak_row(pane_w) < 0 || std::abs(peak_row(0) - peak_row(pane_w)) > 1) {
+  if (!build(*pq.frame, *hlg.frame) || peak_row(0) < 0 || peak_row(pane_w) < 0 || std::abs(peak_row(0) - peak_row(pane_w)) > 1) {
     return fail("matched mixed-transfer planes should align on one waveform scale");
   }
   pq.fill_neutral_pq(228.0F);
-  if (!build(*hlg.frame, *pq.frame) || title.find("L HLG / R PQ") == std::string::npos ||
-      peak_row(0) < 0 || peak_row(pane_w) < 0 || peak_row(pane_w) >= peak_row(0)) {
+  if (!build(*hlg.frame, *pq.frame) || peak_row(0) < 0 || peak_row(pane_w) < 0 || peak_row(pane_w) >= peak_row(0)) {
     return fail("a brighter PQ patch should plot higher, also after changing sides");
   }
   return EXIT_SUCCESS;
@@ -476,15 +474,15 @@ int test_sdr_pane_nits() {
   pq.fill_neutral_pq(38.46F);
   std::vector<uint8_t> rgb;
   hdr_luminance_waveform::HstackLayout layout;
-  std::string title;
+  std::array<hdr_luminance_waveform::PaneStats, 2> stats;
   const auto render = [&](const float white) {
     return hdr_luminance_waveform::build_hstack_waveform_bitmap(*sdr.frame, *pq.frame, ConversionFit::Stretch, 32, 32, 32, 32,
-                                                                0, 0, 32, 32, 128, 256, rgb, layout, title, white);
+                                                                0, 0, 32, 32, 128, 256, rgb, layout, stats, white);
   };
-  if (!render(203.0F) || title.find("L SDR BT.709 / R PQ") == std::string::npos || title.find("L peak=38 R peak=38") == std::string::npos) {
+  if (!render(203.0F) || std::lround(stats[0].peak_nits) != 38 || std::lround(stats[1].peak_nits) != 38) {
     return fail("SDR/PQ waveform must share the selected 203-nit reference");
   }
-  if (!render(100.0F) || title.find("L peak=19 R peak=38") == std::string::npos) {
+  if (!render(100.0F) || std::lround(stats[0].peak_nits) != 19 || std::lround(stats[1].peak_nits) != 38) {
     return fail("changing SDR white must move only the SDR waveform");
   }
   return EXIT_SUCCESS;
@@ -497,8 +495,8 @@ int test_invalid_transfer() {
   right.fill_neutral_pq(100.0F);
   std::vector<uint8_t> rgb;
   hdr_luminance_waveform::HstackLayout layout;
-  std::string title;
-  if (hdr_luminance_waveform::build_hstack_waveform_bitmap(*left.frame, *right.frame, ConversionFit::Stretch, 16, 16, 16, 16, 0, 0, 16, 16, 64, 32, rgb, layout, title)) {
+  std::array<hdr_luminance_waveform::PaneStats, 2> stats;
+  if (hdr_luminance_waveform::build_hstack_waveform_bitmap(*left.frame, *right.frame, ConversionFit::Stretch, 16, 16, 16, 16, 0, 0, 16, 16, 64, 32, rgb, layout, stats)) {
     return fail("invalid transfer must fail closed");
   }
   return EXIT_SUCCESS;
@@ -533,7 +531,7 @@ int bench_4k_if_requested() {
   } sizes[] = {{1920, 1080, "1920x1080"}, {3840, 2160, "3840x2160"}};
   std::vector<uint8_t> rgb;
   hdr_luminance_waveform::HstackLayout layout;
-  std::string title;
+  std::array<hdr_luminance_waveform::PaneStats, 2> stats;
   constexpr int kRuns = 7;
   for (const auto& size : sizes) {
     FrameHolder pq_left = make_frame(size.w, size.h, AVCOL_TRC_SMPTE2084);
@@ -543,13 +541,13 @@ int bench_4k_if_requested() {
     auto run_with_slices = [&](const AVFrame& l, const AVFrame& r, const char* tag, const int slices) {
       set_waveform_row_slices_env(slices);
       for (int i = 0; i < 2; ++i) {
-        hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, size.w, size.h, size.w, size.h, 0, 0, size.w, size.h, 512, 128, rgb, layout, title);
+        hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, size.w, size.h, size.w, size.h, 0, 0, size.w, size.h, 512, 128, rgb, layout, stats);
       }
       std::vector<double> samples;
       samples.reserve(kRuns);
       for (int i = 0; i < kRuns; ++i) {
         const auto t0 = std::chrono::steady_clock::now();
-        hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, size.w, size.h, size.w, size.h, 0, 0, size.w, size.h, 512, 128, rgb, layout, title);
+        hdr_luminance_waveform::build_hstack_waveform_bitmap(l, r, ConversionFit::Stretch, size.w, size.h, size.w, size.h, 0, 0, size.w, size.h, 512, 128, rgb, layout, stats);
         const auto t1 = std::chrono::steady_clock::now();
         samples.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
       }

@@ -73,25 +73,19 @@ class Presentation {
  public:
   virtual ~Presentation() = default;
   virtual void clear_preview() = 0;
-  void set_updating(bool updating);
   void set_visible(bool visible);
   void request_repaint() { needs_repaint_ = true; }
   bool needs_repaint() const { return needs_repaint_; }
   bool has_preview() const { return valid_; }
-  std::string title() const;
   void present(SDL_Renderer* renderer, int drawable_w, int drawable_h);
 
  protected:
-  explicit Presentation(const char* name) : name_(name) {}
-  void set_preview(bool valid, std::string suffix);
+  void set_preview(bool valid);
 
  private:
   virtual void draw(Canvas& canvas) = 0;
-  const char* name_;
-  std::string suffix_;
   Canvas canvas_;
   bool valid_{false};
-  bool updating_{false};
   bool visible_{false};
   bool needs_repaint_{true};
 };
@@ -99,16 +93,15 @@ class Presentation {
 template <typename Result>
 class Preview : public Presentation {
  public:
-  using Presentation::Presentation;
   void apply(Result&& result) {
     if (result.ok) {
       result_ = std::move(result);
-      set_preview(true, std::move(result_.title_suffix));
+      set_preview(true);
     }
   }
   void clear_preview() override {
     result_ = {};
-    set_preview(false, {});
+    set_preview(false);
   }
 
  protected:

@@ -1263,7 +1263,7 @@ void VideoCompare::compare() {
         }
       }
 
-      scope_manager_->set_roi(scope_window_roi);
+      scope_manager_->set_roi(scope_window_roi, static_cast<int>(canvas_width_), static_cast<int>(canvas_height_));
       sync_native_hdr_scope_view(scope_window_roi);
       scope_manager_->reconcile();
       if (scope_manager_->has_fatal_error()) {

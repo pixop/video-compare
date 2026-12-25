@@ -8,10 +8,6 @@
 #include <chrono>
 #include <utility>
 
-bool ScopeManager::NativeHdrWaveformSlot::scope_busy_locked() const {
-  return pending_ != nullptr || in_flight_;
-}
-
 bool ScopeManager::native_hdr_scope_window_open() const {
   const size_t waveform_idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
   const size_t histogram_idx = ScopeWindow::index(ScopeWindow::Type::Histogram);
@@ -31,29 +27,6 @@ uint8_t ScopeManager::native_hdr_scope_output_mask() const {
     mask |= hdr_scope_job::kNativeHdrOutputVectorscope;
   }
   return mask;
-}
-
-void ScopeManager::update_native_hdr_updating_flag() {
-  if (!native_hdr_slot_) {
-    return;
-  }
-  bool busy = false;
-  {
-    std::lock_guard<std::mutex> lk(native_hdr_slot_->mutex_);
-    busy = native_hdr_slot_->scope_busy_locked();
-  }
-  const size_t waveform_idx = ScopeWindow::index(ScopeWindow::Type::Waveform);
-  const size_t histogram_idx = ScopeWindow::index(ScopeWindow::Type::Histogram);
-  const size_t vectorscope_idx = ScopeWindow::index(ScopeWindow::Type::Vectorscope);
-  if (windows_[waveform_idx]) {
-    windows_[waveform_idx]->set_native_hdr_preview_updating(busy);
-  }
-  if (windows_[histogram_idx]) {
-    windows_[histogram_idx]->set_native_hdr_preview_updating(busy);
-  }
-  if (windows_[vectorscope_idx]) {
-    windows_[vectorscope_idx]->set_native_hdr_preview_updating(busy);
-  }
 }
 
 void ScopeManager::clear_native_hdr_waveform_preview() {
@@ -83,7 +56,6 @@ void ScopeManager::invalidate_native_hdr_work_without_clearing_previews() {
     native_hdr_slot_->completed_ = hdr_scope_job::NativeHdrScopeCompleted{};
     native_hdr_slot_->completed_ready_ = false;
   }
-  update_native_hdr_updating_flag();
 }
 
 void ScopeManager::bump_native_hdr_waveform_epoch() {
@@ -170,7 +142,6 @@ void ScopeManager::native_hdr_waveform_worker_main() {
         break;
       }
       job = std::move(slot->pending_);
-      slot->in_flight_ = true;
     }
     if (!job) {
       continue;
@@ -186,7 +157,6 @@ void ScopeManager::native_hdr_waveform_worker_main() {
       {
         std::lock_guard<std::mutex> lk(slot->mutex_);
         slot->stop_ = true;
-        slot->in_flight_ = false;
       }
       slot->cv_.notify_all();
       break;
@@ -219,7 +189,6 @@ void ScopeManager::native_hdr_waveform_worker_main() {
 
     {
       std::lock_guard<std::mutex> lk(slot->mutex_);
-      slot->in_flight_ = false;
       const uint64_t live_epoch = native_hdr_epoch_.load(std::memory_order_relaxed);
       if (hdr_scope_job::should_publish_native_hdr_result(job_epoch, live_epoch, any_ok)) {
         slot->completed_ = std::move(result);
@@ -278,7 +247,6 @@ bool ScopeManager::submit_native_hdr_waveform_async(const AVFrame* left, const A
     slot->pending_ = std::move(job);
   }
   slot->cv_.notify_all();
-  update_native_hdr_updating_flag();
   return true;
 }
 
@@ -314,7 +282,6 @@ bool ScopeManager::poll_native_hdr_waveform_ready(const std::string& expected_le
   ScopeWindow* histogram_window = windows_[histogram_idx].get();
   ScopeWindow* vectorscope_window = windows_[vectorscope_idx].get();
   if (!waveform_window && !histogram_window && !vectorscope_window) {
-    update_native_hdr_updating_flag();
     return false;
   }
 
@@ -360,6 +327,5 @@ bool ScopeManager::poll_native_hdr_waveform_ready(const std::string& expected_le
       native_hdr_last_applied_seq_ = applied_seq;
     }
   }
-  update_native_hdr_updating_flag();
   return applied;
 }

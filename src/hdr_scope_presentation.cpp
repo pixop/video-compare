@@ -128,17 +128,9 @@ bool TickSpace::reserve(int start, int size, int gap) {
   return true;
 }
 
-void Presentation::set_preview(bool valid, std::string suffix) {
+void Presentation::set_preview(bool valid) {
   valid_ = valid;
-  suffix_ = std::move(suffix);
   request_repaint();
-}
-
-void Presentation::set_updating(bool updating) {
-  if (updating_ != updating) {
-    updating_ = updating;
-    request_repaint();
-  }
 }
 
 void Presentation::set_visible(bool visible) {
@@ -146,14 +138,6 @@ void Presentation::set_visible(bool visible) {
     visible_ = visible;
     request_repaint();
   }
-}
-
-std::string Presentation::title() const {
-  std::string title = name_;
-  if (!suffix_.empty()) {
-    title += " — " + suffix_;
-  }
-  return updating_ ? title + " [updating]" : title;
 }
 
 void Presentation::present(SDL_Renderer* renderer, int drawable_w, int drawable_h) {
