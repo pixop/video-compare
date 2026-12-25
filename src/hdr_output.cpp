@@ -81,12 +81,8 @@ std::string format_native_hdr_output(const NativeHdrStatus& status, const Native
   }
 
   const char* backend = native_hdr_backend_label(status.renderer_name);
-  std::string message = string_sprintf("[OUTPUT] Native HDR %s (%s, linear scRGB, FP16)", previous ? "restored" : "active", backend ? backend : status.renderer_name.c_str());
-  message += status.hdr_headroom > 0.0F ? string_sprintf("\n[OUTPUT] HDR headroom: %.1f× SDR white", status.hdr_headroom) : "\n[OUTPUT] HDR headroom unavailable";
-  if (!previous) {
-    message += "\n[OUTPUT] FFmpeg tone mapping disabled";
-  }
-  return message;
+  const std::string headroom = status.hdr_headroom > 0.0F ? string_sprintf("%.1f× SDR white", status.hdr_headroom) : "headroom unavailable";
+  return string_sprintf("[OUTPUT] Native HDR %s (%s, %s)", previous ? "restored" : "active", backend ? backend : status.renderer_name.c_str(), headroom.c_str());
 }
 
 }  // namespace hdr_output

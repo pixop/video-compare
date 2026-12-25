@@ -851,6 +851,8 @@ void Display::print_verbose_info() {
   std::cout << "SDL video px format:   " << stringify_format_and_bpp(video_pixel_format) << std::endl;
 
   if (native_hdr_) {
+    std::cout << "HDR video texture:     linear scRGB, FP16" << std::endl;
+    std::cout << "FFmpeg tone mapping:   disabled" << std::endl;
     std::cout << "SDR reference white:   " << sdr_white_nits_ << " nits" << std::endl;
     std::cout << "scRGB content scale:   " << scrgb_content_white_nits_ << " nits = 1.0" << std::endl;
     std::cout << "SDL SDR white level:   " << native_hdr_status_.sdl_sdr_white_level << std::endl;
