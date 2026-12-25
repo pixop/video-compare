@@ -70,11 +70,17 @@ inline void project_rgb48_native(const uint16_t r, const uint16_t g, const uint1
   index_out = projection::rgb48_native_flat_index(r, g, b);
 }
 
+// Match the SDR planar RGB vectorscope. B′ increases rightward and R′ upward.
+inline int blue_red_index(uint16_t r, uint16_t b) {
+  const auto bin = [](int code) { return (code * (kGridSize - 1) + 32767) / 65535; };
+  return bin(b) + kGridSize * bin(r);
+}
+
 inline void project_rgb48_sdr_derived(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits, const AVColorPrimaries primaries,
-                                      int& index_out) {
+                                      int& index_out, bool rgb_axes = false) {
   const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, primaries);
   const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
-  project_rgb48_native(pq[0], pq[1], pq[2], index_out);
+  index_out = rgb_axes ? blue_red_index(pq[0], pq[2]) : projection::rgb48_native_flat_index(pq[0], pq[1], pq[2]);
 }
 
 void increment_bins_scalar(PaneVectorscope& out, const int index) {
@@ -116,6 +122,7 @@ struct RowAccumContext {
   int bounds_x0{0};
   int bounds_x1{0};
   PaneAccumMode mode{PaneAccumMode::NativeDirect};
+  bool rgb_axes{false};
   AVColorTransferCharacteristic trc{AVCOL_TRC_UNSPECIFIED};
   AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
@@ -129,8 +136,12 @@ void accumulate_row_range(const RowAccumContext& ctx, const int sy0, const int s
       for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
         const uint16_t* pixel = row + x * 3;
         int index = 0;
-        project_rgb48_sdr_derived(pixel[0], pixel[1], pixel[2], ctx.trc, ctx.sdr_white_nits, ctx.primaries, index);
+        project_rgb48_sdr_derived(pixel[0], pixel[1], pixel[2], ctx.trc, ctx.sdr_white_nits, ctx.primaries, index, ctx.rgb_axes);
         ++out.bins[static_cast<size_t>(index)];
+      }
+    } else if (ctx.rgb_axes) {
+      for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
+        ++out.bins[blue_red_index(row[3 * x], row[3 * x + 2])];
       }
     } else {
       alignas(32) int indices[kProjectionBatchSize];
@@ -276,7 +287,7 @@ void qualify_pane(const AVFrame& frame, PaneVectorscope& pane_out) {
   }
 }
 
-void accumulate_bounds_row_scan(const AVFrame& frame, const float sdr_white_nits, const SampleBounds& bounds, PaneVectorscope& out, const int force_row_workers) {
+void accumulate_bounds_row_scan(const AVFrame& frame, const float sdr_white_nits, const SampleBounds& bounds, PaneVectorscope& out, const int force_row_workers, bool rgb_axes = false) {
   std::array<uint8_t, 4>& submitter_slots = vectorscope_dispatch_slots();
   submitter_slots.fill(0);
   if (!bounds.valid || frame.data[0] == nullptr || out.status != PaneStatus::Ok) {
@@ -288,6 +299,7 @@ void accumulate_bounds_row_scan(const AVFrame& frame, const float sdr_white_nits
   ctx.bounds_x0 = bounds.x0;
   ctx.bounds_x1 = bounds.x1;
   ctx.mode = pane_accum_mode(out);
+  ctx.rgb_axes = rgb_axes;
   ctx.trc = frame.color_trc;
   ctx.primaries = frame.color_primaries;
   ctx.sdr_white_nits = sdr_white_nits;
@@ -345,11 +357,16 @@ void release_vectorscope_row_workers() {
 }
 
 void compute_vectorscope_data(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w, const int right_content_h,
-                              const int roi_x, const int roi_y, const int roi_w, const int roi_h, VectorscopeData& out, const float sdr_white_nits) {
-  const WaveformHorizon horizon = shared_waveform_horizon(left.width, left.height, roi_x, roi_y, roi_w, roi_h);
-  accumulate_pane_vectorscope_optimized(left, horizon, fit, left_content_w, left_content_h, out.left, sdr_white_nits);
-  const WaveformHorizon right_horizon = shared_waveform_horizon(right.width, right.height, roi_x, roi_y, roi_w, roi_h);
-  accumulate_pane_vectorscope_optimized(right, right_horizon, fit, right_content_w, right_content_h, out.right, sdr_white_nits);
+                              const int roi_x, const int roi_y, const int roi_w, const int roi_h, VectorscopeData& out, const float sdr_white_nits, ScopeColorMode mode) {
+  out.rgb_axes = mode == ScopeColorMode::Rgb;
+  const auto scan = [&](const AVFrame& frame, int content_w, int content_h, PaneVectorscope& pane) {
+    qualify_pane(frame, pane);
+    const auto horizon = shared_waveform_horizon(frame.width, frame.height, roi_x, roi_y, roi_w, roi_h);
+    const auto bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
+    accumulate_bounds_row_scan(frame, sdr_white_nits, bounds, pane, 0, out.rgb_axes);
+  };
+  scan(left, left_content_w, left_content_h, out.left);
+  scan(right, right_content_w, right_content_h, out.right);
 }
 
 }  // namespace hdr_vectorscope

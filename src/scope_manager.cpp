@@ -17,22 +17,22 @@ static const std::string& get_scope_filter_options(const ScopesConfig& config, c
   return config.histogram_options;
 }
 
-static ScopeColorMode get_scope_color_mode(const ScopesConfig& config, const ScopeWindow::Type type) {
+static ScopeColorMode get_scope_color_mode(const ScopeColorModes& modes, const ScopeWindow::Type type) {
   switch (type) {
     case ScopeWindow::Type::Histogram:
-      return config.color_modes.histogram;
+      return modes.histogram;
     case ScopeWindow::Type::Vectorscope:
-      return config.color_modes.vectorscope;
+      return modes.vectorscope;
     case ScopeWindow::Type::Waveform:
-      return config.color_modes.waveform;
+      return modes.waveform;
   }
-  return config.color_modes.histogram;
+  return modes.histogram;
 }
 
 static std::unique_ptr<ScopeWindow> make_scope_window(const ScopesConfig& config, bool use_10_bpc, int display_number, ScopeWindow::Type type, bool native_hdr) {
   const bool square_panes = native_hdr && type == ScopeWindow::Type::Vectorscope && !config.size_explicit;
   return std::make_unique<ScopeWindow>(type, square_panes ? 400 : config.width / 2, square_panes ? 432 : config.height, config.always_on_top, display_number, use_10_bpc,
-                                       get_scope_color_mode(config, type), get_scope_filter_options(config, type), native_hdr, config.hdr);
+                                       get_scope_color_mode(native_hdr ? config.hdr.color_modes : config.sdr_color_modes, type), get_scope_filter_options(config, type), native_hdr, config.hdr);
 }
 
 ScopeManager::ScopeManager(const ScopesConfig& config, const bool use_10_bpc, const int display_number, const bool native_hdr)

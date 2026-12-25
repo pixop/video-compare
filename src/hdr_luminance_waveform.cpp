@@ -18,8 +18,6 @@ int pq_spaced_plot_y_impl(float nits, int plot_y, int plot_h, float pq_scale = 1
 
 namespace {
 
-constexpr int kMaxDistributionRows = 540;
-
 struct IsectRect {
   int x, y, w, h;
 };

@@ -1,5 +1,6 @@
 #include "hdr_scope_presentation.h"
 #include "font_selection.h"
+#include "hdr_scope_channels.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -98,6 +99,33 @@ void Canvas::centered(int side, const std::string& message, SDL_Color color) {
   if (width(message) + 2 * pad < pane_w && height - header_h > font_size) {
     text(message, side * pane_w + (pane_w - width(message)) / 2, (height + header_h) / 2, color);
   }
+}
+
+const std::array<SignalTick, 5>& signal_ticks(bool chroma) {
+  static constexpr std::array<SignalTick, 5> luma{{{0, "0"}, {1, "1"}, {0.5F, "0.5"}, {0.25F, "0.25"}, {0.75F, "0.75"}}};
+  static constexpr std::array<SignalTick, 5> diff{{{0, "−0.5"}, {1, "+0.5"}, {0.5F, "0"}, {0.25F, "−0.25"}, {0.75F, "+0.25"}}};
+  return chroma ? diff : luma;
+}
+
+const char* transfer_label(AVColorTransferCharacteristic trc, ScopeColorMode mode) {
+  return mode == ScopeColorMode::Yuv && hdr_color::is_sdr_comparison_transfer(trc) ? "SDR → PQ" : hdr_color::native_hdr_transfer_label(trc);
+}
+
+std::string channel_label(const hdr_scope_job::ChannelLayout& layout, bool compact) {
+  if (layout.mode == ScopeColorMode::Luminance) {
+    return compact ? "nits" : "Luminance (nits)";
+  }
+  const bool rgb = layout.mode == ScopeColorMode::Rgb;
+  const std::string name = layout.count() == 1 ? channel(layout, 0).name : rgb ? "RGB" : "Y′CbCr";
+  return compact ? name : name + (rgb ? " (nits)" : " (signal)");
+}
+
+SDL_Color channel_color(const hdr_scope_job::ChannelLayout& layout, int plot) {
+  if (layout.mode == ScopeColorMode::Luminance) {
+    return kBlue;
+  }
+  const auto color = channel(layout, plot);
+  return {color.r, color.g, color.b, 255};
 }
 
 std::string format_nits(int nits) {

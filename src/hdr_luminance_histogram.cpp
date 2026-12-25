@@ -151,11 +151,10 @@ struct BinLookup {
     if (key >= last.size()) {
       return 0;  // Sign bit set, including negative zero.
     }
-    int bin = last[key];
-    while (bin > 0 && nits < mins[bin]) {
-      --bin;
-    }
-    return bin;
+    // A bucket spans at most 1/32 of its lower bound. Adjacent positive
+    // PQ edges are over 3.64% apart, so at most one edge can lie inside.
+    const int bin = last[key];
+    return bin - (nits < mins[bin]);
   }
 };
 
@@ -355,6 +354,11 @@ std::array<uint8_t, 4>& histogram_dispatch_slots() {
 
 const std::array<uint8_t, 4>& last_histogram_dispatch_slots() {
   return histogram_dispatch_slots();
+}
+
+RowWorkers* workers_for_scope_scan(int rows, int width) {
+  const int count = effective_histogram_row_workers(rows, width, 0);
+  return count > 1 ? &histogram_row_workers(count) : nullptr;
 }
 
 void release_histogram_row_workers() {

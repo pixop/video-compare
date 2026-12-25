@@ -642,12 +642,12 @@ int main(int argc, char** argv) {
          {"histogram-window", {"--histogram-window"}, "open always-on-top histogram scopes window", 0},
          {"vectorscope-window", {"--vectorscope-window"}, "open always-on-top vectorscope scopes window", 0},
          {"waveform-window", {"--waveform-window"}, "open always-on-top waveform scopes window", 0},
-         {"histogram-options", {"--histogram-options"}, "SDR FFmpeg histogram options (e.g. 'display_mode=parade'). With --hdr: levels_mode=linear|logarithmic:max_nits=100..10000:graticule=white|none", 1},
+         {"histogram-options", {"--histogram-options"}, "SDR FFmpeg histogram options (e.g. 'display_mode=parade'). With --hdr: levels_mode=linear|logarithmic:max_nits=100..10000 (except yuv):components=r|g|b (rgb) or y|cb|cr (yuv):graticule=white|none", 1},
          {"vectorscope-options", {"--vectorscope-options"}, "SDR FFmpeg vectorscope options (e.g. 'mode=color4:graticule=green'). With --hdr: graticule=color|white|none:targets=1|0:labels=1|0:zoom=1|2|4:intensity=0..1", 1},
-         {"waveform-options", {"--waveform-options"}, "SDR FFmpeg waveform options (e.g. 'display=stack:scale=ire'). With --hdr: max_nits=100..10000:intensity=0..1:graticule=white|none", 1},
+         {"waveform-options", {"--waveform-options"}, "SDR FFmpeg waveform options (e.g. 'display=stack:scale=ire'). With --hdr: max_nits=100..10000 (except yuv):components=r|g|b (rgb) or y|cb|cr (yuv):intensity=0..1:graticule=white|none", 1},
          {"scope-color-mode",
           {"--scope-color-mode"},
-          "SDR only: scope analysis of the displayed frame (not the source format) as [histogram][:vectorscope][:waveform], each 'rgb' or 'yuv' (default rgb:yuv:yuv; one value for all, empty keeps default, e.g. 'yuv', '::rgb')",
+          "scope channels: luminance, rgb or yuv. One mode for all or [histogram][:vectorscope][:waveform] (empty keeps default). Defaults: rgb:yuv:luminance (SDR), luminance:yuv:luminance (HDR). Vectorscope uses Cb/Cr for luminance or yuv, B/R for rgb",
           1},
          {"scope-size", {"--scope-size"}, "set initial scope window size as WxH (total width by height); default 1024x256 (HDR vectorscope 800x432)", 1},
          {"scope-notop", {"--scope-notop"}, "do not keep scope windows always on top", 0},
@@ -956,21 +956,20 @@ int main(int argc, char** argv) {
       if (args["waveform-options"]) {
         config.scopes.waveform_options = static_cast<const std::string&>(args["waveform-options"]);
       }
+      auto& modes = config.native_hdr ? config.scopes.hdr.color_modes : config.scopes.sdr_color_modes;
+      if (args["scope-color-mode"]) {
+        modes = parse_scope_color_modes(static_cast<const std::string&>(args["scope-color-mode"]), config.native_hdr);
+      }
       if (config.native_hdr) {
-        if (args["scope-color-mode"]) {
-          throw std::logic_error{"--scope-color-mode applies only to SDR scopes and cannot be used with --hdr"};
-        }
         if (args["histogram-options"]) {
-          config.scopes.hdr.histogram = hdr_scope::parse_histogram(config.scopes.histogram_options);
+          config.scopes.hdr.histogram = hdr_scope::parse_histogram(config.scopes.histogram_options, modes.histogram);
         }
         if (args["vectorscope-options"]) {
           config.scopes.hdr.vectorscope = hdr_scope::parse_vectorscope(config.scopes.vectorscope_options);
         }
         if (args["waveform-options"]) {
-          config.scopes.hdr.waveform = hdr_scope::parse_waveform(config.scopes.waveform_options);
+          config.scopes.hdr.waveform = hdr_scope::parse_waveform(config.scopes.waveform_options, modes.waveform);
         }
-      } else if (args["scope-color-mode"]) {
-        config.scopes.color_modes = parse_scope_color_modes(static_cast<const std::string&>(args["scope-color-mode"]));
       }
       if (args["scope-size"]) {
         const std::string scope_size_arg = args["scope-size"];

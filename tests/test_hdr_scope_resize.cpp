@@ -1,7 +1,7 @@
 #define SDL_MAIN_HANDLED
 #include "scope_window.h"
 #include "hdr_histogram_presentation.h"
-#include "hdr_scope_waveform_result.h"
+#include "hdr_scope_channels.h"
 #include "hdr_vectorscope.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
@@ -314,9 +314,59 @@ int count_pixels(const Surface& surface, SDL_Rect area, Match match) {
   return count;
 }
 
+void test_channel_views() {
+  using namespace hdr_scope_job;
+  for (auto mode : {ScopeColorMode::Rgb, ScopeColorMode::Yuv}) {
+    ScopeWindow histogram{ScopeWindow::Type::Histogram, 512, 256, false, 0, true, mode, "", true};
+    ScopeWindow waveform{ScopeWindow::Type::Waveform, 512, 256, false, 0, true, mode, "", true};
+    histogram.set_roi({0, 0, 320, 240}, 320, 240);
+    waveform.set_roi({0, 0, 320, 240}, 320, 240);
+    NativeHdrHistogramResult hist;
+    NativeHdrWaveformResult wave;
+    hist.ok = wave.ok = true;
+    const ChannelLayout layout{mode};
+    hist.channels = wave.channels = layout;
+    hist.histograms.resize(3);
+    for (auto& data : hist.histograms) {
+      data.left.bins[128] = data.left.valid_total = 10;
+      data.right = data.left;
+    }
+    wave.width = 1020;
+    wave.height = 256;
+    wave.rgb.resize(wave.width * wave.height * 3);
+    for (auto& stats : wave.stats) {
+      stats.has_samples = true;
+      stats.peak_rows.assign(wave.width / 2, 128);
+    }
+    histogram.apply_native_hdr_histogram_result(std::move(hist));
+    waveform.apply_native_hdr_waveform_result(std::move(wave));
+    for (int w : {1024, 801}) {
+      if (w != 1024) {
+        for (auto* scope : {&histogram, &waveform}) {
+          auto* window = SDL_GetWindowFromID(scope->window_id());
+          check(SDL_SetWindowSize(window, w, 256) && SDL_SyncWindow(window), "resize channel plots");
+        }
+        SDL_PumpEvents();
+      }
+      const auto bars = snapshot(histogram);
+      const auto traces = snapshot(waveform);
+      const int pane = bars->w / 2;
+      for (int side : {0, 1}) {
+        for (int c = 0; c < 3; ++c) {
+          const auto color = channel(layout, c);
+          const auto matches = [&](int r, int g, int b) { return r == color.r && g == color.g && b == color.b; };
+          check(count_pixels(bars, {side * pane + 90, 42 + c * 69, pane - 90, 42}, matches) > 20, "stacked histogram color and order");
+          const int x = side * pane + (c * pane) / 3;
+          check(count_pixels(traces, {x, 95, pane / 3, 80}, matches) > 25, "waveform parade color and order");
+        }
+      }
+    }
+  }
+}
+
 void test_vectorscope_options() {
   using namespace hdr_vectorscope;
-  const auto render = [](const char* spec) {
+  const auto render = [](const char* spec, bool rgb = false) {
     hdr_scope::Options options;
     options.vectorscope = hdr_scope::parse_vectorscope(spec);
     ScopeWindow scope{ScopeWindow::Type::Vectorscope, 400, 432, false, 0, true, ScopeColorMode::Yuv, "", true, options};
@@ -324,6 +374,7 @@ void test_vectorscope_options() {
     hdr_scope_job::NativeHdrVectorscopeResult result;
     result.ok = true;
     result.vectorscope_data = std::make_unique<VectorscopeData>();
+    result.vectorscope_data->rgb_axes = rgb;
     auto& pane = result.vectorscope_data->left;
     pane.status = PaneStatus::Ok;
     pane.bins[cb_cr_bins_to_flat_index(kNeutralBin + 16, kNeutralBin)] = 100;
@@ -338,6 +389,9 @@ void test_vectorscope_options() {
   const auto gray = [](int r, int g, int b) { return r > 20 && r == g && g == b; };
   const SDL_Rect plot{0, 28, 400, 404};
   const auto normal = render("zoom=1");
+  const auto rgb = render("zoom=1", true);
+  check(count_pixels(rgb, {0, 185, 25, 30}, red) > 20, "RGB red/yellow target on the B′=0 axis");
+  check(count_pixels(rgb, {235, 182, 25, 24}, gray) > 5, "RGB diagonal for B′=R′");
   const auto white = render("graticule=white");
   const auto no_labels = render("labels=0");
   const auto no_targets = render("targets=0");
@@ -400,13 +454,14 @@ void test_histogram_options() {
     ScopeWindow scope{ScopeWindow::Type::Histogram, 512, 256, false, 0, true, ScopeColorMode::Rgb, "", true, options};
     scope.set_roi({0, 0, 1024, 256}, 1024, 256);
     hdr_scope_job::NativeHdrHistogramResult result;
-    result.ok = result.histogram_data_valid = true;
+    result.ok = true;
+    result.histograms.resize(1);
     result.left_trc = result.right_trc = AVCOL_TRC_SMPTE2084;
-    auto& left = result.histogram_data.left;
+    auto& left = result.histograms.front().left;
     left.valid_total = 10000;
     left.bins[0] = 9999;
     left.bins[128] = 1;
-    auto& right = result.histogram_data.right;
+    auto& right = result.histograms.front().right;
     right = left;
     if (options.histogram.max_nits < 10000) {
       right.above_range = 1;
@@ -435,14 +490,14 @@ void test_histogram_resize_keeps_counts() {
   check(renderer != nullptr, "get histogram renderer");
   hdr_scope_job::NativeHdrHistogramResult result;
   result.ok = true;
-  result.histogram_data_valid = true;
+  result.histograms.resize(1);
   result.left_trc = AVCOL_TRC_SMPTE2084;
   result.right_trc = AVCOL_TRC_SMPTE2084;
   result.percent_axis_ceiling = 25.0F;
-  result.histogram_data.left.valid_total = 100;
-  result.histogram_data.left.bins[32] = 25;
-  result.histogram_data.right.valid_total = 100;
-  result.histogram_data.right.bins[48] = 10;
+  result.histograms.front().left.valid_total = 100;
+  result.histograms.front().left.bins[32] = 25;
+  result.histograms.front().right.valid_total = 100;
+  result.histograms.front().right.bins[48] = 10;
   scope.apply_native_hdr_histogram_result(std::move(result));
   scope.render();
   std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> before{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
@@ -485,6 +540,7 @@ int main() {
     test_histogram_resize_keeps_counts();
     test_vectorscope_resize_repaints_retained();
     test_vectorscope_options();
+    test_channel_views();
     test_histogram_options();
     test_waveform_peak_overlay();
     std::puts("test_hdr_scope_resize: OK");

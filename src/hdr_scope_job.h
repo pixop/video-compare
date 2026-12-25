@@ -48,8 +48,7 @@ struct NativeHdrWaveformJob {
   int pane_height{0};
   uint8_t output_mask{0};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
-  hdr_scope::WaveformOptions waveform_options;
-  int histogram_max_nits{hdr_scope::kMaxNits};
+  hdr_scope::Options options;
   FrameRef left;
   FrameRef right;
 };

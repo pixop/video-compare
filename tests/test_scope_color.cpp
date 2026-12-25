@@ -344,23 +344,28 @@ static bool blue_pixel(const int r, const int g, const int b) {
 
 static void test_parsing() {
   const ScopeColorModes defaults;
-  expect_modes("omitted option keeps histogram RGB and vectorscope/waveform YUV", defaults, ScopeColorMode::Rgb, ScopeColorMode::Yuv, ScopeColorMode::Yuv);
+  using Mode = ScopeColorMode;
+  expect_modes("SDR default", defaults, Mode::Rgb, Mode::Yuv, Mode::Luminance);
+  expect_modes("HDR default", scope_color_defaults(true), Mode::Luminance, Mode::Yuv, Mode::Luminance);
+  for (bool hdr : {false, true}) {
+    const auto histogram = hdr ? Mode::Luminance : Mode::Rgb;
+    expect_modes("single yuv applies to all scopes", parse_scope_color_modes("yuv", hdr), Mode::Yuv, Mode::Yuv, Mode::Yuv);
+    expect_modes("single rgb applies to all scopes", parse_scope_color_modes("rgb", hdr), Mode::Rgb, Mode::Rgb, Mode::Rgb);
+    expect_modes("luminance keeps chroma axes", parse_scope_color_modes("luminance", hdr), Mode::Luminance, Mode::Yuv, Mode::Luminance);
+    expect_modes("individual modes", parse_scope_color_modes("yuv:luminance:rgb", hdr), Mode::Yuv, Mode::Yuv, Mode::Rgb);
+    expect_modes("yuv::rgb overrides histogram and waveform", parse_scope_color_modes("yuv::rgb", hdr), Mode::Yuv, Mode::Yuv, Mode::Rgb);
+    expect_modes("rgb:yuv:rgb sets each scope", parse_scope_color_modes("rgb:yuv:rgb", hdr), Mode::Rgb, Mode::Yuv, Mode::Rgb);
+    expect_modes("::rgb overrides waveform only", parse_scope_color_modes("::rgb", hdr), histogram, Mode::Yuv, Mode::Rgb);
+    expect_modes("yuv:rgb overrides histogram and vectorscope", parse_scope_color_modes("yuv:rgb", hdr), Mode::Yuv, Mode::Rgb, Mode::Luminance);
+    expect_modes("trailing empty field keeps waveform default", parse_scope_color_modes("rgb:yuv:", hdr), Mode::Rgb, Mode::Yuv, Mode::Luminance);
+    expect_modes("leading empty field keeps histogram default", parse_scope_color_modes(":rgb", hdr), histogram, Mode::Rgb, Mode::Luminance);
+    expect_modes("empty fields keep every default", parse_scope_color_modes("::", hdr), histogram, Mode::Yuv, Mode::Luminance);
+  }
 
-  expect_modes("single yuv applies to all scopes", parse_scope_color_modes("yuv"), ScopeColorMode::Yuv, ScopeColorMode::Yuv, ScopeColorMode::Yuv);
-  expect_modes("single rgb applies to all scopes", parse_scope_color_modes("rgb"), ScopeColorMode::Rgb, ScopeColorMode::Rgb, ScopeColorMode::Rgb);
-
-  expect_modes("yuv::rgb overrides histogram and waveform", parse_scope_color_modes("yuv::rgb"), ScopeColorMode::Yuv, ScopeColorMode::Yuv, ScopeColorMode::Rgb);
-  expect_modes("rgb:yuv:rgb sets each scope", parse_scope_color_modes("rgb:yuv:rgb"), ScopeColorMode::Rgb, ScopeColorMode::Yuv, ScopeColorMode::Rgb);
-  expect_modes("::rgb overrides waveform only", parse_scope_color_modes("::rgb"), ScopeColorMode::Rgb, ScopeColorMode::Yuv, ScopeColorMode::Rgb);
-  expect_modes("yuv:rgb overrides histogram and vectorscope", parse_scope_color_modes("yuv:rgb"), ScopeColorMode::Yuv, ScopeColorMode::Rgb, ScopeColorMode::Yuv);
-  expect_modes("trailing empty field keeps waveform default", parse_scope_color_modes("rgb:yuv:"), ScopeColorMode::Rgb, ScopeColorMode::Yuv, ScopeColorMode::Yuv);
-  expect_modes("leading empty field keeps histogram default", parse_scope_color_modes(":rgb"), ScopeColorMode::Rgb, ScopeColorMode::Rgb, ScopeColorMode::Yuv);
-  expect_modes("empty fields keep every default", parse_scope_color_modes("::"), ScopeColorMode::Rgb, ScopeColorMode::Yuv, ScopeColorMode::Yuv);
-
-  expect_error("empty value is rejected", "", "Cannot parse scope color mode '' (valid options: rgb, yuv)");
-  expect_error("uppercase RGB is rejected", "RGB", "Cannot parse scope color mode 'RGB' (valid options: rgb, yuv)");
-  expect_error("uppercase YUV is rejected", "YUV", "Cannot parse scope color mode 'YUV' (valid options: rgb, yuv)");
-  expect_error("unknown positional value is rejected", "yuv:rgba", "Cannot parse scope color mode 'rgba' (valid options: rgb, yuv)");
+  expect_error("empty value is rejected", "", "Cannot parse scope color mode '' (valid options: luminance, rgb, yuv)");
+  expect_error("uppercase RGB is rejected", "RGB", "Cannot parse scope color mode 'RGB' (valid options: luminance, rgb, yuv)");
+  expect_error("uppercase YUV is rejected", "YUV", "Cannot parse scope color mode 'YUV' (valid options: luminance, rgb, yuv)");
+  expect_error("unknown positional value is rejected", "yuv:rgba", "Cannot parse scope color mode 'rgba' (valid options: luminance, rgb, yuv)");
   expect_error("four positions are rejected", "rgb:yuv:rgb:yuv", "Cannot parse scope color mode (expected at most 3 colon-separated values)");
   expect_error("trailing colon after three values is a fourth position", "rgb:yuv:rgb:", "Cannot parse scope color mode (expected at most 3 colon-separated values)");
 }
@@ -373,7 +378,9 @@ static void test_format_and_option_strings() {
 
   expect_eq("default histogram spec", scope_filter_spec("histogram", ScopeColorMode::Rgb, ""), "histogram");
   expect_eq("default vectorscope spec", scope_filter_spec("vectorscope", ScopeColorMode::Yuv, ""), "vectorscope");
-  expect_eq("default waveform spec stays luma-only", scope_filter_spec("waveform", ScopeColorMode::Yuv, ""), "waveform");
+  expect_eq("default waveform spec stays luma-only", scope_filter_spec("waveform", ScopeColorModes{}.waveform, ""), "waveform");
+  expect_eq("luminance histogram selects Y", scope_filter_spec("histogram", ScopeColorMode::Luminance, ""), "histogram=components=1");
+  expect_eq("luminance histogram keeps explicit components", scope_filter_spec("histogram", ScopeColorMode::Luminance, "c=2"), "histogram=c=2");
   expect_eq("RGB waveform shows all three channels", scope_filter_spec("waveform", ScopeColorMode::Rgb, ""), "waveform=components=7");
 
   const std::string histogram_options = "display_mode=parade:colors_mode=coloronblack:level_height=256:levels_mode=logarithmic";
@@ -388,7 +395,7 @@ static void test_format_and_option_strings() {
   expect_eq("explicit waveform components are kept for RGB", scope_filter_spec("waveform", ScopeColorMode::Rgb, waveform_options), "waveform=" + waveform_options);
   expect_eq("short component option is kept", scope_filter_spec("waveform", ScopeColorMode::Rgb, "c=1"), "waveform=c=1");
   expect_eq("RGB waveform appends components when absent", scope_filter_spec("waveform", ScopeColorMode::Rgb, "graticule=orange:intensity=0.1"), "waveform=graticule=orange:intensity=0.1:components=7");
-  expect_eq("YUV waveform does not append components", scope_filter_spec("waveform", ScopeColorMode::Yuv, "graticule=orange:intensity=0.1"), "waveform=graticule=orange:intensity=0.1");
+  expect_eq("explicit YUV waveform shows three planes", scope_filter_spec("waveform", ScopeColorMode::Yuv, "graticule=orange:intensity=0.1"), "waveform=graticule=orange:intensity=0.1:components=7");
 }
 
 static void test_graphs() {
@@ -397,6 +404,16 @@ static void test_graphs() {
   const Rgb blue{0, 0, 255};
   const Rgb black{0, 0, 0};
   const Rgb white{255, 255, 255};
+
+  for (bool ten_bit : {false, true}) {
+    const auto hist = run_scope("histogram", ScopeColorMode::Luminance, ten_bit, "", red);
+    const auto planes = run_scope("histogram", ScopeColorMode::Yuv, ten_bit, "", red);
+    expect(hist.height * 3 == planes.height && histogram_spike_x(hist, 0, 1) == histogram_spike_x(planes, 0, 3), "luminance histogram isolates Y at both bit depths");
+    const auto wave = run_scope("waveform", ScopeColorMode::Yuv, ten_bit, "", red);
+    const auto luma = run_scope("waveform", ScopeColorMode::Luminance, ten_bit, "", red);
+    expect(wave.height == luma.height * 3 && waveform_trace(wave, 0, 3).y == waveform_trace(luma, 0, 1).y, "YUV waveform includes the default luma trace");
+    expect(waveform_trace(wave, 2, 3).y < waveform_trace(wave, 1, 3).y, "red has higher Cr than Cb");
+  }
 
   const PackedFrame hist_rgb = run_scope("histogram", ScopeColorMode::Rgb, false, "", red);
   expect(hist_rgb.width == 256 && hist_rgb.height % 3 == 0, "8-bit RGB histogram is accepted and shows three components");
@@ -454,8 +471,8 @@ static void test_graphs() {
   expect(red_pixel(color4_rgb.r, color4_rgb.g, color4_rgb.b) && near(color4_rgb.x, 0, 8), "vectorscope mode=color4 colors the RGB dot");
   expect(red_pixel(color4_yuv.r, color4_yuv.g, color4_yuv.b) && color4_yuv.x > 40, "vectorscope options color the YUV dot without moving it to RGB");
 
-  const PackedFrame wave_yuv_black = run_scope("waveform", ScopeColorMode::Yuv, false, "", black);
-  const PackedFrame wave_yuv_white = run_scope("waveform", ScopeColorMode::Yuv, false, "", white);
+  const PackedFrame wave_yuv_black = run_scope("waveform", ScopeColorModes{}.waveform, false, "", black);
+  const PackedFrame wave_yuv_white = run_scope("waveform", ScopeColorModes{}.waveform, false, "", white);
   const Trace yuv_black = waveform_trace(wave_yuv_black, 0, 1);
   const Trace yuv_white = waveform_trace(wave_yuv_white, 0, 1);
   expect(wave_yuv_black.height == 256 && wave_yuv_white.height == 256, "default YUV waveform shows the single luma component");
@@ -485,8 +502,8 @@ static void test_graphs() {
   expect(red_pixel(red_10_r.r, red_10_r.g, red_10_r.b) && high_in_band(red_10_r.y, band_h_10), "10-bit RGB waveform R trace is at the top of its band");
   expect(green_pixel(red_10_g.r, red_10_g.g, red_10_g.b) && low_in_band(red_10_g.y, band_h_10) && blue_pixel(red_10_b.r, red_10_b.g, red_10_b.b) && low_in_band(red_10_b.y, band_h_10), "10-bit RGB waveform G and B traces stay low for red");
 
-  const PackedFrame wave_yuv_10 = run_scope("waveform", ScopeColorMode::Yuv, true, "", white);
-  expect(wave_yuv_10.height == 1024, "10-bit YUV waveform keeps the single luma component");
+  const PackedFrame wave_yuv_10 = run_scope("waveform", ScopeColorModes{}.waveform, true, "", white);
+  expect(wave_yuv_10.height == 1024, "10-bit default waveform keeps the single luma component");
 
   const PackedFrame wave_explicit = run_scope("waveform", ScopeColorMode::Rgb, false, "components=1", green);
   expect(wave_explicit.height == 256, "explicit waveform components=1 is not replaced");

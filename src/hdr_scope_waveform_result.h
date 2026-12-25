@@ -10,6 +10,14 @@
 
 namespace hdr_scope_job {
 
+struct ChannelLayout {
+  ScopeColorMode mode{ScopeColorMode::Luminance};
+  int component{hdr_scope::kAllComponents};
+
+  int count() const { return mode == ScopeColorMode::Luminance || component != hdr_scope::kAllComponents ? 1 : 3; }
+  int index(int plot) const { return component == hdr_scope::kAllComponents ? plot : component; }
+};
+
 struct NativeHdrWaveformResult {
   bool ok{false};
   uint64_t epoch{0};
@@ -17,6 +25,7 @@ struct NativeHdrWaveformResult {
   int64_t completed_at_us{0};
   std::string left_key;
   std::string right_key;
+  ChannelLayout channels;
   std::vector<uint8_t> rgb;
   int width{0};
   int height{0};
@@ -34,8 +43,8 @@ struct NativeHdrHistogramResult {
   int width{0};
   int height{0};
   float percent_axis_ceiling{100.0F};
-  hdr_luminance_histogram::HistogramData histogram_data{};
-  bool histogram_data_valid{false};
+  ChannelLayout channels;
+  std::vector<hdr_luminance_histogram::HistogramData> histograms;
   AVColorTransferCharacteristic left_trc{AVCOL_TRC_UNSPECIFIED};
   AVColorTransferCharacteristic right_trc{AVCOL_TRC_UNSPECIFIED};
 };

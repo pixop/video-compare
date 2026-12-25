@@ -132,6 +132,9 @@ int test_bin_boundaries() {
   const auto& mins = hdr_luminance_histogram::bin_min_nits_inclusive();
   for (int i = 0; i < hdr_luminance_histogram::kBinCount; ++i) {
     const long double expected = oracle_pq_to_nits(static_cast<long double>(i) / static_cast<long double>(hdr_luminance_histogram::kBinCount));
+    if (i > 0 && mins[i] <= mins[i - 1] * (1.0F + 1.0F / 32)) {
+      return fail("adjacent PQ edges must not fit in the same lookup bucket");
+    }
     if (mins[static_cast<size_t>(i)] != first_float_at_or_above(expected)) {
       return fail("bin min must be the first float at or above the exact PQ edge at " + std::to_string(i));
     }
@@ -267,19 +270,19 @@ int test_visible_range() {
     hdr_scope_job::NativeHdrWaveformJob job;
     job.roi_w = job.roi_h = size;
     job.left_content_w = job.left_content_h = job.right_content_w = job.right_content_h = size;
-    job.histogram_max_nits = 1000;
+    job.options.histogram.max_nits = 1000;
     hdr_scope_job::NativeHdrHistogramResult result;
     if (!hdr_scope_job::fill_frame_refs(job, left.frame, right.frame) || !hdr_scope_job::rasterize_native_hdr_histogram(job, result)) {
       return fail("histogram range job");
     }
-    const auto& data = result.histogram_data;
+    const auto& data = result.histograms.front();
     const auto total = static_cast<uint64_t>(size * size);
     if (data.left.valid_total != total || data.right.valid_total != total || data.left.above_range || data.left.bins[bin] != total ||
         data.right.above_range != total / 2 || data.right.bins[bin] != total / 2 || percent_of_valid(data.right.bins[bin], data.right.valid_total) != 50) {
       return fail("histogram range must retain all samples in its percentage denominator");
     }
-    job.histogram_max_nits = 10000;
-    if (!hdr_scope_job::rasterize_native_hdr_histogram(job, result) || data.right.above_range || data.right.bins[bin] != total) {
+    job.options.histogram.max_nits = 10000;
+    if (!hdr_scope_job::rasterize_native_hdr_histogram(job, result) || result.histograms.front().right.above_range || result.histograms.front().right.bins[bin] != total) {
       return fail("full histogram after a limited range");
     }
   }
@@ -756,8 +759,8 @@ int test_production_policy_dispatches_above_cutoff() {
   }
   hdr_scope_job::NativeHdrScopeCompleted completed;
   hdr_scope_job::compute_native_hdr_scope_job(job, completed);
-  if (!completed.histogram.ok || !completed.histogram.histogram_data_valid || !pane_histograms_equal(serial, completed.histogram.histogram_data.left) ||
-      !pane_histograms_equal(serial, completed.histogram.histogram_data.right) || !dispatch_slots_are(expect_slots)) {
+  if (!completed.histogram.ok || completed.histogram.histograms.empty() || !pane_histograms_equal(serial, completed.histogram.histograms.front().left) ||
+      !pane_histograms_equal(serial, completed.histogram.histograms.front().right) || !dispatch_slots_are(expect_slots)) {
     return fail("histogram scope job on a 512x512 ROI must match the serial scan and dispatch");
   }
   return EXIT_SUCCESS;

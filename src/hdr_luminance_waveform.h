@@ -13,6 +13,7 @@ extern "C" {
 
 namespace hdr_luminance_waveform {
 
+constexpr int kMaxDistributionRows = 540;
 constexpr float kFixedAxisMaxNits = hdr_scope::kMaxNits;
 
 // BT.2020 photometric Y in nits (PQ EOTF or HLG inverse OETF+OOTF @ 1000 nits peak).
@@ -45,6 +46,7 @@ struct PaneStats {
   bool has_samples{false};
   std::vector<int> peak_rows;  // Preserve single-column peaks when the view is scaled down.
   int distribution_row_stride{1};
+  float signal_max{0.0F};  // Y′, or signed chroma when a single chroma component is selected.
 };
 
 struct AxisTick {
@@ -70,7 +72,7 @@ struct PanePlotParams {
 void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, int pane_width, int pane_height, AVColorTransferCharacteristic trc,
                           std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits, const hdr_scope::WaveformOptions& options = {});
 
-// PQ-spaced plot row with exact fallback at bucket boundaries (tests).
+// PQ-spaced plot row with exact fallback at bucket boundaries.
 int pq_spaced_plot_row_lookup(float nits, int plot_y, int plot_h, int max_nits = hdr_scope::kMaxNits);
 
 // LUT max |error| vs exact at graticule ticks (tests).

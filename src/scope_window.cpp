@@ -434,7 +434,7 @@ void ScopeWindow::apply_native_hdr_waveform_result(hdr_scope_job::NativeHdrWavef
 }
 
 void ScopeWindow::apply_native_hdr_histogram_result(hdr_scope_job::NativeHdrHistogramResult&& result) {
-  if (hdr_histogram_ && result.histogram_data_valid) {
+  if (hdr_histogram_ && !result.histograms.empty()) {
     hdr_histogram_->apply(std::move(result));
   }
 }

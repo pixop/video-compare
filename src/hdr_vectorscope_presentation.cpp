@@ -49,14 +49,28 @@ void rings(Canvas& canvas, const Plot& plot) {
   }
 }
 
-void graticule(Canvas& canvas, const Plot& plot, const PaneVectorscope& pane, const VectorscopeOptions& options) {
+void rgb_grid(Canvas& canvas, const Plot& plot) {
+  const int left = plot.cx - plot.radius;
+  const int top = plot.cy - plot.radius;
+  for (int i = 0; i <= 4; ++i) {
+    const int d = i * plot.radius / 2;
+    const auto color = i % 2 == 0 ? kReference : kGrid;
+    canvas.fill(left + d, top, 1, 2 * plot.radius + 1, color);
+    canvas.fill(left, top + d, 2 * plot.radius + 1, 1, color);
+  }
+  SDL_SetRenderDrawColor(canvas.renderer, 80, 80, 80, 255);
+  SDL_RenderLine(canvas.renderer, left, plot.cy + plot.radius, plot.cx + plot.radius, top);
+}
+
+void graticule(Canvas& canvas, const Plot& plot, const PaneVectorscope& pane, const VectorscopeOptions& options, bool rgb) {
   if (options.graticule == Graticule::None || plot.radius < 4) {
     return;
   }
   const bool labels = options.labels && plot.radius >= 5 * canvas.font_size;
   if (labels) {
-    canvas.text("+Cr", plot.cx + canvas.pad, plot.cy - plot.radius + canvas.pad * 2, kMuted);
-    canvas.text("+Cb", plot.cx + plot.radius - canvas.width("+Cb") - canvas.pad, plot.cy - 2 * canvas.pad, kMuted);
+    canvas.text(rgb ? "R′" : "+Cr", plot.cx + canvas.pad, plot.cy - plot.radius + canvas.pad * 2, kMuted);
+    const auto* horizontal = rgb ? "B′" : "+Cb";
+    canvas.text(horizontal, plot.cx + plot.radius - canvas.width(horizontal) - canvas.pad, plot.cy - 2 * canvas.pad, kMuted);
   }
   if (!options.targets || pane.status != PaneStatus::Ok) {
     return;
@@ -70,8 +84,12 @@ void graticule(Canvas& canvas, const Plot& plot, const PaneVectorscope& pane, co
   const int line = std::max(1, canvas.font_size / 14);
   for (size_t i = 0; i < bars.size(); ++i) {
     const auto& bar = bars[i];
-    const int x = plot.x(bar.cb);
-    const int y = plot.y(bar.cr);
+    // On B′/R′ axes, red coincides with yellow and blue with cyan.
+    if (rgb && (i == 3 || i == 5)) {
+      continue;
+    }
+    const int x = plot.x(rgb ? bar.b / 65535.0F - 0.5F : bar.cb);
+    const int y = plot.y(rgb ? bar.r / 65535.0F - 0.5F : bar.cr);
     if (std::abs(x - plot.cx) > plot.radius || std::abs(y - plot.cy) > plot.radius) {
       continue;
     }
@@ -82,9 +100,13 @@ void graticule(Canvas& canvas, const Plot& plot, const PaneVectorscope& pane, co
       canvas.fill(x + sign * half, y - half, line, 2 * half + line, color);
     }
     if (labels) {
-      const int tw = canvas.width(bar.name);
-      const int tx = x > plot.cx ? x + half + canvas.pad : x - half - canvas.pad - tw;
-      canvas.text(bar.name, tx, y, color);
+      const char* text = rgb && i == 0 ? "R/Y" : rgb && i == 2 ? "B/C" : bar.name;
+      const int tw = canvas.width(text);
+      const int right = x + half + canvas.pad;
+      const int left = x - half - canvas.pad - tw;
+      const int tx = rgb ? (right + tw <= plot.cx + plot.radius ? right : left) : (x > plot.cx ? right : left);
+      const int ty = rgb ? std::max(plot.cy - plot.radius + canvas.pad, std::min(y, plot.cy + plot.radius - canvas.pad)) : y;
+      canvas.text(text, tx, ty, color);
     }
   }
 }
@@ -146,7 +168,7 @@ bool collect_density(const PaneVectorscope& pane, const Plot& plot, int pad, dou
   return visible < pane.valid_total;
 }
 
-void header(Canvas& canvas, int side, const PaneVectorscope& pane, const VectorscopeOptions& options, bool outside) {
+void header(Canvas& canvas, int side, const PaneVectorscope& pane, const VectorscopeOptions& options, bool outside, bool rgb) {
   if (pane.status == PaneStatus::Unavailable) {
     canvas.header(side, "Unavailable", "", {"", "", kMuted});
     return;
@@ -154,13 +176,17 @@ void header(Canvas& canvas, int side, const PaneVectorscope& pane, const Vectors
   const bool hlg = pane.plot_transfer == PanePlotTransfer::NativeHlg;
   const char* transfer = hlg ? "HLG" : pane.plot_transfer == PanePlotTransfer::SdrDerivedPq ? "SDR → PQ" : "PQ";
   const bool bars = options.targets && options.graticule != Graticule::None && options.zoom == 1;
-  const std::string detail = bars ? (hlg ? "75% bars" : "58% bars") : "Cb/Cr";
+  const std::string axes = rgb ? "B′/R′" : "Cb/Cr";
+  const std::string detail = bars ? std::string(rgb ? "B′/R′  " : "") + (hlg ? "75% bars" : "58% bars") : axes;
   const char* range = options.zoom == 1 ? "±0.5" : options.zoom == 2 ? "2×  ±0.25" : "4×  ±0.125";
+  if (rgb) {
+    range = options.zoom == 1 ? "0–1" : options.zoom == 2 ? "2×  0.25–0.75" : "4×  0.375–0.625";
+  }
   std::string compact = std::to_string(options.zoom) + "×";
   if (outside) {
     compact += "  Off scale";
   }
-  canvas.header(side, transfer, detail, {outside ? std::string(range) + "  Off scale" : range, compact, kMuted, outside});
+  canvas.header(side, transfer, detail, {outside ? std::string(range) + "  Off scale" : range, compact, kMuted, outside}, rgb ? axes : "");
 }
 }  // namespace
 
@@ -179,11 +205,15 @@ void HdrVectorscopePresentation::draw(Canvas& canvas) {
     const auto& pane = side ? data.right : data.left;
     const auto plot = plot_for(side);
     const bool outside = collect_density(pane, plot, canvas.pad, peak, traces_);
-    header(canvas, side, pane, options_, outside);
+    header(canvas, side, pane, options_, outside, data.rgb_axes);
     if (pane.status == PaneStatus::Unavailable || !pane.valid_total) {
       canvas.centered(side, pane.status == PaneStatus::Unavailable ? "Unsupported metadata" : "No samples");
     } else if (options_.graticule != Graticule::None && radius >= 4) {
-      rings(canvas, plot);
+      if (data.rgb_axes) {
+        rgb_grid(canvas, plot);
+      } else {
+        rings(canvas, plot);
+      }
     }
   }
   if (options_.intensity > 0) {
@@ -204,7 +234,7 @@ void HdrVectorscopePresentation::draw(Canvas& canvas) {
   for (int side : {0, 1}) {
     const auto& pane = side ? data.right : data.left;
     if (pane.status == PaneStatus::Ok && pane.valid_total) {
-      graticule(canvas, plot_for(side), pane, options_);
+      graticule(canvas, plot_for(side), pane, options_, data.rgb_axes);
     }
   }
 }

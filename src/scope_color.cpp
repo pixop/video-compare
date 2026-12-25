@@ -4,7 +4,7 @@
 
 namespace {
 
-constexpr const char* kValidScopeColorModes = "rgb, yuv";
+constexpr const char* kValidScopeColorModes = "luminance, rgb, yuv";
 
 std::vector<std::string> split_scope_color_fields(const std::string& spec) {
   // Keep a trailing empty field. string_split() drops it, which would hide an extra position.
@@ -23,6 +23,9 @@ std::vector<std::string> split_scope_color_fields(const std::string& spec) {
 }
 
 ScopeColorMode parse_scope_color_mode(const std::string& value) {
+  if (value == "luminance") {
+    return ScopeColorMode::Luminance;
+  }
   if (value == "rgb") {
     return ScopeColorMode::Rgb;
   }
@@ -54,41 +57,42 @@ bool scope_filter_option_set(const std::string& options, const std::string& key)
 }
 
 std::string effective_scope_filter_options(const char* filter_name, const ScopeColorMode mode, const std::string& user_options) {
-  // Waveform's default components=1 is only red on planar RGB.
-  if (filter_name != nullptr && std::string(filter_name) == "waveform" && mode == ScopeColorMode::Rgb && !scope_filter_option_set(user_options, "components") && !scope_filter_option_set(user_options, "c")) {
-    if (user_options.empty()) {
-      return "components=7";
-    }
-    return user_options + ":components=7";
+  const std::string name = filter_name ? filter_name : "";
+  // FFmpeg already defaults to a single Y′ waveform and all histogram planes.
+  const bool luma_histogram = name == "histogram" && mode == ScopeColorMode::Luminance;
+  const bool parade = name == "waveform" && mode != ScopeColorMode::Luminance;
+  if ((!luma_histogram && !parade) || scope_filter_option_set(user_options, "components") || scope_filter_option_set(user_options, "c")) {
+    return user_options;
   }
-  return user_options;
+  return (user_options.empty() ? "" : user_options + ":") + (luma_histogram ? "components=1" : "components=7");
 }
 
 }  // namespace
 
-ScopeColorModes parse_scope_color_modes(const std::string& spec) {
+ScopeColorModes parse_scope_color_modes(const std::string& spec, const bool native_hdr) {
   const std::vector<std::string> fields = split_scope_color_fields(spec);
   if (fields.size() > 3) {
     throw std::logic_error{"Cannot parse scope color mode (expected at most 3 colon-separated values)"};
   }
 
-  ScopeColorModes modes;
+  auto modes = scope_color_defaults(native_hdr);
   if (fields.size() == 1) {
     const ScopeColorMode mode = parse_scope_color_mode(fields[0]);
-    modes.histogram = mode;
-    modes.vectorscope = mode;
-    modes.waveform = mode;
-    return modes;
+    modes = {mode, mode, mode};
+  } else {
+    if (!fields[0].empty()) {
+      modes.histogram = parse_scope_color_mode(fields[0]);
+    }
+    if (!fields[1].empty()) {
+      modes.vectorscope = parse_scope_color_mode(fields[1]);
+    }
+    if (fields.size() == 3 && !fields[2].empty()) {
+      modes.waveform = parse_scope_color_mode(fields[2]);
+    }
   }
-
-  if (!fields[0].empty()) {
-    modes.histogram = parse_scope_color_mode(fields[0]);
-  }
-  if (!fields[1].empty()) {
-    modes.vectorscope = parse_scope_color_mode(fields[1]);
-  }
-  if (fields.size() == 3 && !fields[2].empty()) {
-    modes.waveform = parse_scope_color_mode(fields[2]);
+  // A vectorscope needs two axes even when the other scopes only show brightness.
+  if (modes.vectorscope == ScopeColorMode::Luminance) {
+    modes.vectorscope = ScopeColorMode::Yuv;
   }
   return modes;
 }

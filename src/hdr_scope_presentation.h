@@ -53,6 +53,15 @@ class Canvas {
   std::unordered_map<std::string, Texture> labels_;
 };
 
+struct SignalTick {
+  float position;
+  const char* label;
+};
+const std::array<SignalTick, 5>& signal_ticks(bool chroma);
+const char* transfer_label(AVColorTransferCharacteristic trc, ScopeColorMode mode);
+std::string channel_label(const hdr_scope_job::ChannelLayout& layout, bool compact = false);
+SDL_Color channel_color(const hdr_scope_job::ChannelLayout& layout, int plot);
+
 struct NitsTick {
   float nits;
   std::string label;

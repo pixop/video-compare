@@ -10,6 +10,8 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 
+class RowWorkers;
+
 namespace hdr_luminance_histogram {
 
 constexpr int kBinCount = 256;
@@ -59,6 +61,9 @@ void accumulate_pane_histogram_with_row_workers(const AVFrame& frame, const hdr_
 
 // Marks from the latest scan on this submitting thread. Each dispatched slice writes one byte through the submitter's array. All zeros means the scan did not enter RowWorkers.
 const std::array<uint8_t, 4>& last_histogram_dispatch_slots();
+
+// Channel histograms and parades share this pool and its small-ROI cutoff.
+RowWorkers* workers_for_scope_scan(int rows, int width);
 
 // Destroy this thread's reused histogram pool while the thread is still running.
 // Joining those workers from a thread_local destructor deadlocks MinGW TLS teardown.

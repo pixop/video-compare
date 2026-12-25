@@ -41,6 +41,7 @@ struct PaneVectorscope {
 struct VectorscopeData {
   PaneVectorscope left;
   PaneVectorscope right;
+  bool rgb_axes{false};
 };
 
 // BT.2100 Table 6 non-constant-luminance Cb/Cr from full-range nonlinear BT.2020 R′G′B′ (0–1).
@@ -87,6 +88,6 @@ const std::array<uint8_t, 4>& last_vectorscope_dispatch_slots();
 void release_vectorscope_row_workers();
 
 void compute_vectorscope_data(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y,
-                              int roi_w, int roi_h, VectorscopeData& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+                              int roi_w, int roi_h, VectorscopeData& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits, ScopeColorMode mode = ScopeColorMode::Yuv);
 
 }  // namespace hdr_vectorscope

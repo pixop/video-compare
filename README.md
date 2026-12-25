@@ -198,6 +198,24 @@ and leaves the right input unchanged.
 
     video-compare --hdr --hdr-gain 2.03:1 left.mkv right.mkv
 
+## Scope color modes
+
+Use `--scope-color-mode` to choose `luminance`, `rgb` or `yuv` for all scopes, or set each
+one in `histogram:vectorscope:waveform` order. Leave a field empty to keep its default.
+For example, to open an RGB waveform and leave the other scopes unchanged, run
+
+    video-compare --waveform-window --scope-color-mode ::rgb reference.mkv encode.mkv
+
+| Scope | SDR default | HDR default |
+|---|---|---|
+| Histogram (F1) | RGB | Luminance in nits |
+| Vectorscope (F2) | Cb/Cr | Cb/Cr |
+| Waveform (F3) | Luma (Y′) | Luminance in nits |
+
+For the histogram and waveform, `luminance` shows Y′ in SDR and luminance in nits with
+`--hdr`. Select `rgb` for R, G and B or `yuv` for Y′, Cb and Cr. The vectorscope plots
+B′ against R′ in `rgb` mode and Cb against Cr in the other two modes.
+
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory

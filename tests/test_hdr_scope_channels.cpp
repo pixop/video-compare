@@ -1,0 +1,286 @@
+#include "hdr_scope_channels.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+
+namespace {
+using namespace hdr_scope_job;
+using namespace hdr_luminance_histogram;
+using namespace hdr_luminance_waveform;
+using Mode = ScopeColorMode;
+using Pixel = std::array<uint16_t, 3>;
+constexpr Pixel red{{65535, 0, 0}}, blue{{0, 0, 65535}}, gray{{32768, 32768, 32768}};
+
+void check(bool ok, const char* message) {
+  if (!ok) {
+    throw std::runtime_error(message);
+  }
+}
+
+void fill(AVFrame& frame, Pixel pixel) {
+  for (int y = 0; y < frame.height; ++y) {
+    auto* row = reinterpret_cast<uint16_t*>(frame.data[0] + y * frame.linesize[0]);
+    for (int x = 0; x < frame.width; ++x) {
+      std::copy(pixel.begin(), pixel.end(), row + 3 * x);
+    }
+  }
+}
+
+NativeHdrWaveformJob fixture(int w, int h, Mode mode) {
+  NativeHdrWaveformJob job;
+  job.epoch = 9;
+  job.submit_seq = 7;
+  job.output_mask = kNativeHdrOutputHistogram | kNativeHdrOutputWaveform | kNativeHdrOutputVectorscope;
+  job.options.color_modes = {mode, mode, mode};
+  job.pane_width = 300;
+  job.pane_height = 257;
+  job.roi_w = w;
+  job.roi_h = h;
+  for (auto* ref : {&job.left, &job.right}) {
+    ref->frame = av_frame_alloc();
+    auto& frame = *ref->frame;
+    frame.format = AV_PIX_FMT_RGB48LE;
+    frame.width = w;
+    frame.height = h;
+    frame.color_primaries = AVCOL_PRI_BT2020;
+    frame.color_trc = AVCOL_TRC_SMPTE2084;
+    frame.colorspace = AVCOL_SPC_BT2020_NCL;
+    frame.color_range = AVCOL_RANGE_JPEG;
+    check(av_frame_get_buffer(&frame, 0) == 0, "allocate fixture");
+    fill(frame, ref == &job.left ? red : blue);
+  }
+  return job;
+}
+
+void check_spike(const PaneHistogram& data, int bin, uint64_t count) {
+  check(data.valid_total == count && data.bins[bin] == count && data.above_range == 0, "wrong channel histogram peak");
+  check(std::accumulate(data.bins.begin(), data.bins.end(), uint64_t{0}) == count, "incorrect bin total");
+}
+
+void test_rgb() {
+  auto job = fixture(100, 8, Mode::Rgb);
+  NativeHdrScopeCompleted result;
+  compute_native_hdr_scope_job(job, result);
+  const auto& hist = result.histogram;
+  const auto& wave = result.waveform;
+  check(hist.ok && hist.histograms.size() == 3 && hist.percent_axis_ceiling == 100 && hist.epoch == job.epoch, "RGB histogram payload");
+  check(wave.ok && wave.channels.count() == 3 && wave.submit_seq == job.submit_seq, "RGB waveform payload");
+  for (int c = 0; c < 3; ++c) {
+    check_spike(hist.histograms[c].left, c == 0 ? 255 : 0, 800);
+    check_spike(hist.histograms[c].right, c == 2 ? 255 : 0, 800);
+    check(wave.stats[0].peak_rows[c * 100] == (c == 0 ? 0 : 256), "red parade channel order");
+    check(wave.stats[1].peak_rows[c * 100] == (c == 2 ? 0 : 256), "blue parade channel order");
+  }
+  const auto& grid = *result.vectorscope.vectorscope_data;
+  check(grid.rgb_axes && grid.left.bins[256 * 257] == 800 && grid.right.bins[256] == 800, "B/R vectorscope endpoints");
+
+  // HLG with a saturated red input has a lower OOTF gain than neutral white.
+  job.right.frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
+  fill(*job.right.frame, red);
+  job.options.histogram.max_nits = 1000;
+  job.options.waveform.max_nits = 400;
+  job.options.waveform.intensity = 0;
+  compute_native_hdr_scope_job(job, result);
+  const float hlg_red = 1000 * std::pow(0.2627, 0.2);
+  check(std::abs(wave.stats[1].peak_nits - hlg_red) < 0.01F, "HLG shared OOTF");
+  check_spike(hist.histograms[0].right, bin_index_for_display_nits(hlg_red), 800);
+  check(hist.histograms[0].left.above_range == 800 && hist.histograms[1].left.above_range == 0, "independent channel overflows");
+  check(wave.stats[1].peak_rows[0] == kPeakAboveRange && wave.stats[1].peak_rows[100] == kNoPeak, "muted waveform keeps only over-range markers");
+}
+
+void test_signal() {
+  auto job = fixture(100, 1, Mode::Yuv);
+  job.right.frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
+  NativeHdrScopeCompleted result;
+  compute_native_hdr_scope_job(job, result);
+  // BT.2100 Table 6. The chroma axes run from -0.5 to +0.5.
+  const double left[] = {0.2627, 0.5 - 0.2627 / 1.8814, 1};
+  const double right[] = {0.0593, 1, 0.5 - 0.0593 / 1.4746};
+  for (int c = 0; c < 3; ++c) {
+    const auto& data = result.histogram.histograms[c];
+    check_spike(data.left, std::min(255, static_cast<int>(256 * left[c])), 100);
+    check_spike(data.right, std::min(255, static_cast<int>(256 * right[c])), 100);
+    check(result.waveform.stats[0].peak_rows[c * 100] == std::lround(256 * (1 - left[c])), "PQ parade signal level");
+    check(result.waveform.stats[1].peak_rows[c * 100] == std::lround(256 * (1 - right[c])), "HLG parade signal level");
+  }
+  check(!result.vectorscope.vectorscope_data->rgb_axes, "YUV vectorscope must keep chroma axes");
+  fill(*job.left.frame, gray);
+  fill(*job.right.frame, {{0, 65535, 65535}});
+  job.options.histogram.component = 1;
+  job.options.waveform.component = 2;
+  compute_native_hdr_scope_job(job, result);
+  check(result.histogram.histograms.size() == 1 && result.waveform.channels.count() == 1, "single component output");
+  check_spike(result.histogram.histograms.front().left, 128, 100);
+  check(result.waveform.stats[0].signal_max == 0 && result.waveform.stats[1].signal_max == -0.5F, "signed chroma readout");
+  check(result.waveform.stats[0].peak_rows[0] == 128 && result.waveform.stats[1].peak_rows[0] == 256, "neutral and minimum Cr");
+}
+
+void test_pq_grid() {
+  // Exercise all 16-bit codes and reuse the table at a new height and range.
+  auto job = fixture(256, 256, Mode::Rgb);
+  job.pane_width = 256;
+  job.output_mask = kNativeHdrOutputHistogram | kNativeHdrOutputWaveform;
+  job.options.histogram.component = job.options.waveform.component = 0;
+  job.options.waveform.graticule = false;
+  const auto* lut = hdr_color::hdr_rgb48_linearization_lut(AVCOL_TRC_SMPTE2084);
+  const auto& thresholds = bin_min_nits_inclusive();
+  for (int limit : {10000, 400}) {
+    job.options.histogram.max_nits = job.options.waveform.max_nits = limit;
+    job.pane_height = limit == 400 ? 127 : 241;
+    PaneHistogram expected;
+    std::vector<uint8_t> trace(job.pane_height * 256);
+    for (int y = 0; y < 256; ++y) {
+      auto* row = reinterpret_cast<uint16_t*>(job.left.frame->data[0] + y * job.left.frame->linesize[0]);
+      for (int x = 0; x < 256; ++x) {
+        const auto code = static_cast<uint16_t>(x * 256 + y);
+        row[x * 3] = code;
+        const float nits = lut[code];
+        if (nits > limit) {
+          ++expected.above_range;
+          continue;
+        }
+        ++expected.bins[std::upper_bound(thresholds.begin(), thresholds.end(), nits) - thresholds.begin() - 1];
+        trace[pq_spaced_plot_y(nits, 0, job.pane_height, limit) * 256 + x] = 1;
+      }
+    }
+    NativeHdrScopeCompleted result;
+    compute_native_hdr_scope_job(job, result);
+    const auto& data = result.histogram.histograms.front().left;
+    check(data.valid_total == 65536 && data.bins == expected.bins && data.above_range == expected.above_range, "PQ code table must preserve exact bin thresholds");
+    for (size_t i = 0; i < trace.size(); ++i) {
+      const auto offset = ((i / 256) * result.waveform.width + i % 256) * 3;
+      check((result.waveform.rgb[offset] != 0) == (trace[i] != 0), "PQ table must preserve plot rows across range and size changes");
+    }
+  }
+}
+
+void test_sdr_and_mixed_modes() {
+  auto job = fixture(100, 2, Mode::Rgb);
+  auto& frame = *job.left.frame;
+  frame.color_trc = AVCOL_TRC_BT709;
+  frame.color_primaries = AVCOL_PRI_BT709;
+  frame.colorspace = AVCOL_SPC_BT709;
+  job.sdr_white_nits = 203;
+  job.options.color_modes.waveform = Mode::Yuv;
+  job.options.color_modes.vectorscope = Mode::Luminance;
+  NativeHdrScopeCompleted result;
+  compute_native_hdr_scope_job(job, result);
+  const std::array<float, 3> nits{{0.627404F * 203, 0.069097F * 203, 0.016392F * 203}};
+  for (int c = 0; c < 3; ++c) {
+    check_spike(result.histogram.histograms[c].left, bin_index_for_display_nits(nits[c]), 200);
+  }
+  const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
+  const auto& pane = result.vectorscope.vectorscope_data->left;
+  check(pane.plot_transfer == hdr_vectorscope::PanePlotTransfer::SdrDerivedPq && pane.bins[hdr_vectorscope::flat_index_from_rgb48(pq[0], pq[1], pq[2])] == 200,
+        "luminance mode retains Cb/Cr for SDR-derived PQ");
+  const auto y = (0.2627 * pq[0] + 0.6780 * pq[1] + 0.0593 * pq[2]) / 65535;
+  check(result.waveform.stats[0].peak_rows[0] == std::lround((1 - y) * 256), "SDR waveform uses derived PQ");
+}
+
+void test_parallel_and_crop() {
+  for (Mode mode : {Mode::Rgb, Mode::Yuv}) {
+    auto job = fixture(526, 556, mode);
+    job.fit = ConversionFit::Native;
+    job.left_content_w = 514;
+    job.left_content_h = 550;
+    job.roi_x = 1;
+    job.roi_y = 2;
+    job.roi_w = 524;
+    job.roi_h = 553;
+    job.pane_width = 497;
+    job.output_mask = kNativeHdrOutputHistogram | kNativeHdrOutputWaveform;
+    fill(*job.left.frame, {{0, 0, 0}});
+    // A one-pixel highlight between distribution rows must still reach the envelope.
+    auto* row = reinterpret_cast<uint16_t*>(job.left.frame->data[0] + 4 * job.left.frame->linesize[0]);
+    row[3 * 260] = 65535;
+    NativeHdrScopeCompleted both;
+    compute_native_hdr_scope_job(job, both);
+    NativeHdrHistogramResult hist;
+    NativeHdrWaveformResult wave;
+    check(rasterize_native_hdr_histogram(job, hist) && rasterize_native_hdr_waveform(job, wave), "individual channel jobs");
+    check(wave.stats[0].distribution_row_stride == 2 && wave.rgb == both.waveform.rgb && wave.stats[0].peak_rows == both.waveform.stats[0].peak_rows,
+          "shared and separate scans agree on the raster and peaks");
+    const auto& rows = wave.stats[0].peak_rows;
+    check(rows.front() == kNoPeak && rows.back() == kNoPeak, "native padding leaves empty columns");
+    check(rows[259 * 165 / 524] == (mode == Mode::Rgb ? 0 : 189), "full scan preserves isolated highlights");
+    for (int c = 0; c < 3; ++c) {
+      const auto& data = hist.histograms[c];
+      check(data.left.valid_total == 514 * 550 && data.right.valid_total == 524 * 553, "per-pane content bounds");
+      check(data.left.bins == both.histogram.histograms[c].left.bins && data.right.bins == both.histogram.histograms[c].right.bins, "merged histograms");
+    }
+    check(hist.histograms.front().left.bins[mode == Mode::Rgb ? 255 : 67] == 1, "single highlight preserved once");
+  }
+}
+
+void benchmark() {
+  using Clock = std::chrono::steady_clock;
+  for (auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67}) {
+    for (int width : {1920, 3840}) {
+      auto job = fixture(width, width * 9 / 16, Mode::Luminance);
+      job.pane_width = 512;
+      job.pane_height = 256;
+      // Use distinct, deterministic RGB ramps with high-frequency variation.
+      for (int side : {0, 1}) {
+        auto& frame = *(side ? job.right.frame : job.left.frame);
+        frame.color_trc = trc;
+        const int seed = side + 1;
+        for (int y = 0; y < frame.height; ++y) {
+          auto* row = reinterpret_cast<uint16_t*>(frame.data[0] + y * frame.linesize[0]);
+          for (int x = 0; x < width; ++x) {
+            for (int c = 0; c < 3; ++c) {
+              const uint32_t v = seed * 1319 + x * 731 + y * 1259 + c * 4133;
+              const int ramp = (x * 31327 / width + y * 14343 / frame.height + c * 2857 + seed * 5023) % 46000;
+              row[3 * x + c] = ramp + ((v * (v + 331)) >> 18);
+            }
+          }
+        }
+      }
+      for (auto mode : {Mode::Luminance, Mode::Rgb, Mode::Yuv}) {
+        job.options.color_modes = {mode, mode == Mode::Rgb ? Mode::Rgb : Mode::Yuv, mode};
+        NativeHdrScopeCompleted result;
+        std::vector<double> samples;
+        for (int i = -4; i < 31; ++i) {
+          const auto start = Clock::now();
+          compute_native_hdr_scope_job(job, result);
+          const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - start);
+          check(result.histogram.ok && result.waveform.ok && result.vectorscope.ok, "benchmark requires all scopes");
+          if (i >= 0) {
+            samples.push_back(elapsed.count());
+          }
+        }
+        std::sort(samples.begin(), samples.end());
+        const auto name = mode == Mode::Rgb ? "rgb" : mode == Mode::Yuv ? "yuv" : "luminance";
+        std::cout << hdr_color::native_hdr_transfer_label(trc) << " " << width << "x" << job.roi_h << " " << name << " median " << samples[samples.size() / 2] << " ms" << std::endl;
+      }
+    }
+  }
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  struct Release {
+    ~Release() {
+      release_histogram_row_workers();
+      release_waveform_row_workers();
+      hdr_vectorscope::release_vectorscope_row_workers();
+    }
+  } release;
+  try {
+    test_rgb();
+    test_signal();
+    test_pq_grid();
+    test_sdr_and_mixed_modes();
+    test_parallel_and_crop();
+    if (argc > 1 && std::string(argv[1]) == "--benchmark") {
+      benchmark();
+    }
+    std::cout << "OK test_hdr_scope_channels\n";
+  } catch (const std::exception& e) {
+    std::cerr << "FAIL: " << e.what() << "\n";
+    return 1;
+  }
+}

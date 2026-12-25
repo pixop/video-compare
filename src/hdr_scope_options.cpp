@@ -37,7 +37,24 @@ void parse(const std::string& spec, const char* scope, const char* supported, Ap
   }
 }
 
-int max_nits(const std::string& value) {
+int component(const std::string& value, ScopeColorMode mode) {
+  if (mode == ScopeColorMode::Luminance) {
+    throw std::invalid_argument("components only with --scope-color-mode rgb or yuv");
+  }
+  const bool rgb = mode == ScopeColorMode::Rgb;
+  const char* names[] = {rgb ? "r" : "y", rgb ? "g" : "cb", rgb ? "b" : "cr"};
+  for (int i = 0; i < 3; ++i) {
+    if (value == names[i]) {
+      return i;
+    }
+  }
+  throw std::invalid_argument(rgb ? "r, g or b for rgb" : "y, cb or cr for yuv");
+}
+
+int max_nits(const std::string& value, ScopeColorMode mode) {
+  if (mode == ScopeColorMode::Yuv) {
+    throw std::invalid_argument("max_nits only with luminance or rgb, since yuv uses signal levels");
+  }
   if (value.find_first_not_of("0123456789") == std::string::npos && value.size() <= 5) {
     const int n = std::stoi(value);
     if (n >= 100 && n <= kMaxNits) {
@@ -74,16 +91,18 @@ bool grid(const std::string& value) {
 
 }  // namespace
 
-HistogramOptions parse_histogram(const std::string& spec) {
+HistogramOptions parse_histogram(const std::string& spec, ScopeColorMode mode) {
   HistogramOptions options;
-  parse(spec, "histogram", "levels_mode, max_nits, graticule", [&](const std::string& key, const std::string& value) {
+  parse(spec, "histogram", "levels_mode, max_nits, graticule, components", [&](const std::string& key, const std::string& value) {
     if (key == "levels_mode") {
       if (value != "linear" && value != "logarithmic") {
         throw std::invalid_argument("linear or logarithmic");
       }
       options.logarithmic = value == "logarithmic";
     } else if (key == "max_nits") {
-      options.max_nits = max_nits(value);
+      options.max_nits = max_nits(value, mode);
+    } else if (key == "components") {
+      options.component = component(value, mode);
     } else if (key == "graticule") {
       options.graticule = grid(value);
     } else {
@@ -121,11 +140,13 @@ VectorscopeOptions parse_vectorscope(const std::string& spec) {
   return options;
 }
 
-WaveformOptions parse_waveform(const std::string& spec) {
+WaveformOptions parse_waveform(const std::string& spec, ScopeColorMode mode) {
   WaveformOptions options;
-  parse(spec, "waveform", "max_nits, intensity, graticule", [&](const std::string& key, const std::string& value) {
+  parse(spec, "waveform", "max_nits, intensity, graticule, components", [&](const std::string& key, const std::string& value) {
     if (key == "max_nits") {
-      options.max_nits = max_nits(value);
+      options.max_nits = max_nits(value, mode);
+    } else if (key == "components") {
+      options.component = component(value, mode);
     } else if (key == "intensity") {
       options.intensity = intensity(value);
     } else if (key == "graticule") {

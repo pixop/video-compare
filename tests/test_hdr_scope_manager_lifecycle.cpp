@@ -19,6 +19,7 @@
 
 struct ScopeManagerLifecycleTestAccess {
   static void test_pause_between_display_repaints();
+  static void test_channel_selection_on_toggle();
 
   static SDL_WindowID window_id(const ScopeManager& manager, const ScopeWindow::Type type) {
     return manager.windows_[ScopeWindow::index(type)]->window_id();
@@ -157,10 +158,11 @@ void test_all_output_masks() {
       check(raster.transfers[0] == AVCOL_TRC_SMPTE2084 && raster.transfers[1] == AVCOL_TRC_ARIB_STD_B67, label + ": waveform pane transfers");
       check(raster.width > 0 && raster.height > 0 && raster.rgb.size() == static_cast<size_t>(raster.width) * raster.height * 3, label + ": waveform dimensions");
     }
-    check(completed.histogram.ok == histogram && completed.histogram.histogram_data_valid == histogram, label + ": histogram payload");
-    const auto& histogram_data = completed.histogram.histogram_data;
-    const uint64_t expected_samples = histogram ? kSamples : 0;
-    check(histogram_data.left.valid_total == expected_samples && histogram_data.right.valid_total == expected_samples, label + ": histogram counts");
+    check(completed.histogram.ok == histogram && completed.histogram.histograms.size() == (histogram ? 1U : 0U), label + ": histogram payload");
+    if (histogram) {
+      const auto& data = completed.histogram.histograms.front();
+      check(data.left.valid_total == kSamples && data.right.valid_total == kSamples, label + ": histogram counts");
+    }
     const auto& vectorscope_data = completed.vectorscope.vectorscope_data;
     check(completed.vectorscope.ok == vectorscope && (vectorscope_data != nullptr) == vectorscope, label + ": vectorscope grid must exist only when requested");
     if (vectorscope) {
@@ -381,6 +383,36 @@ void test_invalidation_discards_pending_and_in_flight_f2(const bool reopen) {
 }
 }  // namespace
 
+void ScopeManagerLifecycleTestAccess::test_channel_selection_on_toggle() {
+  const FramePair frames(80);
+  auto config = config_for_mask(0);
+  check(config.hdr.color_modes.histogram == ScopeColorMode::Luminance && config.hdr.color_modes.waveform == ScopeColorMode::Luminance &&
+            config.hdr.color_modes.vectorscope == ScopeColorMode::Yuv, "default HDR configuration");
+  config.hdr.color_modes = parse_scope_color_modes("yuv:rgb:rgb", true);
+  config.hdr.histogram = hdr_scope::parse_histogram("components=cb", config.hdr.color_modes.histogram);
+  ScopeManager manager(config, true, 0, true);
+  for (auto type : ScopeWindow::all_types()) {
+    check(manager.request_toggle(type), "open channel plots by toggle");
+  }
+  manager.set_roi(kFullRoi, kFrameSize, kFrameSize);
+  check(submit(manager, config, frames), "submit channel jobs");
+  const auto deadline = Clock::now() + kTimeout;
+  while (!has_completed_result(manager) && Clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  check(has_completed_result(manager), "channel job completed");
+  {
+    std::lock_guard<std::mutex> lock(manager.native_hdr_slot_->mutex_);
+    const auto& result = manager.native_hdr_slot_->completed_;
+    check(result.histogram.channels.mode == ScopeColorMode::Yuv && result.histogram.histograms.size() == 1 &&
+              result.histogram.histograms.front().left.bins[128] == kSamples, "F1 selected Cb");
+    check(result.vectorscope.vectorscope_data && result.vectorscope.vectorscope_data->rgb_axes, "F2 selected B/R");
+    check(result.waveform.channels.mode == ScopeColorMode::Rgb && result.waveform.channels.count() == 3, "F3 selected RGB");
+  }
+  poll_until_applied(manager, frames, kAllOutputs);
+  check_previews(manager, kAllOutputs);
+}
+
 void ScopeManagerLifecycleTestAccess::test_pause_between_display_repaints() {
   const FramePair frames(70);
   VideoCompareConfig config{};
@@ -456,6 +488,7 @@ int main() {
     test_invalidation_discards_pending_and_in_flight_f2(false);
     test_invalidation_discards_pending_and_in_flight_f2(true);
     ScopeManagerLifecycleTestAccess::test_pause_between_display_repaints();
+    ScopeManagerLifecycleTestAccess::test_channel_selection_on_toggle();
     std::cout << "OK test_hdr_scope_manager_lifecycle\n";
   } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

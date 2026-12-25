@@ -41,25 +41,35 @@ void test_options() {
   require(vec.zoom == 4 && !vec.labels && !vec.targets && vec.graticule == Graticule::White && vec.intensity == 1, "vectorscope settings");
   require(parse_vectorscope("graticule=none:zoom=2").zoom == 2, "2x zoom");
 
+  const auto hist_rgb = [](const std::string& spec) { return parse_histogram(spec, ScopeColorMode::Rgb); };
+  const auto wave_yuv = [](const std::string& spec) { return parse_waveform(spec, ScopeColorMode::Yuv); };
+  require(hist_rgb("components=g").component == 1 && wave_yuv("components=cr").component == 2, "isolated components");
+  reject(hist_rgb, "histogram", "components=cb", "r, g or b");
+  reject(wave_yuv, "waveform", "components=r", "y, cb or cr");
+  reject(wave_yuv, "waveform", "max_nits=400", "signal levels");
+  const auto hist_luma = [](const std::string& spec) { return parse_histogram(spec); };
+  const auto wave_luma = [](const std::string& spec) { return parse_waveform(spec); };
+  reject(hist_luma, "histogram", "components=r", "--scope-color-mode");
+
   for (const auto* bad : {"", "zoom", "zoom=", "=2", ":zoom=2", "zoom=2:", "zoom=2::labels=0", "zoom=2=4"}) {
     reject(parse_vectorscope, "vectorscope", bad, "key=value");
   }
-  reject(parse_histogram, "histogram", "levels_mode=linear:levels_mode=linear", "duplicate");
-  reject(parse_histogram, "histogram", "levels_mode=log", "logarithmic");
-  reject(parse_histogram, "histogram", "display_mode=parade", "Supported options");
+  reject(hist_luma, "histogram", "levels_mode=linear:levels_mode=linear", "duplicate");
+  reject(hist_luma, "histogram", "levels_mode=log", "logarithmic");
+  reject(hist_luma, "histogram", "display_mode=parade", "Supported options");
   reject(parse_vectorscope, "vectorscope", "graticule=green", "white");
   reject(parse_vectorscope, "vectorscope", "targets=true", "0 or 1");
   reject(parse_vectorscope, "vectorscope", "labels=2", "0 or 1");
   reject(parse_vectorscope, "vectorscope", "zoom=3", "1, 2 or 4");
-  reject(parse_waveform, "waveform", "intensity=.5:scale=ire", "scale");
-  reject(parse_waveform, "waveform", "graticule=color", "white");
+  reject(wave_luma, "waveform", "intensity=.5:scale=ire", "scale");
+  reject(wave_luma, "waveform", "graticule=color", "white");
   for (const auto* bad : {"-0.1", "1.01", "1.0x", "nan", "Inf", ".", "0..1", "1e-1", " 1", "0x1"}) {
-    reject(parse_waveform, "waveform", std::string("intensity=") + bad, "0 to 1");
+    reject(wave_luma, "waveform", std::string("intensity=") + bad, "0 to 1");
     reject(parse_vectorscope, "vectorscope", std::string("intensity=") + bad, "0 to 1");
   }
   for (const auto* bad : {"0", "99", "10001", "500.0", "100nits", "999999999999999999999999"}) {
-    reject(parse_histogram, "histogram", std::string("max_nits=") + bad, "100 to 10000");
-    reject(parse_waveform, "waveform", std::string("max_nits=") + bad, "100 to 10000");
+    reject(hist_luma, "histogram", std::string("max_nits=") + bad, "100 to 10000");
+    reject(wave_luma, "waveform", std::string("max_nits=") + bad, "100 to 10000");
   }
 }
 }  // namespace

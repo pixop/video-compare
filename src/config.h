@@ -32,7 +32,7 @@ struct ScopesConfig {
   std::string histogram_options;
   std::string vectorscope_options;
   std::string waveform_options;
-  ScopeColorModes color_modes{};
+  ScopeColorModes sdr_color_modes{};
   hdr_scope::Options hdr;
   bool size_explicit{false};
   int width{1024};  // total scope window width (two panes side-by-side)

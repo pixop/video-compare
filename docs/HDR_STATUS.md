@@ -15,7 +15,7 @@ See the [playback review and benchmarks](benchmark_hdr_playback.md) for correctn
 - **F** saves both input frames with any `--hdr-gain` adjustment as tagged 16-bit PNGs. The BT.2020 PQ `_osd_` PNG includes visible overlays and captures the app’s output before OS or monitor tone mapping. Export requires an FFmpeg PNG encoder that writes color tags. HDR framebuffer readback still needs macOS and Windows testing.
 - **Shift+F** saves both tagged input cutouts and a joined PNG. For mixed color inputs, the joined image uses full-range BT.2020 PQ at playback reference levels. PQ values already include input gain and are copied directly.
 - **F1** (histogram), **F2** (vectorscope) and **F3** (waveform) share one asynchronous worker that starts on demand. Only open scopes contribute to the job. Resizing reuses the latest counts or waveform preview. Closing one scope while paused keeps the other previews until the worker refreshes them.
-- **F2** projects native PQ/HLG directly from full-range nonlinear RGB48 to signed BT.2100 Table 6 Cb/Cr on a fixed **257×257** grid (−0.5…+0.5). The BT.2111-2 (2020) main chromatic bar targets use 10-bit HLG 75% narrow-range R′G′B′ (721 on, 64 off; normalize by subtracting 64 and dividing by 876) or PQ 58% full-range R′G′B′ (593 on, 0 off; divide by 1023). Tagged BT.709, sRGB and both BT.601 gamuts use their SDR transfer and gamut to reach linear BT.2020 at the configured reference white, then are encoded to BT.2020 PQ RGB48 for the common projection (labeled derived and referenced to the PQ bars). Unsupported metadata makes only that pane unavailable. Equal signal coordinates do not imply appearance matching across PQ/HLG. See `tests/test_hdr_vectorscope` and `tests/test_hdr_yuv_fixture`.
+- **F2** by default projects native PQ/HLG directly from full-range nonlinear RGB48 to signed BT.2100 Table 6 Cb/Cr on a fixed **257×257** grid (−0.5…+0.5). The BT.2111-2 (2020) main chromatic bar targets use 10-bit HLG 75% narrow-range R′G′B′ (721 on, 64 off; normalize by subtracting 64 and dividing by 876) or PQ 58% full-range R′G′B′ (593 on, 0 off; divide by 1023). Tagged BT.709, sRGB and both BT.601 gamuts use their SDR transfer and gamut to reach linear BT.2020 at the configured reference white, then are encoded to BT.2020 PQ RGB48 for the common projection (labeled derived and referenced to the PQ bars). Unsupported metadata makes only that pane unavailable. Equal signal coordinates do not imply appearance matching across PQ/HLG. See `tests/test_hdr_vectorscope` and `tests/test_hdr_yuv_fixture`.
 
 ## HDR scopes
 
@@ -29,6 +29,25 @@ bottom-right pixels in the same coordinates as SDR, for example
 `Waveform (HDR)   (100,50)-(599,349)`. Both endpoints are inclusive. At full frame
 the title is simply `Waveform (HDR)`.
 
+Choose a single `--scope-color-mode` or specify `histogram:vectorscope:waveform`.
+Empty or omitted fields keep the HDR defaults (`luminance:yuv:luminance`). For example,
+to compare red-channel histograms, chroma vectorscopes and RGB parades, use
+
+    video-compare --hdr --scope-color-mode rgb:yuv:rgb --histogram-options components=r \
+        --histogram-window --vectorscope-window --waveform-window reference.mkv encode.mkv
+
+| Mode | Histogram and waveform | Vectorscope |
+|---|---|---|
+| `luminance` | BT.2020 photometric luminance in nits | Cb/Cr |
+| `rgb` | Linear BT.2020 R, G and B in nits | B′ horizontally and R′ vertically |
+| `yuv` | Nonlinear Y′ (0 to 1), Cb and Cr (−0.5 to +0.5) | Cb/Cr |
+
+The RGB and YUV views stack histogram channels vertically and place waveform channels
+side by side in each pane. Luminance and RGB use PQ-spaced axes. Y′CbCr and the
+vectorscope use the PQ or HLG signal after conversion to full-range RGB48 and any
+`--hdr-gain` adjustment. For SDR inputs these signal views use derived BT.2020 PQ.
+Matching signal values across PQ and HLG can represent different brightness levels.
+
 With `--hdr`, each options flag takes a colon-separated list of native `key=value` settings.
 The settings also apply when you open the scope later. For example, to inspect near-neutral
 chroma and compare highlights up to 1,000 nits, run
@@ -39,7 +58,8 @@ chroma and compare highlights up to 1,000 nits, run
 | Flag | Setting | Accepted values | Default |
 |---|---|---|---|
 | `--histogram-options` | `levels_mode` | `linear`, `logarithmic` | `linear` |
-| `--histogram-options` and `--waveform-options` | `max_nits` | Integer from 100 to 10000 | `10000` |
+| `--histogram-options` and `--waveform-options` | `max_nits` | Integer from 100 to 10000 in `luminance` or `rgb` mode | `10000` |
+| `--histogram-options` and `--waveform-options` | `components` | One of `r`, `g`, `b` in `rgb` mode or `y`, `cb`, `cr` in `yuv` mode | All channels of the chosen mode |
 | `--histogram-options` and `--waveform-options` | `graticule` | `white`, `none` | `white` |
 | `--vectorscope-options` | `graticule` | `color`, `white`, `none` | `color` |
 | `--vectorscope-options` | `targets` | `1` or `0` for reference boxes | `1` |
@@ -47,26 +67,28 @@ chroma and compare highlights up to 1,000 nits, run
 | `--vectorscope-options` | `zoom` | `1`, `2`, `4` | `1` |
 | `--vectorscope-options` and `--waveform-options` | `intensity` | Trace brightness from 0 to 1 | `1` |
 
-- **F1** shows the percentage of pixels in each of 256 PQ bins. Use
+- **F1** shows the percentage of pixels in each of 256 bins per channel. Use
   `--histogram-options levels_mode=logarithmic` to reveal small populations. Only the
   percentage axis changes. The logarithmic scale uses a soft floor of 0.0001% to include zero.
   Pixels above `max_nits` still count toward the total. The orange readout shows their share
-  or, below 0.01%, their count.
-- **F2** shows the density of Cb/Cr samples in cyan. The colored boxes mark the BT.2111-2
-  reference bars for each pane. Rings divide the visible axis range into quarters. Zoom
-  magnifies the existing bins around neutral. Targets outside the view disappear and an
-  orange warning indicates samples outside the view. `graticule=none` hides the grid,
-  reference boxes and labels together.
-- **F3** plots a blue luminance trace by horizontal position. Gold marks the peak in each
-  column. The trace samples up to 540 rows per pane, while the peak scan includes every row.
+  or, below 0.01%, their count. In a three-channel histogram it names the affected channels.
+- **F2** shows signal density in cyan. The colored boxes mark the BT.2111-2
+  reference bars for each pane. In RGB mode, the diagonal marks equal B′ and R′.
+  Red and yellow share a target, as do blue and cyan. Zoom magnifies the center of the grid.
+  Targets outside the view disappear and an orange warning indicates off-scale samples.
+  `graticule=none` hides the grid, reference boxes and labels together.
+- **F3** plots samples by horizontal position. A gold line marks the peak luminance in
+  each column. RGB and YUV parades use a brighter shade of each trace for its peak.
+  The trace samples up to 540 rows per pane, while the peak scan includes every row.
   Orange marks columns that exceed `max_nits`, even when `intensity=0`.
 
-F1 and F3 use PQ-spaced axes for BT.2020 photometric luminance in nits before display processing.
-Each scope has its own `max_nits`. Changing it affects the view only.
+F1 and F3 have independent `max_nits` limits. Changing a limit affects the view only.
 
-In SDR mode the three options flags still accept FFmpeg filter options. HDR mode rejects
-unknown keys, duplicate keys, invalid values and `--scope-color-mode` at startup. If your
-`video-compare.opt` contains SDR-specific settings, use `--no-auto-options-file` to skip it.
+In SDR mode the three options flags accept FFmpeg filter options. Explicit `components` or
+`c` settings take precedence. The default SDR waveform shows Y′ alone. Explicitly selecting
+`yuv` shows all three components. HDR mode rejects unknown keys, duplicate keys, invalid
+values and incompatible options at startup. If your `video-compare.opt` contains SDR-specific
+settings, use `--no-auto-options-file` to skip it.
 
 ## Playback details
 
@@ -149,5 +171,5 @@ Set `SDL34_SOURCE` to an SDL 3.4.20 source checkout when running `make check` to
 | Linux interactive `--hdr` | Expected startup failure (no D3D11/Metal + HDR display). |
 | Per-input mixed reference peaks (HLG) | Single `kHlgReferencePeakNits` (1000) for OOTF; no per-file override yet. |
 | HDR VMAF | Not implemented (libvmaf lacks HDR color metadata). PQ luminance PSNR/SSIM only. |
-| HDR vectorscope (F2) | Native BT.2020 Cb/Cr signal scope implemented (`tests/test_hdr_vectorscope`). Visual E2E on real HDR panels still required. |
+| HDR vectorscope (F2) | Native BT.2020 Cb/Cr and B′/R′ signal plots implemented (`tests/test_hdr_vectorscope`, `tests/test_hdr_scope_channels`). Visual E2E on real HDR panels still required. |
 | Visual E2E on real HDR panels | Requires Win/mac hardware. |
