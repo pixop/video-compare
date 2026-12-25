@@ -12,10 +12,46 @@ See the [playback review and benchmarks](benchmark_hdr_playback.md) for correctn
 - Native `--hdr` requires a D3D11 or Metal renderer and active HDR on the renderer, window and display (`hdr_output::require_viable_native_hdr_output`). Linux fails this startup check.
 - **M** in native HDR: **PQ luminance PSNR / SSIM** only (BT.2020 linear Y nits → shared PQ domain; luma-only, peak=1; VMAF n/a — no HDR libvmaf). Computed **on M key only** (not each playback frame), with strided subsample capped ~1920×1080 printed as `@WxH`. SDR **M** unchanged (PSNR/SSIM/VMAF on display codes).
 - **P** pixel readout in native HDR: RGB48 post-conversion samples, per-side PQ/HLG, BT.2020 photometric `Yvideo` in nits (pre-OS texture/scRGB; not panel-measured), signed `dY(L-R)` when both sides hit valid content pixels (`tests/test_hdr_pixel_readout`).
-- **F** saves the source PNGs and an on-demand readback of the composited view as tagged 16-bit BT.2020 PQ. Color conversion and PNG encoding can be tested in software. Actual HDR framebuffer readback still needs macOS and Windows testing.
+- **F** saves both source frames as tagged 16-bit PNGs. The BT.2020 PQ `_osd_` PNG includes visible overlays and captures the app’s output before OS or monitor tone mapping. Export requires an FFmpeg PNG encoder that writes color tags. HDR framebuffer readback still needs macOS and Windows testing.
 - **Shift+F** saves both tagged input cutouts and a joined PNG. Mixed color inputs are converted to full-range BT.2020 PQ using playback reference levels; original PQ code values are copied unchanged.
 - **F1** native HDR **luminance histogram**, **F2** native HDR **BT.2020 Cb/Cr vectorscope**, and **F3** native HDR **WIP live luminance waveform** share one lazy async worker (same mailbox, epoch, and submit cadence). Jobs carry an **F1/F2/F3 output mask**. Histogram and waveform panes classify absolute BT.2020 photometric **Y** in **256 PQ-code bins** (0–10 000 nits). F1 and F2 retain per-pane counts and rasterize on the main thread, so resize keeps the same statistics. Closing one scope while paused keeps the survivor’s preview and marks a **resubmit** for the remaining mask. Legacy FFmpeg scope color modes remain unavailable in `--hdr`. See `tests/test_hdr_luminance_histogram`, `tests/test_hdr_luminance_waveform`, `tests/test_hdr_scope_job`, `tests/test_hdr_native_scope_mailbox`, `tests/test_hdr_native_scope_acceptance`, `tests/test_hdr_scope_manager_lifecycle`, `tests/test_hdr_scope_resize`, `tests/test_hdr_scope_async_stress`, `docs/benchmark_hdr_histogram.md`, and `docs/benchmark_hdr_vectorscope.md`.
 - **F2** projects native PQ/HLG directly from full-range nonlinear RGB48 to signed BT.2100 Table 6 Cb/Cr on a fixed **257×257** grid (−0.5…+0.5). The BT.2111-2 (2020) main chromatic bar targets use 10-bit HLG 75% narrow-range R′G′B′ (721 on, 64 off; normalize by subtracting 64 and dividing by 876) or PQ 58% full-range R′G′B′ (593 on, 0 off; divide by 1023). Tagged BT.709, sRGB and both BT.601 gamuts use their SDR transfer and gamut to reach linear BT.2020 at the configured reference white, then are encoded to BT.2020 PQ RGB48 for the common projection (labeled derived and referenced to the PQ bars). Unsupported metadata makes only that pane unavailable. Equal signal coordinates do not imply appearance matching across PQ/HLG. See `tests/test_hdr_vectorscope` and `tests/test_hdr_yuv_fixture`.
+
+## Playback details
+
+### SDR display
+
+Automatic tone mapping starts at 500 nits for HDR inputs. Set the initial peak with
+`-L` for the left input or `-R` for the right. MaxCLL metadata can update this value.
+Use `-T rel` for an approximate comparison of relative brightness.
+
+    video-compare -R 850 sdr_video.mp4 hdr_video.mp4
+    video-compare -T rel -L 500 hdr_video.mp4 sdr_video.mp4
+
+### Native HDR inputs
+
+`--hdr` enables 10-bit processing and disables FFmpeg tone mapping. HLG uses a
+1,000-nit reference peak. `--sdr-white-nits` sets the SDR content reference and
+leaves display settings unchanged.
+
+Untagged YUV video defaults to limited-range BT.709 with a warning. A BT.601 matrix
+alone cannot distinguish BT.470BG (625-line PAL) from SMPTE 170M (525-line NTSC).
+Supply the source primaries when they are missing, and specify ambiguous wide-gamut
+color tags explicitly.
+
+Untagged JPEG stills default to sRGB and full-range JPEG YCbCr. Embedded JPEG ICC
+profiles are ignored with a warning, so non-sRGB colors may differ. This example
+loops a still image alongside an HDR video.
+
+    video-compare --hdr --left-demuxer image2:loop=1 still.jpg hdr10.mkv
+
+### Native HDR subtraction
+
+Press `0` to show linear-light differences on the right, then use `Y` to cycle
+through the mappings. Fixed gain maps a 100-nit difference to white. Adaptive
+linear, square root and signed modes scale differences using the sampled 99th
+percentile across the whole frame. Signed mode shows equal pixels as neutral gray.
+Press `U` to toggle luminance-only comparison.
 
 ## Architecture boundaries
 

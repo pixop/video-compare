@@ -176,74 +176,30 @@ see all supported options.
 
 ## HDR playback
 
-Without `--hdr`, HDR video is tone-mapped for an sRGB display. The default initial peak
-for HDR inputs is 500 nits. Use `-L` or `-R` to set a starting peak for the left or
-right input. The peak can still be updated from MaxCLL metadata:
+**On an SDR display**, `video-compare` tone-maps HDR video by default. Use `-T rel`
+to approximate the relative brightness of HDR and SDR inputs.
 
-    video-compare -R 850 sdr_video.mp4 hdr_video.mp4
+**For native HDR**, enable HDR on your display and add `--hdr`. This requires macOS
+with Metal or Windows with Direct3D 11. You can mix HDR10 (PQ), HLG and SDR inputs.
 
-Use `-T rel` to compare HDR and SDR on an SDR display while preserving their relative
-brightness relationship as an approximation:
+    video-compare --hdr reference.mkv encode.mkv
 
-    video-compare -T rel -L 500 hdr_video.mp4 sdr_video.mp4
+Look for `[OUTPUT] Native HDR active` in the console. Add `-v` to see the renderer
+and HDR headroom. If HDR becomes unavailable, a warning appears in the video window
+and console.
 
-Use `--hdr` to compare two BT.2020 PQ (HDR10) videos on an HDR display without SDR tone mapping:
+When you mix SDR and HDR inputs, `--hdr` uses 100 nits for SDR white by default.
+This example sets SDR white to 203 nits.
 
-    video-compare --hdr left_hdr10.mkv right_hdr10.mkv
+    video-compare --hdr --sdr-white-nits 203 sdr.mkv hdr10.mkv
 
-The same option works with two BT.2020 HLG videos. HLG uses a 1,000-nit reference peak:
+**Playback tips**
 
-    video-compare --hdr left_hlg.mkv right_hlg.mkv
+- Press `0` or start with `-S` to show differences on the right. Then press `Y` to
+  cycle through subtraction modes or `U` to toggle luminance-only comparison.
+- Use `--hdr-text-boost 1` to reduce overlay text brightness from the default 2×.
 
-Native HDR is a work in progress. It requires an HDR-capable display and the Metal renderer
-on macOS or the Direct3D 11 renderer on Windows. The option enables 10-bit processing and
-sets `-T off` by default. BT.601/BT.709 SDR, BT.2020 PQ, and BT.2020 HLG can be mixed.
-Each input is converted to the same linear-light display space. HLG assumes a 1,000-nit
-reference display. SDR uses the BT.1886 ideal-black reference (gamma 2.4), with 100-nit
-white unless `--sdr-white-nits` is set. This is a content reference, not a display setting.
-Native HDR output still needs testing on real hardware. See [HDR status](docs/HDR_STATUS.md) for current limitations.
-
-After the input details, `[OUTPUT] Native HDR active` confirms HDR output. If the window
-loses HDR output, the console and video window warn that highlights may clip. The console
-also reports when HDR returns. In both SDR and HDR modes, `-v` or `--verbose` reports
-whether native HDR is active. With `--hdr`, it also shows headroom relative to SDR white,
-white point and scaling details.
-
-In native HDR mode, overlay text defaults to twice its original luminance. Use
-`--hdr-text-boost 1` for the original brightness or try `--hdr-text-boost 1.5`
-for a smaller increase. The multiplier leaves video and overlay backgrounds unchanged.
-
-Compare a 203-nit SDR reference against HDR, without tone mapping:
-
-    video-compare --hdr --sdr-white-nits 203 sdr_bt709.mkv hdr10.mkv
-
-Ordinary untagged YUV video defaults to BT.709 and limited range, with a warning.
-Tagged 625-line PAL (BT.470BG primaries) and 525-line NTSC (SMPTE 170M primaries)
-use their own gamuts. A BT.601 matrix with missing primaries is ambiguous: supply
-the source primaries explicitly. Ambiguous wide-gamut input likewise needs explicit tags.
-Untagged JPEG stills instead use sRGB and full-range JPEG YCbCr. In native HDR,
-embedded JPEG ICC profiles are ignored with a warning, so colors may differ for
-non-sRGB profiles. Known color tags and explicit overrides take precedence. For a
-still that should repeat during playback:
-
-    video-compare --hdr --left-demuxer image2:loop=1 still.jpg hdr10.mkv
-
-In native HDR, press `0` (or start with `-S`) to show absolute linear-light differences on
-the right. Press `Y` to cycle through fixed gain (100 nits maps to white), adaptive linear,
-adaptive square root, and signed differences (equal pixels are neutral gray). Adaptive
-modes set the scale from the sampled 99th percentile of whole-frame differences. Press
-`U` to compare luminance only.
-
-In native HDR, `F` saves the two source frames as tagged 16-bit PNGs and the composited view,
-including visible overlays, as a 16-bit BT.2020 PQ `_osd_` PNG. The screenshot represents the app's
-output before OS or monitor tone mapping. `Shift+F` exports a selected area as two individually
-tagged cutouts and a side-by-side PNG without overlays. If their color tags differ, the combined PNG
-uses BT.2020 PQ and the same SDR reference white as playback. Matching inputs are joined without
-conversion. Export requires an FFmpeg PNG encoder that can write the color tags.
-
-In native HDR, **F1** toggles a side-by-side **luminance histogram** (percent of pixels per PQ-code bin, 0–10,000 nits), **F2** toggles a **BT.2020 Cb/Cr signal vectorscope**, and **F3** toggles the matching **luminance waveform**. F1/F2/F3 share one lazy asynchronous worker with an output mask; closed scopes cause no computation. Legacy FFmpeg scope color modes remain unavailable in `--hdr`.
-
-F2 plots native PQ and HLG directly from full-range nonlinear RGB48 using BT.2100 Table 6. Gold markers are the BT.2111-2 (2020) main bars: **HLG 75% (narrow)** or **PQ 58% (full)**, according to the plotted transfer. Supported BT.709, sRGB, and tagged BT.601 SDR use their own transfer and gamut, then plot as **derived BT.2020 PQ** at the configured `--sdr-white-nits`. Unsupported color metadata makes only that pane unavailable. Equal signal coordinates do not imply equal displayed colors across mixed PQ/HLG panes.
+See [HDR details and limitations](docs/HDR_STATUS.md) for color handling, scopes and PNG export.
 
 ## Configuration file
 
