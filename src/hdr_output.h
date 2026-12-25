@@ -67,5 +67,6 @@ inline NativeHdrInactiveWarningLayout layout_inactive_display_warning(const int 
 NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Window* window);
 void require_viable_native_hdr_output(const NativeHdrStatus& status);
 std::string format_native_hdr_output(const NativeHdrStatus& status, const NativeHdrStatus* previous = nullptr);
+std::string format_hdr_headroom(float headroom);
 
 }  // namespace hdr_output

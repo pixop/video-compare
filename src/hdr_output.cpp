@@ -7,15 +7,12 @@
 namespace hdr_output {
 namespace {
 
-const char* native_hdr_backend_label(const std::string& renderer_name) {
+bool renderer_is_supported_native_hdr_backend(const std::string& renderer_name) {
   std::string lower = renderer_name;
   for (char& c : lower) {
     c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   }
-  if (lower.find("direct3d11") != std::string::npos) {
-    return "Direct3D 11";
-  }
-  return lower.find("metal") != std::string::npos ? "Metal" : nullptr;
+  return lower.find("direct3d11") != std::string::npos || lower.find("metal") != std::string::npos;
 }
 
 }  // namespace
@@ -56,7 +53,7 @@ void require_viable_native_hdr_output(const NativeHdrStatus& status) {
         "Native HDR (--hdr) requires SDL_COLORSPACE_SRGB_LINEAR output; backend '%s' did not select linear HDR output.",
         status.renderer_name.c_str())};
   }
-  if (!native_hdr_backend_label(status.renderer_name)) {
+  if (!renderer_is_supported_native_hdr_backend(status.renderer_name)) {
     throw std::runtime_error{string_sprintf(
         "Native HDR (--hdr) requires a D3D11 or Metal renderer; got '%s'.",
         status.renderer_name.c_str())};
@@ -80,9 +77,11 @@ std::string format_native_hdr_output(const NativeHdrStatus& status, const Native
     return std::string("[OUTPUT] WARNING: ") + kNativeHdrDisplayInactiveWarning;
   }
 
-  const char* backend = native_hdr_backend_label(status.renderer_name);
-  const std::string headroom = status.hdr_headroom > 0.0F ? string_sprintf("%.1f× SDR white", status.hdr_headroom) : "headroom unavailable";
-  return string_sprintf("[OUTPUT] Native HDR %s (%s, %s)", previous ? "restored" : "active", backend ? backend : status.renderer_name.c_str(), headroom.c_str());
+  return previous ? "[OUTPUT] Native HDR restored" : "[OUTPUT] Native HDR active";
+}
+
+std::string format_hdr_headroom(float headroom) {
+  return headroom > 0.0F ? string_sprintf("%.1f× SDR white", headroom) : "unavailable";
 }
 
 }  // namespace hdr_output

@@ -203,10 +203,10 @@ reference display. SDR uses the BT.1886 ideal-black reference (gamma 2.4), with 
 white unless `--sdr-white-nits` is set. This is a content reference, not a display setting.
 Native HDR output still needs testing on real hardware. See [HDR status](docs/HDR_STATUS.md) for current limitations.
 
-After the input details, `[OUTPUT]` confirms native HDR is active and reports the renderer
-and headroom relative to SDR white. If the window loses HDR output, the console and video
-window warn that highlights may clip. When HDR returns, the console reports the new
-headroom. Use `--verbose` for texture format, tone mapping, white point and scaling details.
+After the input details, `[OUTPUT] Native HDR active` confirms HDR output. If the window
+loses HDR output, the console and video window warn that highlights may clip. The console
+also reports when HDR returns. Use `-v` or `--verbose` for the renderer, HDR headroom
+relative to SDR white, texture format, tone mapping, white point and scaling details.
 
 In native HDR mode, overlay text defaults to twice its original luminance. Use
 `--hdr-text-boost 1` for the original brightness or try `--hdr-text-boost 1.5`
