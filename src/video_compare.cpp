@@ -2000,10 +2000,12 @@ void VideoCompare::compare() {
             service_native_hdr_scope(left_display_frame, right_display_frame, scope_window_roi, forward_navigate_frames, false);
           }
 
-          // check if sleeping is the best option for accurate playback by taking the average refresh time into account
+          // An idle iteration already waited until the next render should start.
+          // Sleeping again until the presentation deadline would consume the
+          // time reserved for drawing that frame.
           const int64_t time_until_final_refresh = timer_->us_until_target();
 
-          if (!adjusting && time_until_final_refresh > 0 && time_until_final_refresh < refresh_time_deque.average()) {
+          if (!skip_update && !adjusting && time_until_final_refresh > 0 && time_until_final_refresh < refresh_time_deque.average()) {
             timer_->wait(time_until_final_refresh);
           } else if (time_until_final_refresh <= 0 && display_->get_buffer_play_loop_mode() != Display::Loop::Off) {
             // auto-adjust current frame during in-buffer playback
