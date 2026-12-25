@@ -176,30 +176,21 @@ see all supported options.
 
 ## HDR playback
 
-**On an SDR display**, `video-compare` tone-maps HDR video by default. Use `-T rel`
-to approximate the relative brightness of HDR and SDR inputs.
+By default, `video-compare` tone-maps HDR video for SDR displays. Use `-T rel` to approximate the
+relative brightness of HDR and SDR inputs.
 
-**For native HDR**, enable HDR on your display and add `--hdr`. This requires macOS
-with Metal or Windows with Direct3D 11. You can mix HDR10 (PQ), HLG and SDR inputs.
+For native HDR playback, enable HDR on your display and use `--hdr`. This requires Metal on macOS
+or Direct3D 11 on Windows. You can compare any combination of HDR10 (PQ), HLG and SDR inputs.
 
     video-compare --hdr reference.mkv encode.mkv
 
-Look for `[OUTPUT] Native HDR active` in the console. Add `-v` to see the renderer
-and HDR headroom. If HDR becomes unavailable, a warning appears in the video window
-and console.
+The console confirms HDR output with `[OUTPUT] Native HDR active`. Use `-v` to see the renderer and
+HDR headroom. If HDR becomes unavailable, a warning appears in the video window and console.
 
-When you mix SDR and HDR inputs, `--hdr` uses 100 nits for SDR white by default.
-This example sets SDR white to 203 nits.
+When comparing SDR and HDR inputs, `--hdr` uses 100 nits for SDR white by default. Use
+`--sdr-white-nits` to set a different reference level, such as 203 nits.
 
     video-compare --hdr --sdr-white-nits 203 sdr.mkv hdr10.mkv
-
-**Playback tips**
-
-- Press `0` or start with `-S` to show differences on the right. Then press `Y` to
-  cycle through subtraction modes or `U` to toggle luminance-only comparison.
-- Use `--hdr-text-boost 1` to reduce overlay text brightness from the default 2×.
-
-See [HDR details and limitations](docs/HDR_STATUS.md) for color handling, scopes and PNG export.
 
 ## Configuration file
 
