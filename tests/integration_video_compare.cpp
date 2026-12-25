@@ -879,14 +879,15 @@ struct SeekSyncAction {
   double target_seconds;
   int direction;
   SDL_Keycode key{SDLK_UNKNOWN};
+  SDL_Scancode scancode{SDL_SCANCODE_UNKNOWN};
 };
 
 const SeekSyncAction seek_sync_actions[] = {
     {"00:00:06.680", 6.68, 1}, {"00:00:02.440", 2.44, -1}, {"00:00:07.520", 7.52, 1}, {"00:00:01.120", 1.12, -1},
-    {nullptr, 0, 1, SDLK_RIGHT}, {nullptr, 0, 1, SDLK_RIGHT}, {nullptr, 0, -1, SDLK_LEFT},
+    {nullptr, 0, 1, SDLK_RIGHT, SDL_SCANCODE_RIGHT}, {nullptr, 0, 1, SDLK_RIGHT, SDL_SCANCODE_RIGHT}, {nullptr, 0, -1, SDLK_LEFT, SDL_SCANCODE_LEFT},
     // Step off the keyframe. A failed seek must preserve both this picture
     // and the position of the next one, even across different GOP lengths.
-    {nullptr, 0, 1, SDLK_D}, {nullptr, 0, 0, SDLK_PAGEUP}, {nullptr, 0, 1, SDLK_D}};
+    {nullptr, 0, 1, SDLK_D, SDL_SCANCODE_D}, {nullptr, 0, 0, SDLK_PAGEUP, SDL_SCANCODE_PAGEUP}, {nullptr, 0, 1, SDLK_D, SDL_SCANCODE_D}};
 constexpr size_t seek_sync_count = sizeof(seek_sync_actions) / sizeof(seek_sync_actions[0]);
 
 std::string fixture_stem(const std::string& path) {
@@ -1082,7 +1083,28 @@ void print_stress_failure(const Scenario scenario, const char* message, const st
   std::fprintf(stderr, " %s\n", message);
 }
 
-void run_event_script(const Scenario scenario, std::atomic<bool>& finished, const IntegrationStdoutCapture& capture, const std::vector<std::string>& seek_sync_files) {
+// SDL3 clipboard operations belong on the main thread. Wait for the write
+// before queuing the paste key so the event cannot read the previous value.
+bool set_test_clipboard(const char* text) {
+  struct Request {
+    const char* text;
+    bool success;
+  } request{text, false};
+  const auto write = [](void* data) {
+    auto& request = *static_cast<Request*>(data);
+    request.success = SDL_SetClipboardText(request.text);
+    if (!request.success) {
+      std::fprintf(stderr, "FAIL setting clipboard text: %s\n", SDL_GetError());
+    }
+  };
+  if (!SDL_RunOnMainThread(write, &request, true)) {
+    std::fprintf(stderr, "FAIL scheduling clipboard write: %s\n", SDL_GetError());
+    return false;
+  }
+  return request.success;
+}
+
+void run_event_script(const Scenario scenario, const Uint32 existing_window_id, std::atomic<bool>& finished, const IntegrationStdoutCapture& capture, const std::vector<std::string>& seek_sync_files) {
   // The main thread writes the clipboard before logging the copied position.
   // Observe that write before the helper replaces the clipboard for a paste.
   const auto wait_for_copy = [&](size_t count) {
@@ -1111,7 +1133,6 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
   sleep_ms(1000);
 
   if (scenario == Scenario::EventInjection) {
-    const Uint32 existing_window_id = first_sdl_window_id();
     // Display::handle_event does not filter KEYDOWN by windowID. ScopeManager
     // only consumes events with a non-zero id that matches an open scope.
     // windowID 0 is the case we need to prove is accepted.
@@ -1200,13 +1221,12 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
     for (size_t i = 0; i < seek_sync_count && !finished.load(); ++i) {
       const auto& action = seek_sync_actions[i];
       if (action.timestamp != nullptr) {
-        if (!SDL_SetClipboardText(action.timestamp)) {
-          std::fprintf(stderr, "FAIL could not prepare seek-sync clipboard: %s\n", SDL_GetError());
+        if (!set_test_clipboard(action.timestamp)) {
           break;
         }
         push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
       } else {
-        push_keydown(action.key, SDL_GetScancodeFromKey(action.key, nullptr), 0, action.key == SDLK_D ? SDL_KMOD_SHIFT : SDL_KMOD_NONE);
+        push_keydown(action.key, action.scancode, 0, action.key == SDLK_D ? SDL_KMOD_SHIFT : SDL_KMOD_NONE);
       }
       // Allow the paused comparison to finish draining and resynchronizing
       // independently encoded GOPs on slower CI runners before sampling.
@@ -1243,8 +1263,8 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
     sleep_ms(300);
     size_t copies = 0;
     for (const char* timestamp : {"00:00:05.208", "00:00:05.208333", "0"}) {
-      if (!SDL_SetClipboardText(timestamp)) {
-        std::fprintf(stderr, "FAIL could not prepare clipboard: %s\n", SDL_GetError());
+      if (!set_test_clipboard(timestamp)) {
+        break;
       }
       push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
       sleep_ms(1200);
@@ -1277,8 +1297,9 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(200);
     const auto paste = [](const char* timestamp) {
-      SDL_SetClipboardText(timestamp);
-      push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
+      if (set_test_clipboard(timestamp)) {
+        push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
+      }
       sleep_ms(500);
     };
     if (scenario == Scenario::MixedRateKeyframes) {
@@ -1343,8 +1364,9 @@ void run_event_script(const Scenario scenario, std::atomic<bool>& finished, cons
   } else if (scenario == Scenario::TimeShiftSync) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(200);
-    SDL_SetClipboardText("1.2");
-    push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
+    if (set_test_clipboard("1.2")) {
+      push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
+    }
     sleep_ms(600);
     push_copy_timestamp();
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, SDL_KMOD_SHIFT);
@@ -1946,7 +1968,11 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         throw std::runtime_error("Renderer logical sizing would scale mouse events twice on high-DPI displays");
       }
     }
-    helper = std::thread(run_event_script, scenario, std::ref(finished), std::cref(integration_stdout), std::cref(seek_sync_files));
+    const Uint32 window_id = scenario == Scenario::EventInjection ? first_sdl_window_id() : 0;
+    helper = std::thread([&, scenario, window_id]() {
+      run_event_script(scenario, window_id, finished, integration_stdout, seek_sync_files);
+      SDL_CleanupTLS();
+    });
     video_compare();
   } catch (const std::exception& exception) {
     finished.store(true);
