@@ -141,11 +141,34 @@ void Presentation::set_visible(bool visible) {
 }
 
 void Presentation::present(SDL_Renderer* renderer, int drawable_w, int drawable_h) {
-  needs_repaint_ = false;
-  if (visible_ && valid_ && drawable_w >= 2 && drawable_h > 0) {
-    canvas_.prepare(renderer, drawable_w, drawable_h);
-    draw(canvas_);
+  // Compose at physical pixel resolution. Only the final opaque copy touches
+  // the window, even if uploading labels or traces flushes SDL's draw queue.
+  if (!back_buffer_ || back_buffer_->w != drawable_w || back_buffer_->h != drawable_h) {
+    back_buffer_.reset(SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, drawable_w, drawable_h));
+    if (back_buffer_ && !SDL_SetTextureBlendMode(back_buffer_.get(), SDL_BLENDMODE_NONE)) {
+      back_buffer_.reset();
+    }
   }
+  // Fall back to SDL's window back buffer if a render target is unavailable.
+  const bool buffered = back_buffer_ && SDL_SetRenderTarget(renderer, back_buffer_.get());
+  try {
+    if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) || !SDL_RenderClear(renderer)) {
+      throw std::runtime_error(std::string("Clear HDR scope: ") + SDL_GetError());
+    }
+    if (visible_ && valid_) {
+      canvas_.prepare(renderer, drawable_w, drawable_h);
+      draw(canvas_);
+    }
+  } catch (...) {
+    if (buffered) {
+      SDL_SetRenderTarget(renderer, nullptr);
+    }
+    throw;
+  }
+  if (buffered && (!SDL_SetRenderTarget(renderer, nullptr) || !SDL_RenderTexture(renderer, back_buffer_.get(), nullptr, nullptr))) {
+    throw std::runtime_error(std::string("Copy HDR scope: ") + SDL_GetError());
+  }
+  needs_repaint_ = false;
 }
 
 }  // namespace hdr_scope

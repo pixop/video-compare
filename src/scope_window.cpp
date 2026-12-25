@@ -406,25 +406,24 @@ void ScopeWindow::present_frame(const AVFrame* filtered_frame, const bool allow_
 }
 
 void ScopeWindow::present_texture(SDL_Texture* texture) {
-  SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 100);
-  sdl_check_bool(SDL_RenderClear(renderer_), "SDL_RenderClear");
-
-  if (texture && !hdr_presentation()) {
-    sdl_check_bool(SDL_RenderTexture(renderer_, texture, nullptr, nullptr), "SDL_RenderTexture");
-  }
-
-  // The image fills the physical renderer output; align its overlays to
-  // those same coordinates, independently of the logical scope window size.
   int drawable_w = 0;
   int drawable_h = 0;
-  if (SDL_GetCurrentRenderOutputSize(renderer_, &drawable_w, &drawable_h) && drawable_w > 0 && drawable_h > 0) {
-    if (auto* hdr = hdr_presentation()) {
-      hdr->present(renderer_, drawable_w, drawable_h);
-    } else {
+  const bool sized = SDL_GetCurrentRenderOutputSize(renderer_, &drawable_w, &drawable_h) && drawable_w > 0 && drawable_h > 0;
+  if (auto* hdr = hdr_presentation()) {
+    if (!sized || drawable_w < 2) {
+      return;
+    }
+    hdr->present(renderer_, drawable_w, drawable_h);
+  } else {
+    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 100);
+    sdl_check_bool(SDL_RenderClear(renderer_), "SDL_RenderClear");
+    if (texture) {
+      sdl_check_bool(SDL_RenderTexture(renderer_, texture, nullptr, nullptr), "SDL_RenderTexture");
+    }
+    if (sized) {
       draw_left_right_overlay(renderer_, drawable_w, drawable_h, drawable_w / 2);
     }
   }
-
   SDL_RenderPresent(renderer_);
 }
 

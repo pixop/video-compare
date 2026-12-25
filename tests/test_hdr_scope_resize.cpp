@@ -47,6 +47,34 @@ std::array<int, 2> check_trace_and_labels(SDL_Renderer* renderer) {
   return coverage;
 }
 
+void test_buffered_redraw() {
+  struct Probe : hdr_scope::Presentation {
+    Probe() {
+      set_visible(true);
+      set_preview(true);
+    }
+    void clear_preview() override { set_preview(false); }
+    void draw(hdr_scope::Canvas& canvas) override {
+      auto* target = SDL_GetRenderTarget(canvas.renderer);
+      check(target != nullptr, "scope must compose offscreen");
+      check(!previous || target == previous, "reuse the buffer at unchanged size");
+      previous = target;
+      canvas.fill(0, 0, 8, 8, hdr_scope::kGold);
+    }
+    SDL_Texture* previous{nullptr};
+  };
+  ScopeWindow scope{ScopeWindow::Type::Waveform, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
+  auto* renderer = SDL_GetRenderer(SDL_GetWindowFromID(scope.window_id()));
+  int w = 0, h = 0;
+  check(SDL_GetCurrentRenderOutputSize(renderer, &w, &h), "get scope output size");
+  Probe probe;
+  for (int i = 0; i < 2; ++i) {
+    probe.request_repaint();
+    probe.present(renderer, w, h);
+    check(probe.previous && !SDL_GetRenderTarget(renderer), "restore the window after composing the scope");
+  }
+}
+
 void test_resize() {
   ScopeWindow scope{ScopeWindow::Type::Waveform, 160, 240, false, 0, true, ScopeColorMode::Rgb, "", true};
   scope.set_roi({0, 0, 320, 240}, 320, 240);
@@ -70,6 +98,7 @@ void test_resize() {
       event.window.data1 = type == SDL_EVENT_WINDOW_RESIZED ? 412 : 528;
       event.window.data2 = type == SDL_EVENT_WINDOW_RESIZED ? 240 : 320;
       check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize scope window");
+      check(SDL_SyncWindow(window), "wait for scope resize");
       SDL_PumpEvents();
     }
     check(scope.handle_event(event), "scope should consume resize/expose");
@@ -83,6 +112,7 @@ void test_resize() {
     check(!scope.native_hdr_should_present(), "scope should stop repainting when clean");
   }
 
+  scope.set_roi({0, 0, 0, 0}, 320, 240);
   scope.clear_native_hdr_preview();
   check(scope.native_hdr_should_present(), "clearing a waveform must request repaint");
   scope.render();
@@ -92,6 +122,7 @@ void test_resize() {
   check(SDL_ReadSurfacePixel(cleared.get(), cleared->w / 4, cleared->h / 2, &r, &g, &b, nullptr), "read cleared waveform pixel");
   check(r == 0 && g == 0 && b == 0, "clearing the preview must not display the old waveform");
 
+  scope.set_roi({0, 0, 320, 240}, 320, 240);
   hdr_scope_job::NativeHdrWaveformResult next;
   next.ok = true;
   next.width = 320;
@@ -243,6 +274,7 @@ void test_vectorscope_resize_repaints_retained() {
   event.window.data1 = 481;
   event.window.data2 = 193;
   check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize vectorscope window");
+  check(SDL_SyncWindow(window), "wait for scope resize");
   SDL_PumpEvents();
   check(scope.handle_event(event), "vectorscope resize consumed");
   check(scope.native_hdr_should_present(), "vectorscope resize requests repaint");
@@ -423,6 +455,7 @@ void test_histogram_resize_keeps_counts() {
   event.window.data1 = 480;
   event.window.data2 = 240;
   check(SDL_SetWindowSize(window, event.window.data1, event.window.data2), "resize histogram window");
+  check(SDL_SyncWindow(window), "wait for scope resize");
   check(scope.handle_event(event), "histogram resize consumed");
   scope.render();
   std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> after{SDL_RenderReadPixels(renderer, nullptr), SDL_DestroySurface};
@@ -446,6 +479,7 @@ int main() {
   }
   int result = EXIT_SUCCESS;
   try {
+    test_buffered_redraw();
     test_resize();
     test_histogram_percent_tick_labels();
     test_histogram_resize_keeps_counts();

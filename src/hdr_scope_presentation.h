@@ -85,6 +85,7 @@ class Presentation {
  private:
   virtual void draw(Canvas& canvas) = 0;
   Canvas canvas_;
+  Texture back_buffer_;
   bool valid_{false};
   bool visible_{false};
   bool needs_repaint_{true};

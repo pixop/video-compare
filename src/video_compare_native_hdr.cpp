@@ -8,6 +8,8 @@ void VideoCompare::invalidate_native_hdr_scope() {
   if (!config_.native_hdr || scope_manager_ == nullptr) {
     return;
   }
+  // The cancelled job may have been for the same sample we need next.
+  scope_update_state_.reset();
   scope_manager_->bump_native_hdr_waveform_epoch();
   native_hdr_scope_playback_.last_submit_us = 0;
 }
@@ -32,7 +34,6 @@ void VideoCompare::service_native_hdr_scope_for_playback(ScopeManager& manager, 
   const bool paused_forward_step = !playing && forward_navigate_frames > 0;
   const bool pause_edge = !playing && playback.was_playing;
   if (pause_edge) {
-    manager.clear_native_hdr_waveform_preview();
     // The pause edge can arrive on a poll-only call. Leave the sample dirty
     // until a repaint can submit it, even if the displayed pair is unchanged.
     update.reset();
@@ -75,6 +76,7 @@ void VideoCompare::sync_native_hdr_roi_invalid(const ScopeWindow::Roi& roi) {
   }
   if (last_scope_roi_valid_) {
     invalidate_native_hdr_scope();
+    scope_manager_->clear_native_hdr_waveform_preview();
   }
   last_scope_roi_valid_ = false;
 }

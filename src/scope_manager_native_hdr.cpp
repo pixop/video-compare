@@ -44,7 +44,9 @@ void ScopeManager::clear_native_hdr_waveform_preview() {
   }
 }
 
-void ScopeManager::invalidate_native_hdr_work_without_clearing_previews() {
+// Reject obsolete work but keep the last complete plots on screen until
+// their replacements arrive. An empty selection is cleared explicitly.
+void ScopeManager::bump_native_hdr_waveform_epoch() {
   if (!native_hdr_) {
     return;
   }
@@ -56,14 +58,6 @@ void ScopeManager::invalidate_native_hdr_work_without_clearing_previews() {
     native_hdr_slot_->completed_ = hdr_scope_job::NativeHdrScopeCompleted{};
     native_hdr_slot_->completed_ready_ = false;
   }
-}
-
-void ScopeManager::bump_native_hdr_waveform_epoch() {
-  if (!native_hdr_) {
-    return;
-  }
-  invalidate_native_hdr_work_without_clearing_previews();
-  clear_native_hdr_waveform_preview();
 }
 
 bool ScopeManager::native_hdr_scope_resubmit_due_pending() const { return native_hdr_scope_resubmit_due_; }
@@ -93,7 +87,7 @@ void ScopeManager::invalidate_native_hdr_waveform_for_close(const size_t closed_
   if (!native_hdr_) {
     return;
   }
-  invalidate_native_hdr_work_without_clearing_previews();
+  bump_native_hdr_waveform_epoch();
   if (windows_[closed_idx]) {
     windows_[closed_idx]->clear_native_hdr_preview();
   }

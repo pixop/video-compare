@@ -116,7 +116,6 @@ class ScopeManager {
 
   void ensure_native_hdr_waveform_worker();
   void invalidate_native_hdr_waveform_for_close(size_t closed_idx);
-  void invalidate_native_hdr_work_without_clearing_previews();
   void shutdown_native_hdr_waveform_worker();
   void native_hdr_waveform_worker_main();
   uint8_t native_hdr_scope_output_mask() const;

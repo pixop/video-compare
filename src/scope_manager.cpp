@@ -100,7 +100,7 @@ bool ScopeManager::request_toggle(ScopeWindow::Type type) {
   create_window(idx);
   start_worker(idx);
   if (native_hdr_) {
-    invalidate_native_hdr_work_without_clearing_previews();
+    bump_native_hdr_waveform_epoch();
     native_hdr_scope_resubmit_due_ = true;
   }
   return true;
