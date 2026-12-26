@@ -648,7 +648,7 @@ int main(int argc, char** argv) {
          {"vectorscope-options", {"--vectorscope-options"}, "set vectorscope options (e.g. 'mode=color4' for SDR or 'zoom=4:intensity=0.8' with --hdr)", 1},
          {"waveform-options", {"--waveform-options"}, "set waveform options (e.g. 'display=stack:scale=ire' for SDR or 'max_nits=1000' with --hdr)", 1},
          {"scope-color-mode", {"--scope-color-mode"}, "choose 'luminance', 'rgb' or 'yuv' for all scopes or set histogram:vectorscope:waveform (e.g. '::rgb' for waveform only)", 1},
-         {"scope-size", {"--scope-size"}, "set initial scope window size as WxH (total width by height); default 1024x256 (HDR vectorscope 800x432)", 1},
+         {"scope-size", {"--scope-size"}, "set initial scope window size as WxH (total width by height); default 1024x256", 1},
          {"scope-notop", {"--scope-notop"}, "do not keep scope windows always on top", 0},
          {"find-protocols", {"--find-protocols"}, "find FFmpeg input protocols that match the provided search term (e.g. 'ipfs', 'srt', or 'rtmp'; use \"\" to list all)", 1},
          {"demuxer", {"--demuxer"}, "left FFmpeg video demuxer name for both sides, specified as [type?][:options?] (e.g. 'rawvideo:pixel_format=rgb24,video_size=320x240,framerate=10')", 1},
