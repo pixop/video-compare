@@ -177,75 +177,18 @@ see all supported options.
 
 ## HDR playback
 
-By default, `video-compare` tone-maps HDR video for SDR displays. Use `-T rel` to approximate the
-relative brightness of HDR and SDR inputs.
+By default, `video-compare` tone-maps HDR video for SDR displays. Use `--hdr` to compare
+HDR10 (PQ), HLG and SDR inputs with HDR scopes and measurements on any display.
 
-Use `--hdr` to compare HDR10 (PQ), HLG and SDR inputs with HDR scopes and measurements on any
-display. By default, video-compare uses native HDR when available on macOS (Metal) or Windows
-(Direct3D 11). On Linux and SDR displays it shows a tone-mapped SDR preview.
+Native HDR is supported on macOS (Metal) and Windows (Direct3D 11). On Linux and SDR
+displays, a tone-mapped SDR preview is used instead.
 
     video-compare --hdr reference.mkv encode.mkv
 
-Use `--hdr-output native` to require native HDR or `--hdr-output sdr` to force the preview.
-To inspect highlights, lower the preview exposure with `--hdr-exposure`. You can also adjust
-exposure [during playback or while paused](#advanced). Exposure affects both sides equally
-and leaves measurements and source PNGs unchanged.
+Use `--hdr-output` to select the output mode, `--hdr-exposure` to adjust preview
+brightness and `--hdr-gain` to adjust individual input brightness.
 
-    video-compare --hdr --hdr-output sdr --hdr-exposure -2 reference.mkv encode.mkv
-
-Use `--sdr-white-nits` to set SDR reference white (default 100 nits) and `--hlg-peak-nits`
-to set the HLG reference display peak (default 1,000 nits). HLG system gamma adjusts
-automatically. Use `--hdr-gain` to multiply brightness in linear light for playback,
-analysis and all PNG exports.
-
-All three options accept one value for all inputs or `left:right`. Leave either side
-empty to keep its default. For example, compare the same HLG video at two peaks,
-raise SDR white on the right or double the gain on the left.
-
-    video-compare --hdr --hlg-peak-nits 600:1000 hlg.mkv __
-    video-compare --hdr --sdr-white-nits :203 hdr10.mkv sdr.mkv
-    video-compare --hdr --hdr-gain 2: left.mkv right.mkv
-
-The right value applies to all right videos unless you override it for a specific file.
-
-    video-compare --hdr --hlg-peak-nits :600 reference.mkv a.mkv b.mkv::hlg-peak-nits=400
-
-The source checkout includes five animated reference clips in `patterns/`. The two gamut
-wheels should match in default SDR playback. In HDR mode, the BT.2020 wheel should
-trace a hexagon through all six 58% PQ targets on the vectorscope. See
-`patterns/README.md` for the gamut and luminance tests.
-
-    video-compare patterns/gamut-709.mkv patterns/gamut-2020.mkv
-    video-compare --hdr --vectorscope-window patterns/gamut-709.mkv patterns/gamut-2020.mkv
-
-## Scope color modes
-
-Use `--scope-color-mode` to choose `luminance`, `rgb` or `yuv` for all scopes, or set each
-one in `histogram:vectorscope:waveform` order. Leave a field empty to keep its default.
-For example, to open an RGB waveform and leave the other scopes unchanged, run
-
-    video-compare --waveform-window --scope-color-mode ::rgb reference.mkv encode.mkv
-
-| Scope | SDR default | HDR default |
-|---|---|---|
-| Histogram (F1) | RGB | Luminance in nits |
-| Vectorscope (F2) | Cb/Cr | Cb/Cr |
-| Waveform (F3) | Luma (Y′) | Luminance in nits |
-
-For the histogram and waveform, `luminance` shows Y′ in SDR and luminance in nits with
-`--hdr`. Select `rgb` for R, G and B or `yuv` for Y′, Cb and Cr. The vectorscope plots
-B′ against R′ in `rgb` mode and Cb against Cr in the other two modes.
-
-For RGB and YUV, choose `stack` for vertical plots, `parade` for side-by-side plots or
-`overlay` to combine the channels. Histograms default to `stack`. Waveforms default to
-`stack` in SDR and `parade` in HDR. This example works with or without `--hdr`.
-
-    video-compare --hdr --scope-color-mode rgb \
-        --histogram-window --histogram-options display_mode=overlay \
-        --waveform-window --waveform-options display=stack reference.mkv encode.mkv
-
-In SDR mode, `--histogram-options`, `--vectorscope-options` and `--waveform-options` accept
-the corresponding FFmpeg filter options. With `--hdr`, see [HDR scope options and defaults](docs/HDR_STATUS.md#hdr-scopes).
+See [HDR reference patterns](patterns/README.md) for animated gamut and luminance tests.
 
 ## Configuration file
 
@@ -308,8 +251,8 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 - `T`: Toggle nearest-neighbor/bilinear video texture filtering
 - `Y`: Cycle through subtraction modes
 - `U`: Toggle luminance-only subtraction mode
-- `B`: Decrease SDR preview exposure by 0.5 EV with `--hdr`
-- `N`: Increase SDR preview exposure by 0.5 EV with `--hdr`
+- `B`: Decrease SDR preview exposure (HDR mode)
+- `N`: Increase SDR preview exposure (HDR mode)
 - `W`: Fit and center window to current video view
 - `X`: Show the current video frame and UI update rates (FPS)
 - `F1`: Toggle Histogram window
