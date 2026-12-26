@@ -162,7 +162,8 @@ $(integration_bin): $(integration_obj) $(integration_app_obj)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(integration_wrap_seek) $(LDLIBS)
 
 .PHONY: check
-check: $(test_bin)
+check: $(test_bin) $(target)
+	sh tests/check_input_options.sh ./$(target)
 	@set -e; \
 	for test in $(test_bin); do \
 		echo "Running $$test"; \

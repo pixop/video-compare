@@ -9,6 +9,8 @@
 #include <map>
 #include <regex>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 #include <vector>
 #include "argagg.h"
 #include "controls.h"
@@ -305,10 +307,21 @@ TimeShiftConfig parse_time_shift(const std::string& time_shift_arg) {
   return config;
 }
 
-const std::string get_nth_token_or_empty(const std::string& options_string, const char delimiter, const size_t n) {
-  auto tokens = string_split(options_string, delimiter);
-
+std::string get_nth_token_or_empty(const std::vector<std::string>& tokens, size_t n) {
   return tokens.size() > n ? tokens[n] : "";
+}
+
+std::pair<std::string, std::string> split_input_option(const std::string& spec, const std::string& option) {
+  // string_split drops a trailing empty token. Count separators to distinguish "a", "a:" and "a:b:".
+  const auto separators = std::count(spec.begin(), spec.end(), ':');
+  if (spec.empty() || spec == ":" || separators > 1) {
+    throw std::logic_error{option + " expects one value or left:right with at least one side specified"};
+  }
+  if (separators == 0) {
+    return {spec, spec};
+  }
+  const auto tokens = string_split(spec, ':');
+  return {tokens[0], get_nth_token_or_empty(tokens, 1)};
 }
 
 AVDictionary* upsert_avdict_options(AVDictionary* dict, const std::string& options_string) {
@@ -454,10 +467,13 @@ unsigned parse_peak_nits(const std::string& nits_str, const std::string& option 
   return static_cast<unsigned>(nits);
 }
 
-float parse_hdr_multiplier(const std::string& value, const std::string& option, const bool native_hdr) {
+void require_hdr(bool native_hdr, const std::string& option) {
   if (!native_hdr) {
     throw std::logic_error{option + " requires --hdr"};
   }
+}
+
+float parse_positive_multiplier(const std::string& value, const std::string& option) {
   const double multiplier = std::regex_match(value, POSITIVE_NUMBER_RE) ? parse_strict_double(value) : 0.0;
   if (multiplier < std::numeric_limits<float>::min() || multiplier > std::numeric_limits<float>::max()) {
     throw std::logic_error{option + " requires a positive number"};
@@ -465,63 +481,24 @@ float parse_hdr_multiplier(const std::string& value, const std::string& option, 
   return static_cast<float>(multiplier);
 }
 
-constexpr const char* hdr_input_options[] = {"hdr-gain", "sdr-white-nits", "hlg-peak-nits"};
-
-void set_hdr_input_option(hdr_color::InputSettings& input, const std::string& key, const std::string& value, bool native_hdr) {
-  const std::string option = "--" + key;
-  if (key == "hdr-gain") {
-    input.gain = parse_hdr_multiplier(value, option, native_hdr);
-  } else if (!native_hdr) {
-    throw std::logic_error{option + " requires --hdr"};
-  } else if (key == "sdr-white-nits") {
-    input.levels.sdr_white_nits = parse_peak_nits(value, option);
-  } else if (key == "hlg-peak-nits") {
-    input.levels.hlg = hdr_color::HlgReference(parse_peak_nits(value, option));
-  }
-}
-
-void parse_hdr_input_pair(const std::string& key, const std::string& spec, bool native_hdr, hdr_color::InputSettings& left, hdr_color::InputSettings& right) {
-  const auto colon = spec.find(':');
-  if (colon == std::string::npos) {
-    set_hdr_input_option(left, key, spec, native_hdr);
-    set_hdr_input_option(right, key, spec, native_hdr);
-    return;
-  }
-  if (spec == ":" || spec.find(':', colon + 1) != std::string::npos) {
-    throw std::logic_error{"--" + key + " expects one value or left:right with at least one side specified"};
-  }
-  if (colon > 0) {
-    set_hdr_input_option(left, key, spec.substr(0, colon), native_hdr);
-  }
-  if (colon + 1 < spec.size()) {
-    set_hdr_input_option(right, key, spec.substr(colon + 1), native_hdr);
-  }
-}
-
-float parse_boost_tone(const std::string& boost_str) {
-  if (boost_str.empty()) {
-    return 1.0;
-  }
-  if (!std::regex_match(boost_str, POSITIVE_NUMBER_RE)) {
-    throw std::logic_error{"Cannot parse boost tone; must be a valid number, e.g. 1.3 or 3.0"};
-  }
-  return static_cast<float>(parse_strict_double(boost_str));
+float parse_boost_tone(const std::string& value) {
+  return value.empty() ? 1.0F : parse_positive_multiplier(value, "--boost-tone");
 }
 
 // Parse an FFmpeg parameter spec string (format: "name[:options]" or "name:device:options" for hwaccel)
 // Returns the main value and sets options in the provided AVDictionary
 // For hwaccel with join_tokens_0_and_1=true, joins tokens 0 and 1 as the main value
 std::string parse_ffmpeg_param_spec(const std::string& spec, const std::string& template_spec, AVDictionary*& options, const std::string& type_name, int options_token_idx, bool use_default_demuxer_opts, bool join_tokens_0_and_1) {
-  std::string result = safe_replace_placeholder(spec, template_spec, type_name);
+  const auto tokens = string_split(safe_replace_placeholder(spec, template_spec, type_name), ':');
   AVDictionary* base_dict = options;
   if (!base_dict && use_default_demuxer_opts) {
     base_dict = create_default_demuxer_options();
   }
-  options = upsert_avdict_options(base_dict, get_nth_token_or_empty(result, ':', options_token_idx));
+  options = upsert_avdict_options(base_dict, get_nth_token_or_empty(tokens, options_token_idx));
   if (join_tokens_0_and_1) {
-    return string_join({get_nth_token_or_empty(result, ':', 0), get_nth_token_or_empty(result, ':', 1)}, ":");
+    return string_join({get_nth_token_or_empty(tokens, 0), get_nth_token_or_empty(tokens, 1)}, ":");
   } else {
-    return get_nth_token_or_empty(result, ':', 0);
+    return get_nth_token_or_empty(tokens, 0);
   }
 }
 
@@ -601,10 +578,17 @@ void apply_right_video_spec(InputVideo& video, const RightVideoSpec& spec, const
   if (const std::string* val = get_param("peak-nits")) {
     video.peak_luminance_nits = parse_peak_nits(*val);
   }
-  for (const auto* key : hdr_input_options) {
-    if (const auto* value = get_param(key)) {
-      set_hdr_input_option(video.hdr, key, *value, native_hdr);
-    }
+  if (const std::string* val = get_param("hdr-gain")) {
+    require_hdr(native_hdr, "--hdr-gain");
+    video.hdr.gain = parse_positive_multiplier(*val, "--hdr-gain");
+  }
+  if (const std::string* val = get_param("sdr-white-nits")) {
+    require_hdr(native_hdr, "--sdr-white-nits");
+    video.hdr.levels.sdr_white_nits = parse_peak_nits(*val, "--sdr-white-nits");
+  }
+  if (const std::string* val = get_param("hlg-peak-nits")) {
+    require_hdr(native_hdr, "--hlg-peak-nits");
+    video.hdr.levels.hlg = hdr_color::HlgReference(parse_peak_nits(*val, "--hlg-peak-nits"));
   }
   if (const std::string* val = get_param("boost-tone")) {
     video.boost_tone = parse_boost_tone(*val);
@@ -805,9 +789,7 @@ int main(int argc, char** argv) {
       config.use_10_bpc = args["10-bpc"];
       config.native_hdr = args["hdr"];
       if (args["hdr-output"]) {
-        if (!config.native_hdr) {
-          throw std::logic_error{"--hdr-output requires --hdr"};
-        }
+        require_hdr(config.native_hdr, "--hdr-output");
         const auto& mode = static_cast<const std::string&>(args["hdr-output"]);
         if (mode == "native") {
           config.hdr_output.mode = hdr_output::Mode::Native;
@@ -818,9 +800,7 @@ int main(int argc, char** argv) {
         }
       }
       if (args["hdr-exposure"]) {
-        if (!config.native_hdr) {
-          throw std::logic_error{"--hdr-exposure requires --hdr"};
-        }
+        require_hdr(config.native_hdr, "--hdr-exposure");
         const auto& value = static_cast<const std::string&>(args["hdr-exposure"]);
         if (!std::regex_match(value, SIGNED_NUMBER_RE)) {
           throw std::logic_error{"--hdr-exposure expects a number in stops (e.g. -2 or 0.5)"};
@@ -834,13 +814,39 @@ int main(int argc, char** argv) {
       if (config.native_hdr) {
         config.use_10_bpc = true;
       }
-      for (const auto* key : hdr_input_options) {
-        if (args[key]) {
-          parse_hdr_input_pair(key, static_cast<const std::string&>(args[key]), config.native_hdr, config.left.hdr, right_template.hdr);
+      if (args["hdr-gain"]) {
+        require_hdr(config.native_hdr, "--hdr-gain");
+        const auto values = split_input_option(args["hdr-gain"], "--hdr-gain");
+        if (!values.first.empty()) {
+          config.left.hdr.gain = parse_positive_multiplier(values.first, "--hdr-gain");
+        }
+        if (!values.second.empty()) {
+          right_template.hdr.gain = parse_positive_multiplier(values.second, "--hdr-gain");
+        }
+      }
+      if (args["sdr-white-nits"]) {
+        require_hdr(config.native_hdr, "--sdr-white-nits");
+        const auto values = split_input_option(args["sdr-white-nits"], "--sdr-white-nits");
+        if (!values.first.empty()) {
+          config.left.hdr.levels.sdr_white_nits = parse_peak_nits(values.first, "--sdr-white-nits");
+        }
+        if (!values.second.empty()) {
+          right_template.hdr.levels.sdr_white_nits = parse_peak_nits(values.second, "--sdr-white-nits");
+        }
+      }
+      if (args["hlg-peak-nits"]) {
+        require_hdr(config.native_hdr, "--hlg-peak-nits");
+        const auto values = split_input_option(args["hlg-peak-nits"], "--hlg-peak-nits");
+        if (!values.first.empty()) {
+          config.left.hdr.levels.hlg = hdr_color::HlgReference(parse_peak_nits(values.first, "--hlg-peak-nits"));
+        }
+        if (!values.second.empty()) {
+          right_template.hdr.levels.hlg = hdr_color::HlgReference(parse_peak_nits(values.second, "--hlg-peak-nits"));
         }
       }
       if (args["hdr-text-boost"]) {
-        config.hdr_text_boost = parse_hdr_multiplier(static_cast<const std::string&>(args["hdr-text-boost"]), "--hdr-text-boost", config.native_hdr);
+        require_hdr(config.native_hdr, "--hdr-text-boost");
+        config.hdr_text_boost = parse_positive_multiplier(args["hdr-text-boost"], "--hdr-text-boost");
       }
       config.fast_input_alignment = args["fast-alignment"];
       config.bilinear_texture_filtering = args["bilinear-texture"];
@@ -870,32 +876,16 @@ int main(int argc, char** argv) {
         }
       }
       if (args["color-space"]) {
-        auto color_space_spec = static_cast<const std::string&>(args["color-space"]);
-        auto left_color_space = get_nth_token_or_empty(color_space_spec, ':', 0);
-
-        config.left.color_space = left_color_space;
-        right_template.color_space = (color_space_spec == left_color_space) ? color_space_spec : get_nth_token_or_empty(color_space_spec, ':', 1);
+        std::tie(config.left.color_space, right_template.color_space) = split_input_option(args["color-space"], "--color-space");
       }
       if (args["color-range"]) {
-        auto color_range_spec = static_cast<const std::string&>(args["color-range"]);
-        auto left_color_range = get_nth_token_or_empty(color_range_spec, ':', 0);
-
-        config.left.color_range = left_color_range;
-        right_template.color_range = (color_range_spec == left_color_range) ? color_range_spec : get_nth_token_or_empty(color_range_spec, ':', 1);
+        std::tie(config.left.color_range, right_template.color_range) = split_input_option(args["color-range"], "--color-range");
       }
       if (args["color-primaries"]) {
-        auto color_primaries_spec = static_cast<const std::string&>(args["color-primaries"]);
-        auto left_primaries = get_nth_token_or_empty(color_primaries_spec, ':', 0);
-
-        config.left.color_primaries = left_primaries;
-        right_template.color_primaries = (color_primaries_spec == left_primaries) ? color_primaries_spec : get_nth_token_or_empty(color_primaries_spec, ':', 1);
+        std::tie(config.left.color_primaries, right_template.color_primaries) = split_input_option(args["color-primaries"], "--color-primaries");
       }
       if (args["color-trc"]) {
-        auto color_trc_spec = static_cast<const std::string&>(args["color-trc"]);
-        auto left_trc = get_nth_token_or_empty(color_trc_spec, ':', 0);
-
-        config.left.color_trc = left_trc;
-        right_template.color_trc = (color_trc_spec == left_trc) ? color_trc_spec : get_nth_token_or_empty(color_trc_spec, ':', 1);
+        std::tie(config.left.color_trc, right_template.color_trc) = split_input_option(args["color-trc"], "--color-trc");
       }
       if (args["window-size"]) {
         if (config.fit_window_to_usable_bounds) {
@@ -903,15 +893,12 @@ int main(int argc, char** argv) {
         }
 
         const std::string window_size_arg = args["window-size"];
-        if (!std::regex_match(window_size_arg, OPTIONAL_DIMS_RE)) {
+        std::smatch sm;
+        if (!std::regex_match(window_size_arg, sm, OPTIONAL_DIMS_RE)) {
           throw std::logic_error{"Cannot parse window size argument (required format: [width]x[height], e.g. 800x600, 1280x or x480)"};
         }
 
-        const std::regex delimiter_re("x");
-
-        auto const token_vec = std::vector<std::string>(std::sregex_token_iterator{begin(window_size_arg), end(window_size_arg), delimiter_re, -1}, std::sregex_token_iterator{});
-
-        config.window_size = std::make_tuple(!token_vec[0].empty() ? std::stoi(token_vec[0]) : -1, token_vec.size() == 2 ? std::stoi(token_vec[1]) : -1);
+        config.window_size = std::make_tuple(sm[1].length() ? std::stoi(sm[1].str()) : -1, sm[2].length() ? std::stoi(sm[2].str()) : -1);
       }
 
       if (args["auto-loop-mode"]) {
@@ -961,21 +948,17 @@ int main(int argc, char** argv) {
         config.wheel_sensitivity = parse_strict_double(wheel_sensitivity_arg);
       }
       if (args["tone-map-mode"]) {
-        auto tone_mapping_mode_spec = static_cast<const std::string&>(args["tone-map-mode"]);
-        auto left_tone_mapping_mode = get_nth_token_or_empty(tone_mapping_mode_spec, ':', 0);
-
-        config.left.tone_mapping_mode = parse_tone_mapping_mode(left_tone_mapping_mode);
-        right_template.tone_mapping_mode = (tone_mapping_mode_spec == left_tone_mapping_mode) ? config.left.tone_mapping_mode : parse_tone_mapping_mode(get_nth_token_or_empty(tone_mapping_mode_spec, ':', 1));
+        const auto values = split_input_option(args["tone-map-mode"], "--tone-map-mode");
+        config.left.tone_mapping_mode = parse_tone_mapping_mode(values.first);
+        right_template.tone_mapping_mode = parse_tone_mapping_mode(values.second);
       } else if (config.native_hdr) {
         config.left.tone_mapping_mode = ToneMapping::Off;
         right_template.tone_mapping_mode = ToneMapping::Off;
       }
       if (args["tone-map-algorithm"]) {
-        auto tone_map_algorithm_spec = static_cast<const std::string&>(args["tone-map-algorithm"]);
-        auto left_tone_map_algorithm = get_nth_token_or_empty(tone_map_algorithm_spec, ':', 0);
-
-        config.left.tone_map_algorithm = parse_tone_map_algorithm(left_tone_map_algorithm);
-        right_template.tone_map_algorithm = (tone_map_algorithm_spec == left_tone_map_algorithm) ? config.left.tone_map_algorithm : parse_tone_map_algorithm(get_nth_token_or_empty(tone_map_algorithm_spec, ':', 1));
+        const auto values = split_input_option(args["tone-map-algorithm"], "--tone-map-algorithm");
+        config.left.tone_map_algorithm = parse_tone_map_algorithm(values.first);
+        right_template.tone_map_algorithm = parse_tone_map_algorithm(values.second);
       }
 
       // scopes
@@ -1055,7 +1038,7 @@ int main(int argc, char** argv) {
       config.left.demuxer = parse_ffmpeg_param_spec(config.left.demuxer, "", config.left.demuxer_options, "demuxer", 1, false, false);
       right_template.demuxer = parse_ffmpeg_param_spec(right_template.demuxer, "", right_template.demuxer_options, "demuxer", 1, false, false);
 
-      // decder
+      // decoder
       if (args["decoder"]) {
         config.left.decoder = static_cast<const std::string&>(args["decoder"]);
         right_template.decoder = static_cast<const std::string&>(args["decoder"]);
@@ -1107,11 +1090,9 @@ int main(int argc, char** argv) {
         }
       }
       if (args["boost-tone"]) {
-        auto boost_tone_spec = static_cast<const std::string&>(args["boost-tone"]);
-        auto left_boost_tone = get_nth_token_or_empty(boost_tone_spec, ':', 0);
-
-        config.left.boost_tone = parse_boost_tone(left_boost_tone);
-        right_template.boost_tone = (boost_tone_spec == left_boost_tone) ? config.left.boost_tone : parse_boost_tone(get_nth_token_or_empty(boost_tone_spec, ':', 1));
+        const auto values = split_input_option(args["boost-tone"], "--boost-tone");
+        config.left.boost_tone = parse_boost_tone(values.first);
+        right_template.boost_tone = parse_boost_tone(values.second);
       }
 
       validate_tone_mapping_for_side(config.left.side_description, config.left.tone_mapping_mode, config.left.tone_map_algorithm);

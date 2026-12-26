@@ -6,6 +6,8 @@ Headless regression suite (also run by GitHub Actions on Linux, macOS, and Windo
 make check
 ```
 
+The suite also runs `tests/check_input_options.sh` against the built executable to check per-input options, omitted sides, malformed values and right-file overrides before playback.
+
 One suite:
 
 ```sh
