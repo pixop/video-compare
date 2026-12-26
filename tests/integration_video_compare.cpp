@@ -346,6 +346,24 @@ void sleep_ms(const int ms) {
   std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
+struct SyncPlaybackTiming {
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point started;
+  Clock::time_point pause_requested;
+
+  bool check(double pts) const {
+    // The event thread can wake late on a busy runner. Keep the existing
+    // allowances for startup lag and playback lead relative to elapsed time.
+    const double elapsed = std::chrono::duration<double>(pause_requested - started).count();
+    if (pts < elapsed - 0.50 || pts > elapsed + 0.35) {
+      std::fprintf(stderr, "FAIL sync playback PTS %.3f after %.3f s (expected %.3f to %.3f)\n", pts, elapsed, elapsed - 0.50, elapsed + 0.35);
+      return false;
+    }
+    std::printf("Sync playback PTS %.3f after %.3f s\n", pts, elapsed);
+    return true;
+  }
+};
+
 void require_readable_file(const char* path) {
   FILE* file = std::fopen(path, "rb");
   if (file == nullptr) {
@@ -1104,7 +1122,8 @@ bool set_test_clipboard(const char* text) {
   return request.success;
 }
 
-void run_event_script(const Scenario scenario, const Uint32 existing_window_id, std::atomic<bool>& finished, const IntegrationStdoutCapture& capture, const std::vector<std::string>& seek_sync_files) {
+void run_event_script(const Scenario scenario, const Uint32 existing_window_id, std::atomic<bool>& finished, const IntegrationStdoutCapture& capture, const std::vector<std::string>& seek_sync_files,
+                      SyncPlaybackTiming& timing) {
   // The main thread writes the clipboard before logging the copied position.
   // Observe that write before the helper replaces the clipboard for a paste.
   const auto wait_for_copy = [&](size_t count) {
@@ -1330,7 +1349,8 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   } else if (scenario == Scenario::MultiRightSync || scenario == Scenario::QuantizedSync) {
     // Exercise normal playback, then count exact steps from a known position.
     push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
-    sleep_ms(1000);
+    std::this_thread::sleep_until(timing.started + std::chrono::seconds(2));
+    timing.pause_requested = SyncPlaybackTiming::Clock::now();
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     push_copy_timestamp();
     sleep_ms(200);
@@ -1931,6 +1951,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
   std::atomic<bool> finished{false};
   std::thread helper;
+  SyncPlaybackTiming timing;
   int exit_code = EXIT_SUCCESS;
   std::vector<playback_keyframe::KeyframeNavigationLandingObservation> keyframe_landing_observations;
   playback_keyframe::KeyframeNavigationLandingObserver keyframe_landing_observer;
@@ -1969,8 +1990,9 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       }
     }
     const Uint32 window_id = scenario == Scenario::EventInjection ? first_sdl_window_id() : 0;
+    timing.started = SyncPlaybackTiming::Clock::now();
     helper = std::thread([&, scenario, window_id]() {
-      run_event_script(scenario, window_id, finished, integration_stdout, seek_sync_files);
+      run_event_script(scenario, window_id, finished, integration_stdout, seek_sync_files, timing);
       SDL_CleanupTLS();
     });
     video_compare();
@@ -2177,7 +2199,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     const double right_fps = fps / av_q2d(config.time_shift.multiplier);
     const double shift_frames = config.time_shift.offset_ms * fps / 1000.0;
     const bool check_target = shift_frames > 0 && std::fabs(shift_frames - std::round(shift_frames)) < 0.5;
-    if (fps <= 0 || times.size() != 7 || times[0] < 1.50 || times[0] > 2.35 || std::fabs(times[2] - times[3]) > 0.0011 ||
+    if (fps <= 0 || times.size() != 7 || !timing.check(times[0]) || std::fabs(times[2] - times[3]) > 0.0011 ||
         (check_target && std::fabs(times[2] - std::round(shift_frames) / right_fps) > 0.0011) ||
         std::fabs(times[4] - times[1] - 5.0 / fps) > 0.002 || std::fabs(times[5] - times[6]) > 0.002 ||
         std::fabs(times[5] - times[3] - 5.0 / right_fps) > 0.002 || std::fabs(times[6] - times[2] - 5.0 / right_fps) > 0.002) {
@@ -2198,8 +2220,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       std::fprintf(stderr, "FAIL multi-right-sync expected seek to zero and all three inputs at 0.200 s\n");
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
       exit_code = EXIT_FAILURE;
-    } else if (times[0] < 1.5 || times[0] > 2.35) {
-      std::fprintf(stderr, "FAIL multi-right-sync copied PTS %.3f outside [1.50, 2.35] after 2 seconds\n", times[0]);
+    } else if (!timing.check(times[0])) {
       exit_code = EXIT_FAILURE;
     } else if (output.find("Active right video: 2/2") == std::string::npos) {
       std::fprintf(stderr, "FAIL multi-right-sync Tab did not produce 'Active right video: 2/2'\n");
