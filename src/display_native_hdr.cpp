@@ -114,8 +114,8 @@ void Display::print_native_hdr_metrics(const AVFrame* left_frame, const AVFrame*
   } else {
     SDL_Rect effective_roi_left{};
     SDL_Rect effective_roi_right{};
-    const AVFramePtr left_crop(crop_rgb_frame(left_frame, roi, &effective_roi_left), frame_deleter);
-    const AVFramePtr right_crop(crop_rgb_frame(right_frame, roi, &effective_roi_right), frame_deleter);
+    const auto left_crop = display_readout::crop_rgb_frame(left_frame, roi, effective_roi_left);
+    const auto right_crop = display_readout::crop_rgb_frame(right_frame, roi, effective_roi_right);
 
     if (!SDL_RectsEqual(&effective_roi_left, &effective_roi_right)) {
       std::cerr << "Error: Left and right effective ROIs are different for HDR metrics" << std::endl;

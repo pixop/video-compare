@@ -1853,36 +1853,6 @@ std::string Display::get_and_format_rgb_yuv_pixel(uint8_t* rgb_plane, const size
   return "RGB" + format_pixel(rgb) + ", YUV" + format_pixel(yuv);
 }
 
-AVFrame* Display::crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect* out_effective_roi) {
-  int bpp = 0;
-  if (src->format == AV_PIX_FMT_RGB24) {
-    bpp = 3;
-  } else if (src->format == AV_PIX_FMT_RGB48LE) {
-    bpp = 6;
-  } else {
-    throw std::runtime_error("Unknown packed RGB format");
-  }
-
-  AVFrame* cropped_frame = av_frame_clone(src);
-  if (!cropped_frame) {
-    throw std::runtime_error("Unable to clone source frame");
-  }
-
-  const int x = clamp_range(roi.x, 0, src->width - 1);
-  const int y = clamp_range(roi.y, 0, src->height - 1);
-  const int w = clamp_range(roi.w, 1, src->width - x);
-  const int h = clamp_range(roi.h, 1, src->height - y);
-
-  if (out_effective_roi != nullptr) {
-    *out_effective_roi = {x, y, w, h};
-  }
-
-  cropped_frame->data[0] = cropped_frame->data[0] + y * cropped_frame->linesize[0] + x * bpp;
-  cropped_frame->width = w;
-  cropped_frame->height = h;
-  return cropped_frame;
-}
-
 void Display::print_sdr_metrics(const AVFrame* left_frame, const AVFrame* right_frame) {
   if (conversion_fit_ == ConversionFit::Native && !metrics_padding_warned_) {
     const int left_orig_w = FrameMetadata::get_original_width(left_frame, left_frame->width);
@@ -1902,8 +1872,8 @@ void Display::print_sdr_metrics(const AVFrame* left_frame, const AVFrame* right_
   } else {
     SDL_Rect effective_roi_left{}, effective_roi_right{};
 
-    const AVFramePtr left_crop(crop_rgb_frame(left_frame, roi, &effective_roi_left), frame_deleter);
-    const AVFramePtr right_crop(crop_rgb_frame(right_frame, roi, &effective_roi_right), frame_deleter);
+    const auto left_crop = display_readout::crop_rgb_frame(left_frame, roi, effective_roi_left);
+    const auto right_crop = display_readout::crop_rgb_frame(right_frame, roi, effective_roi_right);
 
     // assert dimensions are the same
     if (!SDL_RectsEqual(&effective_roi_left, &effective_roi_right)) {

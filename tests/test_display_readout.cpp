@@ -82,6 +82,27 @@ void test_matrices() {
   expect_yuv("YUV(30175,46395,20051)");
 }
 
+void test_metric_crops() {
+  for (const auto format : {AV_PIX_FMT_RGB24, AV_PIX_FMT_RGB48LE}) {
+    const auto release = [](AVFrame* frame) { av_frame_free(&frame); };
+    std::unique_ptr<AVFrame, decltype(release)> source(av_frame_alloc(), release);
+    check(source != nullptr, "frame allocation");
+    source->format = format;
+    source->width = source->height = 8;
+    check(av_frame_get_buffer(source.get(), 32) == 0, "frame buffer allocation");
+    auto* pixel = source->data[0] + 3 * source->linesize[0] + 2 * (format == AV_PIX_FMT_RGB24 ? 3 : 6);
+    *pixel = 123;
+    SDL_Rect effective{};
+    const SDL_Rect expected{2, 3, 6, 5};
+    for (int i = 0; i < 2; ++i) {
+      const auto crop = display_readout::crop_rgb_frame(source.get(), {2, 3, 9, 6}, effective);
+      check(SDL_RectsEqual(&effective, &expected) && crop->width == 6 && crop->height == 5, "clipped metrics ROI");
+      check(crop->data[0] == pixel && *pixel == 123 && !av_frame_is_writable(source.get()), "shared crop");
+    }
+    check(av_frame_is_writable(source.get()) && *pixel == 123, "original frame after repeated crops");
+  }
+}
+
 void test_metrics() {
   AVFrame left{}, right{};
   left.pts = 1234000;
@@ -108,6 +129,7 @@ int main() {
   try {
     test_pixels();
     test_matrices();
+    test_metric_crops();
     test_metrics();
     std::cout << "test_display_readout: OK\n";
   } catch (const std::exception& e) {

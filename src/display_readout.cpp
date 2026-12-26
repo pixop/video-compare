@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <stdexcept>
 
 extern "C" {
+#include <libavutil/common.h>
 #include <libavutil/intreadwrite.h>
 }
 
@@ -66,6 +68,30 @@ std::string hdr_pixels(const AVFrame* left, const AVFrame* right, int x, int y, 
     line += string_sprintf("  ΔY(%+.2f nits)", left_photo.y_bt2020_nits - right_photo.y_bt2020_nits);
   }
   return line;
+}
+
+MetricCrop crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect& effective_roi) {
+  int bpp = 0;
+  if (src->format == AV_PIX_FMT_RGB24) {
+    bpp = 3;
+  } else if (src->format == AV_PIX_FMT_RGB48LE) {
+    bpp = 6;
+  } else {
+    throw std::runtime_error("Unknown packed RGB format");
+  }
+
+  MetricCrop crop(av_frame_clone(src), [](AVFrame* frame) { av_frame_free(&frame); });
+  if (!crop) {
+    throw std::runtime_error("Unable to clone source frame");
+  }
+
+  const int x = av_clip(roi.x, 0, src->width - 1);
+  const int y = av_clip(roi.y, 0, src->height - 1);
+  crop->width = av_clip(roi.w, 1, src->width - x);
+  crop->height = av_clip(roi.h, 1, src->height - y);
+  crop->data[0] += static_cast<ptrdiff_t>(y) * crop->linesize[0] + x * bpp;
+  effective_roi = {x, y, crop->width, crop->height};
+  return crop;
 }
 
 std::string metrics(const AVFrame* left, const AVFrame* right, const SDL_Rect& roi, int width, int height, const std::string& psnr, const std::string& ssim, const std::string& vmaf) {

@@ -454,7 +454,6 @@ class Display {
   std::string format_pixel(const std::array<int, 3>& rgb);
   std::string get_and_format_rgb_yuv_pixel(uint8_t* rgb_plane, const size_t pitch, const AVFrame* frame, const int x, const int y);
 
-  static AVFrame* crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect* effective_roi);
   void print_sdr_metrics(const AVFrame* left, const AVFrame* right);
   void print_native_hdr_metrics(const AVFrame* left, const AVFrame* right);
 
