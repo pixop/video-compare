@@ -19,7 +19,8 @@ FRAMES = FPS * SECONDS
 LEVELS = np.array([0, .01, .1, 1, 10, 50, 100, 203, 400, 1000, 4000, 10000])
 TRANSFERS = {"sdr": "bt709", "pq": "smpte2084", "hlg": "arib-std-b67"}
 Y2020 = np.array([.2627, .6780, .0593])
-PATCH_NITS = 40
+HUES = 2 * FRAMES  # Two hue samples per tick of the rotating wheel.
+SDR_FILTER = "format=rgb48,zscale=p=bt709:t=iec61966-2-1:npl=500"
 DARK = .25
 
 
@@ -60,9 +61,9 @@ def label_layer(title, unit, captions):
     return DARK + (80 - DARK) * (np.asarray(mask) / 255) ** 2
 
 
-def neutral_frame(light, transfer):
-    # Raw planar limited-range 10-bit 4:2:0, Y' followed by Cb and Cr.
-    planes = np.full((H * 3 // 2, W), 512, dtype="<u2")
+def neutral_frame(light, transfer, full_chroma=False):
+    # Raw planar limited-range 10-bit Y' followed by Cb and Cr.
+    planes = np.full((H * 3 if full_chroma else H * 3 // 2, W), 512, dtype="<u2")
     planes[:H] = np.rint(64 + 876 * signal(light, transfer))
     return planes
 
@@ -95,29 +96,57 @@ def rgb_to_xyz(primaries):
 
 
 BT709 = rgb_to_xyz([(.64, .33), (.30, .60), (.15, .06)])
-P3 = rgb_to_xyz([(.68, .32), (.265, .69), (.15, .06)])
 BT2020 = rgb_to_xyz([(.708, .292), (.170, .797), (.131, .046)])
 
 
-def vertices(gamut):
-    # Saturated R, Y, G, C, B, M in linear BT.2020. A sliver of P3 red
-    # falls outside BT.2020. Clip before normalizing each vertex to equal Y.
-    colors = np.array([[1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1], [1, 0, 1]])
-    rgb = np.maximum(colors @ np.linalg.solve(BT2020, gamut).T, 0)
-    return rgb * (PATCH_NITS / (rgb @ Y2020))[:, None]
-
-
-def write_rgb(frame, x, y, rgb):
-    """Convert an even-aligned BT.2020 patch to limited-range PQ Y'CbCr."""
-    height, width = rgb.shape[:2]
+def pq_yuv(rgb):
     pq = signal(rgb, "pq")
-    luma = pq @ Y2020
-    frame[y:y + height, x:x + width] = np.rint(64 + 876 * luma)
-    chroma = frame[H:].reshape(2, H // 2, W // 2)
-    for plane, channel in zip(chroma, (2, 0)):
-        diff = (pq[..., channel] - luma) / (2 * (1 - Y2020[channel]))
-        subsampled = diff.reshape(height // 2, 2, width // 2, 2).mean(axis=(1, 3))
-        plane[y // 2:(y + height) // 2, x // 2:(x + width) // 2] = np.rint(512 + 896 * subsampled)
+    y = pq @ Y2020
+    cb = (pq[..., 2] - y) / (1 - Y2020[2])
+    cr = (pq[..., 0] - y) / (1 - Y2020[0])
+    return np.stack([64 + 876 * y, 512 + 448 * cb, 512 + 448 * cr], axis=-1)
+
+
+def sdr_colors(yuv):
+    # Run the same 500-nit conversion as ordinary playback on a single palette image.
+    planes = np.moveaxis(yuv.reshape(-1, HUES, 3), -1, 0).astype("<u2")
+    cmd = ["ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "yuv444p10le",
+           "-video_size", f"{HUES}x{planes.shape[1]}", "-color_range", "tv", "-colorspace", "bt2020nc",
+           "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-i", "pipe:0",
+           "-vf", SDR_FILTER, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+    output = subprocess.check_output(cmd, input=planes.tobytes())
+    return np.frombuffer(output, np.uint8).reshape(yuv.shape)
+
+
+@lru_cache(maxsize=1)
+def gamut_palette():
+    # Project each hue into linear BT.709 and remove only the negative components.
+    # Both sets of colors are stored in the same BT.2020 PQ encoding.
+    vertices = 100 * np.array([[1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1], [1, 0, 1]])
+    sector, step = np.divmod(np.arange(HUES), HUES // 6)
+    wide = vertices[sector] + (vertices[(sector + 1) % 6] - vertices[sector]) * (step * 6 / HUES)[:, None]
+    to_709 = np.linalg.solve(BT709, BT2020)
+    narrow = np.maximum(wide @ to_709.T, 0) @ np.linalg.inv(to_709).T
+
+    # Independent 10-bit rounding can leave visible seams. Pick the nearest pair
+    # of codes around each target that produces the same 8-bit SDR pixel.
+    targets = pq_yuv(np.stack([narrow, wide]))
+    offsets = np.mgrid[-2:3, -2:3, -2:3].reshape(3, -1).T
+    candidates = np.rint(targets[:, :, None, :]) + offsets
+    error = np.sum((candidates - targets[:, :, None, :]) ** 2, axis=-1)
+    # Pack RGB into one integer per candidate for the pairwise comparison.
+    left, right = sdr_colors(candidates).astype(int) @ [65536, 256, 1]
+    palette = np.empty_like(targets, dtype="<u2")
+    for h in range(HUES):
+        a, b = np.nonzero(left[h, :, None] == right[h, None, :])
+        if a.size == 0:
+            raise ValueError(f"No matching SDR pair for hue {h}")
+        best = np.argmin(error[0, h, a] + error[1, h, b])
+        palette[0, h] = candidates[0, h, a[best]]
+        palette[1, h] = candidates[1, h, b[best]]
+    if np.any(np.all(palette[0] == palette[1], axis=1)):
+        raise ValueError("Gamut palettes must remain distinct in PQ")
+    return narrow, palette
 
 
 def wheel(wide):
@@ -128,11 +157,12 @@ def wheel(wide):
             x, y = 32 + 752 * side, 88 + 128 * row
             labels.append((x + 72, y + 100, name))
             patches.append((x, y, (side * 3 + row * 2) % 6))
-    frame = neutral_frame(label_layer("GAMUT", "Y = 40 nits", labels), "pq")
-    narrow = vertices(BT709)
-    outer = vertices(BT2020) if wide else narrow
+    frame = neutral_frame(label_layer("GAMUT", "BT.2020 PQ", labels), "pq", full_chroma=True)
+    planes = frame.reshape(3, H, W)
+    narrow, palettes = gamut_palette()
+    palette = palettes[int(wide)]
     for x, y, index in patches:
-        write_rgb(frame, x, y, np.broadcast_to(outer[index], (80, 144, 3)))
+        planes[:, y:y + 80, x:x + 144] = palette[index * HUES // 6, :, None, None]
 
     # One tick per frame. The white dot follows red clockwise from noon.
     y, x = np.mgrid[-192:192, -192:192] + .5
@@ -146,30 +176,23 @@ def wheel(wide):
     coverage = np.clip((width + 1) / 2 - offset, 0, 1)
     coverage *= (distance > 156) & (distance < 156 + height)
     dial = DARK + coverage * np.where(second, 80, np.where(tick % 5 == 0, 35, 10))
-    rgb = np.repeat(dial[..., None], 3, axis=2)
+    region = planes[:, 72:456, 288:672]
+    region[0] = np.rint(64 + 876 * signal(dial, "pq"))
 
-    # Interpolate hue between adjacent equal-Y vertices, then interpolate
-    # radially. The two wheels are identical through half the radius.
-    rings = np.array([np.full_like(narrow, PATCH_NITS), narrow, vertices(P3) if wide else narrow, outer])
-    inside = distance <= 148
-    pos = np.interp(distance[inside], [0, 74, 111, 148], [0, 1, 2, 3])
-    lo = np.minimum(pos.astype(int), 2)
-    mix = (pos - lo)[:, None]
+    # Both wheels share a gradient from gray to the BT.709 boundary.
+    inner = distance <= 74
+    rim = (distance > 74) & (distance <= 148)
+    saturation = distance[inner, None] / 74
+    hue = np.rint(phase * HUES / FRAMES).astype(int)
     for i in range(FRAMES):
-        hue = ((phase[inside] - i) / FPS) % 6
-        sector = hue.astype(int)
-        fraction = (hue - sector)[:, None]
-
-        def at(ring):
-            a = rings[ring, sector]
-            return a + fraction * (rings[ring, (sector + 1) % 6] - a)
-
-        rgb[inside] = (1 - mix) * at(lo) + mix * at(lo + 1)
+        index = (hue - i * (HUES // FRAMES)) % HUES
+        gradient = 40 + saturation * (narrow[index[inner]] - 40)
+        region[:, inner] = np.rint(pq_yuv(gradient)).T
+        region[:, rim] = palette[index[rim]].T
         angle = 2 * np.pi * i / FRAMES
         dot = np.hypot(x - 183 * np.sin(angle), y + 183 * np.cos(angle))
-        rgb[distance > 176] = DARK
-        rgb[dot < 4.5] = 100
-        write_rgb(frame, 288, 72, rgb)
+        region[0, distance > 176] = round(64 + 876 * signal(DARK, "pq"))
+        region[0, dot < 4.5] = round(64 + 876 * signal(100, "pq"))
         yield frame
 
 
@@ -189,16 +212,22 @@ def color_tags(transfer):
     return dict(color_primaries=primaries, color_transfer=TRANSFERS[transfer], color_space=matrix)
 
 
-def encode(path, transfer, frames):
+def encode(path, transfer, frames, pixel_format):
+    gamut = pixel_format == "yuv444p10le"
     tags = color_tags(transfer)
-    params = (f"keyint={FPS}:min-keyint={FPS}:scenecut=0:open-gop=0:lossless=1:"
-              "chromaloc=1:info=0:log-level=error:pools=4")
-    cmd = ["ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "yuv420p10le",
+    params = f"keyint={FPS}:min-keyint={FPS}:scenecut=0:open-gop=0:lossless=1:"
+    if not gamut:
+        params += "chromaloc=1:"
+    params += "info=0:log-level=error:pools=4"
+    cmd = ["ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", pixel_format,
            "-video_size", f"{W}x{H}", "-framerate", str(FPS), "-i", "pipe:0",
-           "-c:v", "libx265", "-profile:v", "main10", "-preset", "slow", "-x265-params", params,
-           "-chroma_sample_location", "center", "-color_range", "tv", "-colorspace", tags["color_space"],
+           "-c:v", "libx265", "-profile:v", "main444-10" if gamut else "main10", "-preset", "veryslow" if gamut else "slow",
+           "-x265-params", params, "-color_range", "tv", "-colorspace", tags["color_space"],
            "-color_primaries", tags["color_primaries"], "-color_trc", tags["color_transfer"],
-           "-fflags", "+bitexact", str(path)]
+           "-fflags", "+bitexact"]
+    if not gamut:
+        cmd.extend(["-chroma_sample_location", "center"])
+    cmd.append(str(path))
     digest = hashlib.sha256()
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as encoder:
         for index, frame in enumerate(frames):
@@ -210,9 +239,12 @@ def encode(path, transfer, frames):
     return digest.hexdigest()
 
 
-def verify(path, transfer, expected_hash):
-    target = dict(codec_name="hevc", profile="Main 10", width=W, height=H, pix_fmt="yuv420p10le",
-                  avg_frame_rate=f"{FPS}/1", color_range="tv", chroma_location="center", **color_tags(transfer))
+def verify(path, transfer, pixel_format, expected_hash):
+    gamut = pixel_format == "yuv444p10le"
+    target = dict(codec_name="hevc", profile="Rext" if gamut else "Main 10", width=W, height=H, pix_fmt=pixel_format,
+                  avg_frame_rate=f"{FPS}/1", color_range="tv", **color_tags(transfer))
+    if not gamut:
+        target["chroma_location"] = "center"
     fields = "stream=" + ",".join(target) + ":frame=key_frame,best_effort_timestamp_time"
     info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", fields,
                                                "-of", "json", str(path)]))
@@ -226,10 +258,15 @@ def verify(path, transfer, expected_hash):
         if abs(pts - i / FPS) > .00051 or bool(frame["key_frame"]) != (i % FPS == 0):
             raise ValueError(f"{path.name} has unexpected timing or keyframe flag at frame {i}")
     actual = subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-fps_mode", "passthrough",
-                                      "-pix_fmt", "yuv420p10le", "-f", "hash", "-hash", "sha256", "-"], text=True)
+                                      "-pix_fmt", pixel_format, "-f", "hash", "-hash", "sha256", "-"], text=True)
     if actual.strip() != "SHA256=" + expected_hash:
         raise ValueError(f"{path.name} decoded pixels differ from the generated samples")
     print(f"{path.name}  {path.stat().st_size / 1024:.1f} KiB  OK", flush=True)
+
+
+def sdr_digest(path):
+    return subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-vf", SDR_FILTER,
+                                    "-fps_mode", "passthrough", "-pix_fmt", "rgb24", "-f", "hash", "-"])
 
 
 def main():
@@ -238,8 +275,11 @@ def main():
     with TemporaryDirectory(dir=HERE) as tmp:
         for name, transfer, frames in clips:
             path = Path(tmp) / name
-            digest = encode(path, transfer, frames)
-            verify(path, transfer, digest)
+            pixel_format = "yuv444p10le" if name.startswith("gamut-") else "yuv420p10le"
+            digest = encode(path, transfer, frames, pixel_format)
+            verify(path, transfer, pixel_format, digest)
+        if sdr_digest(Path(tmp) / "gamut-709.mkv") != sdr_digest(Path(tmp) / "gamut-2020.mkv"):
+            raise ValueError("Gamut clips differ after default 8-bit SDR conversion")
         for name, _, _ in clips:
             (Path(tmp) / name).replace(HERE / name)
 

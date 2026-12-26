@@ -17,24 +17,29 @@ Use `Shift+D` and `Shift+A` to step one frame at a time. Press `3` to hide the H
 
 ## Wide color gamut
 
+    video-compare patterns/gamut-709.mkv patterns/gamut-2020.mkv
     video-compare --hdr --vectorscope-window patterns/gamut-709.mkv patterns/gamut-2020.mkv
 
-Both clips use BT.2020 PQ. The filename describes the gamut of the colors in
-the picture. The wheel and the six fixed patches target 40 nits of luminance.
+Both clips use BT.2020 PQ. The filenames describe the colors in the picture.
+The dot follows red clockwise by one tick per frame. Each keyframe puts it
+on a long tick.
 
-- The wheels match from the gray center to half the radius, where both reach
-  BT.709 saturation. The left wheel holds that saturation out to the rim.
-- The right wheel continues through P3 primaries with D65 white at three quarters
-  of the radius, then reaches BT.2020 at the rim. P3 colors are limited to the
-  BT.2020 gamut.
-- The dot follows red clockwise by one tick per frame. Each keyframe puts it
-  on a long tick. Zoom in on the rim at twelve o'clock to watch the vectorscope
-  trace change as different hues pass through the visible region.
+- **Default SDR playback** — The wheels and patches should look identical.
+  Press `0` to check for a black difference image. The match targets the default
+  8-bit conversion to BT.709 with `zscale` at 500 nits. Other conversion settings
+  or rounding differences between FFmpeg builds can leave small residuals.
+- **Native HDR** — On a wide-gamut display, move the divider across the six
+  patches and the outer ring. The left clip targets the BT.709 boundary and
+  the right extends to BT.2020. The inner half of the radius is identical.
+  The visible difference depends on the display's gamut and color management.
+- **HDR analysis on an SDR display** — Use the second command and press `0`
+  or compare the vectorscope traces. The HDR scopes use the original colors
+  even when the preview compresses them to fit the display.
 
-Press `0` to see differences in the outer ring and the patches. The inner disk
-should stay dark. Chroma subsampling can soften boundaries. The SDR preview
-compresses saturated colors to fit BT.709, so use the vectorscope to inspect
-colors beyond your display's gamut.
+The generator converts each wide color to linear BT.709, clips negative
+channels to zero and encodes the result back in BT.2020 PQ for the left clip.
+It then chooses nearby 10-bit codes that give the same SDR pixel. The two
+colors can differ in luminance as well as saturation in HDR.
 
 ## Luminance
 
@@ -64,14 +69,17 @@ represents about 99.91 nits. With libswscale 7.5.100 on Linux, `P` reported
 
 ## Regeneration
 
-Install NumPy and Pillow for Python 3 and put FFmpeg with 10-bit libx265 and
-ffprobe on your path. The generator uses the repository's embedded Source Code
-Pro font.
+Install NumPy and Pillow for Python 3 and put FFmpeg with `zscale`, 10-bit
+libx265 and ffprobe on your path. The generator uses the repository's
+embedded Source Code Pro font.
 
     python3 patterns/generate.py
 
-The generator encodes 960×540 limited-range 10-bit 4:2:0 samples as lossless
-HEVC Main 10 in Matroska. It checks the stream and color tags, every timestamp
-and keyframe flag, then compares the decoded samples with the generated YUV
-data before replacing the five files. Encoder and font library versions can
-affect the resulting files.
+All clips use 960×540 limited-range 10-bit lossless HEVC in Matroska.
+The luminance clips use 4:2:0. The gamut pair uses 4:4:4 to keep colors from
+bleeding across edges during SDR conversion. Use software decoding if your
+hardware decoder lacks HEVC 4:4:4 support.
+
+Before replacing the files, the generator checks the stream and color tags,
+every timestamp and keyframe flag, and the decoded YUV samples. It also checks
+that the two gamut clips produce identical 8-bit SDR pixels over all 180 frames.

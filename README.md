@@ -203,10 +203,12 @@ and leaves the right input unchanged.
 
     video-compare --hdr --hdr-gain 2.03:1 left.mkv right.mkv
 
-The source checkout includes five animated reference clips in `patterns/`. Try the
-gamut wheels with the vectorscope or see `patterns/README.md` for the SDR, PQ and HLG
-luminance comparisons.
+The source checkout includes five animated reference clips in `patterns/`. The two gamut
+wheels should match in default SDR playback. On a wide-gamut HDR display, look for
+differences in the outer ring and the six patches. See `patterns/README.md` for details
+and the SDR, PQ and HLG luminance comparisons.
 
+    video-compare patterns/gamut-709.mkv patterns/gamut-2020.mkv
     video-compare --hdr --vectorscope-window patterns/gamut-709.mkv patterns/gamut-2020.mkv
 
 ## Scope color modes
