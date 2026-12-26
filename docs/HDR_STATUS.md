@@ -126,7 +126,11 @@ sRGB stays in preview mode.
 ### SDR preview with HDR analysis
 
 Use `--hdr-exposure` to set the initial exposure in stops (−16 to +16, default 0).
-Press `[` or `]` to decrease or increase it by 0.5 EV, including while paused.
+You can adjust exposure during playback or while paused.
+
+- `B` decreases exposure by 0.5 EV.
+- `N` increases exposure by 0.5 EV.
+
 The same exposure applies to both inputs and the magnifier. Native playback, scopes,
 pixel readouts, metrics, subtraction values and source PNGs are independent of exposure.
 

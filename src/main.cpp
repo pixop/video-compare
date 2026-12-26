@@ -634,7 +634,7 @@ int main(int argc, char** argv) {
          {"right-filters", {"-r", "--right-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the right video (e.g. yadif,hqdn3d,pad=iw+320:ih:160:0)", 1},
          {"hdr", {"--hdr"}, "HDR analysis and playback for BT.601/BT.709 SDR, PQ and HLG (can be mixed, implies --10-bpc and -T off)", 0},
          {"hdr-output", {"--hdr-output"}, "presentation with --hdr: 'auto' (default, native HDR when available), 'native' (require HDR/EDR) or 'sdr' (tone-mapped preview)", 1},
-         {"hdr-exposure", {"--hdr-exposure"}, "exposure of the tone-mapped SDR preview with --hdr, in stops (-16 to 16, default 0). Use [ and ] to adjust by half a stop", 1},
+         {"hdr-exposure", {"--hdr-exposure"}, "initial exposure of the tone-mapped SDR preview with --hdr, in stops (-16 to 16, default 0). See --show-controls for keyboard shortcuts", 1},
          {"hdr-gain", {"--hdr-gain"}, "adjust input brightness in linear light with --hdr, including analysis and PNG exports. Use one positive factor or left:right (e.g. '2', '2.03:1' or ':0.5', default 1)", 1},
          {"hdr-text-boost", {"--hdr-text-boost"}, "overlay text luminance multiplier with --hdr (default 2, compressed to fit the SDR preview)", 1},
          {"sdr-white-nits", {"--sdr-white-nits"}, "SDR input reference white with --hdr (default 100 nits)", 1},

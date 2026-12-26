@@ -16,10 +16,11 @@ void check(bool ok, const char* message) {
   }
 }
 
-void key(Display& display, SDL_Keycode keycode) {
+void key(Display& display, SDL_Keycode keycode, SDL_Keymod mod = SDL_KMOD_NONE) {
   SDL_Event event{};
   event.type = SDL_EVENT_KEY_DOWN;
   event.key.key = keycode;
+  event.key.mod = mod;
   display.handle_event(event);
 }
 
@@ -97,14 +98,21 @@ void exercise_preview(hdr_output::Mode mode) {
   };
   Capture before(l, r, 1), brighter(l, r, 2), restored(l, r, 3);
   save();
-  key(display, SDLK_RIGHTBRACKET);
+  key(display, SDLK_N);
   save();
-  key(display, SDLK_LEFTBRACKET);
+  key(display, SDLK_B);
   save();
   check(!display.get_play(), "exposure unpaused playback");
   check(read_png(before.left) == read_png(brighter.left) && read_png(before.right) == read_png(brighter.right), "exposure affected source exports");
   const auto osd = read_png(before.osd);
   check(osd != read_png(brighter.osd) && osd == read_png(restored.osd), "exposure did not invalidate or restore the paused split");
+  int index = 4;
+  for (auto k : {SDLK_LEFTBRACKET, SDLK_RIGHTBRACKET, SDLK_N}) {
+    Capture unchanged(l, r, index++);
+    key(display, k, k == SDLK_N ? SDL_KMOD_SHIFT : SDL_KMOD_NONE);
+    save();
+    check(osd == read_png(unchanged.osd), "brackets and Shift+N must leave exposure unchanged");
+  }
   check(osd.find("sRGB") != std::string::npos || osd.find("cICP\x01\x0d") != std::string::npos, "expected sRGB preview screenshot");
 }
 

@@ -3807,10 +3807,12 @@ void Display::handle_event(const SDL_Event& event) {
         case SDLK_KP_0:
           subtraction_mode_ = !subtraction_mode_;
           break;
-        case SDLK_LEFTBRACKET:
-        case SDLK_RIGHTBRACKET:
-          if (hdr_preview_active()) {
-            const float step = keycode == SDLK_LEFTBRACKET ? -0.5F : 0.5F;
+        case SDLK_B:
+        case SDLK_N:
+          if (keycode == SDLK_B && is_shift_down) {
+            toggle_crop_mode_for_side(CropTargetSide::Both);
+          } else if (hdr_preview_active() && !is_shift_down && !is_ctrl_down && !is_alt_down && !is_gui_down) {
+            const float step = keycode == SDLK_B ? -0.5F : 0.5F;
             hdr_options_.exposure_ev = clamp_range(hdr_options_.exposure_ev + step, -hdr_output::kExposureLimit, hdr_output::kExposureLimit);
             // The frames and their analysis keys are unchanged, but every
             // cached column was rendered with the previous exposure.
@@ -4048,11 +4050,6 @@ void Display::handle_event(const SDL_Event& event) {
           } else {
             update_playback_speed(1.0F * playback_speed_scale);
             tick_playback_ = true;
-          }
-          break;
-        case SDLK_B:
-          if (is_shift_down) {
-            toggle_crop_mode_for_side(CropTargetSide::Both);
           }
           break;
         case SDLK_X:

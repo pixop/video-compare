@@ -186,9 +186,9 @@ display. By default, video-compare uses native HDR when available on macOS (Meta
     video-compare --hdr reference.mkv encode.mkv
 
 Use `--hdr-output native` to require native HDR or `--hdr-output sdr` to force the preview.
-To inspect highlights, lower the preview exposure with `--hdr-exposure` or press `[` during
-playback. Press `]` to brighten the picture. Exposure affects both sides equally and leaves
-measurements and source PNGs unchanged.
+To inspect highlights, lower the preview exposure with `--hdr-exposure`. You can also adjust
+exposure [during playback or while paused](#advanced). Exposure affects both sides equally
+and leaves measurements and source PNGs unchanged.
 
     video-compare --hdr --hdr-output sdr --hdr-exposure -2 reference.mkv encode.mkv
 
@@ -290,7 +290,8 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 - `T`: Toggle nearest-neighbor/bilinear video texture filtering
 - `Y`: Cycle through subtraction modes
 - `U`: Toggle luminance-only subtraction mode
-- `[` and `]` lower and raise SDR preview exposure by half a stop with `--hdr`
+- `B`: Decrease SDR preview exposure by 0.5 EV with `--hdr`
+- `N`: Increase SDR preview exposure by 0.5 EV with `--hdr`
 - `W`: Fit and center window to current video view
 - `X`: Show the current video frame and UI update rates (FPS)
 - `F1`: Toggle Histogram window
