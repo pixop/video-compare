@@ -106,7 +106,7 @@ hdr_scope_objects = src/hdr_luminance_histogram.o src/hdr_vectorscope.o src/hdr_
 	src/hdr_luminance_waveform_slice.o src/hdr_color.o src/hdr_metadata.o src/core_types.o src/hdr_scope_job.o src/hdr_scope_waveform_result.o src/hdr_scope_channels.o
 
 tests/test_hdr_luminance_histogram$(EXE) tests/test_hdr_vectorscope$(EXE): $(hdr_scope_objects) src/hdr_native_fp16_upload.o src/hdr_difference.o
-tests/test_hdr_scope_channels$(EXE): $(hdr_scope_objects)
+tests/test_hdr_scope_channels$(EXE): $(hdr_scope_objects) src/hdr_scope_options.o
 tests/test_hdr_luminance_histogram$(EXE) tests/test_hdr_vectorscope$(EXE) tests/test_hdr_scope_channels$(EXE): TEST_LIBS = $(LDLIBS) -pthread
 
 tests/test_hdr_scope_options$(EXE): src/hdr_scope_options.o

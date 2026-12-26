@@ -101,6 +101,31 @@ void Canvas::centered(int side, const std::string& message, SDL_Color color) {
   }
 }
 
+void Canvas::legend(const hdr_scope_job::ChannelLayout& layout, int center_x, int center_y, int first, int end) {
+  int total = (end - first - 1) * pad;
+  for (int c = first; c < end; ++c) {
+    total += width(channel(layout, c).name);
+  }
+  int x = center_x - total / 2;
+  for (int c = first; c < end; ++c) {
+    const auto name = channel(layout, c).name;
+    text(name, x, center_y, channel_color(layout, c));
+    x += width(name) + pad;
+  }
+}
+
+void OverlayRects::draw(Canvas& canvas, const hdr_scope_job::ChannelLayout& layout, float intensity) {
+  for (unsigned mask = 1; mask < groups_.size(); ++mask) {
+    auto& rects = groups_[mask];
+    if (!rects.empty()) {
+      const auto color = overlay_color(layout, mask);
+      SDL_SetRenderDrawColor(canvas.renderer, std::lround(color.r * intensity), std::lround(color.g * intensity), std::lround(color.b * intensity), 255);
+      SDL_RenderFillRects(canvas.renderer, rects.data(), static_cast<int>(rects.size()));
+      rects.clear();
+    }
+  }
+}
+
 const std::array<SignalTick, 5>& signal_ticks(bool chroma) {
   static constexpr std::array<SignalTick, 5> luma{{{0, "0"}, {1, "1"}, {0.5F, "0.5"}, {0.25F, "0.25"}, {0.75F, "0.75"}}};
   static constexpr std::array<SignalTick, 5> diff{{{0, "−0.5"}, {1, "+0.5"}, {0.5F, "0"}, {0.25F, "−0.25"}, {0.75F, "+0.25"}}};

@@ -9,5 +9,6 @@ class HdrHistogramPresentation final : public hdr_scope::Preview<hdr_scope_job::
 
  private:
   void draw(hdr_scope::Canvas& canvas) override;
+  hdr_scope::OverlayRects overlay_;
   hdr_scope::HistogramOptions options_;
 };

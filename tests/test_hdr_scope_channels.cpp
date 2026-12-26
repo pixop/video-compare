@@ -12,6 +12,7 @@ using namespace hdr_scope_job;
 using namespace hdr_luminance_histogram;
 using namespace hdr_luminance_waveform;
 using Mode = ScopeColorMode;
+using hdr_scope::DisplayMode;
 using Pixel = std::array<uint16_t, 3>;
 constexpr Pixel red{{65535, 0, 0}}, blue{{0, 0, 65535}}, gray{{32768, 32768, 32768}};
 
@@ -181,7 +182,80 @@ void test_sdr_and_mixed_modes() {
   check(result.waveform.stats[0].peak_rows[0] == std::lround((1 - y) * 256), "SDR waveform uses derived PQ");
 }
 
-void test_parallel_and_crop() {
+void test_waveform_layouts(DisplayMode display) {
+  for (Mode mode : {Mode::Rgb, Mode::Yuv}) {
+    auto job = fixture(13, 4, mode);
+    job.pane_width = 13;
+    job.pane_height = 137;
+    job.options.waveform.display = display;
+    job.options.waveform.graticule = false;
+    job.options.waveform.intensity = 0.5F;
+    job.right.frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
+    // Include a gray pixel and a two-channel collision away from either edge.
+    for (auto* f : {job.left.frame, job.right.frame}) {
+      auto* row = reinterpret_cast<uint16_t*>(f->data[0]);
+      std::copy(gray.begin(), gray.end(), row + 3 * 5);
+      row[3 * 8] = row[3 * 8 + 1] = 12345;
+    }
+
+    NativeHdrWaveformResult wave;
+    check(rasterize_native_hdr_waveform(job, wave), "three-channel waveform");
+    const bool parade = display == DisplayMode::Parade;
+    const bool stack = display == DisplayMode::Stack;
+    const int width = parade ? 4 : 13;
+    const int height = stack ? 45 : 137;
+    check(wave.width == (parade ? 24 : 26) && wave.height == (stack ? 135 : 137), "layout fits odd pane dimensions");
+
+    // Compare each plotted point and peak with an independent, isolated channel
+    // rendered at the same resolution. Layout options must leave one channel intact.
+    std::array<NativeHdrWaveformResult, 3> ref;
+    job.pane_width = width;
+    job.pane_height = height;
+    for (int c = 0; c < 3; ++c) {
+      job.options.waveform.component = c;
+      check(rasterize_native_hdr_waveform(job, ref[c]) && ref[c].width == 2 * width && ref[c].height == height, "single component must fill pane");
+    }
+    for (int side : {0, 1}) {
+      const auto& peaks = wave.stats[side].peak_rows;
+      check(static_cast<int>(peaks.size()) == 3 * width, "one envelope per channel");
+      for (int x = 0; x < width; ++x) {
+        for (int c = 0; c < 3; ++c) {
+          check(peaks[c * width + x] == ref[c].stats[side].peak_rows[x], "peak position changed with layout");
+        }
+        for (int y = 0; y < height; ++y) {
+          const int src = (y * 2 * width + side * width + x) * 3;
+          const int start = side * wave.width / 2 + x;
+          unsigned mask = 0;
+          for (int c = 0; c < 3; ++c) {
+            const auto* pixel = ref[c].rgb.data() + src;
+            if (display == DisplayMode::Overlay) {
+              if (pixel[0] || pixel[1] || pixel[2]) {
+                mask |= 1U << c;
+              }
+            } else {
+              const int dst = ((y + (stack ? c * height : 0)) * wave.width + start + (parade ? c * width : 0)) * 3;
+              check(std::equal(pixel, pixel + 3, wave.rgb.data() + dst), "trace must stay inside its pane and channel");
+            }
+          }
+          if (display == DisplayMode::Overlay) {
+            const auto color = overlay_color(wave.channels, mask);
+            const auto* pixel = wave.rgb.data() + (y * wave.width + start) * 3;
+            check(pixel[0] == int(color.r * 0.39F) && pixel[1] == int(color.g * 0.39F) && pixel[2] == int(color.b * 0.39F), "overlay combines each trace once");
+          }
+        }
+      }
+    }
+    job.options.waveform.component = hdr_scope::kAllComponents;
+    job.options.waveform.graticule = true;
+    job.pane_width = job.pane_height = 1;
+    check(rasterize_native_hdr_waveform(job, wave) && wave.width == (parade ? 6 : 2) && wave.height == (stack ? 3 : 1), "one pixel per plot at minimum size");
+    for (const auto& stats : wave.stats) {
+      check(stats.peak_rows == std::vector<int>(3, 0), "minimum size retains a peak for every channel");
+    }
+  }
+}
+
+void test_parallel_and_crop(DisplayMode display) {
   for (Mode mode : {Mode::Rgb, Mode::Yuv}) {
     auto job = fixture(526, 556, mode);
     job.fit = ConversionFit::Native;
@@ -192,6 +266,7 @@ void test_parallel_and_crop() {
     job.roi_w = 524;
     job.roi_h = 553;
     job.pane_width = 497;
+    job.options.waveform.display = display;
     job.output_mask = kNativeHdrOutputHistogram | kNativeHdrOutputWaveform;
     fill(*job.left.frame, {{0, 0, 0}});
     // A one-pixel highlight between distribution rows must still reach the envelope.
@@ -206,7 +281,9 @@ void test_parallel_and_crop() {
           "shared and separate scans agree on the raster and peaks");
     const auto& rows = wave.stats[0].peak_rows;
     check(rows.front() == kNoPeak && rows.back() == kNoPeak, "native padding leaves empty columns");
-    check(rows[259 * 165 / 524] == (mode == Mode::Rgb ? 0 : 189), "full scan preserves isolated highlights");
+    const int columns = display == DisplayMode::Parade ? 165 : 497;
+    const int signal_peak = display == DisplayMode::Stack ? 62 : 189;
+    check(rows[259 * columns / 524] == (mode == Mode::Rgb ? 0 : signal_peak), "full scan preserves isolated highlights");
     for (int c = 0; c < 3; ++c) {
       const auto& data = hist.histograms[c];
       check(data.left.valid_total == 514 * 550 && data.right.valid_total == 524 * 553, "per-pane content bounds");
@@ -216,13 +293,17 @@ void test_parallel_and_crop() {
   }
 }
 
-void benchmark() {
+void benchmark(const std::string& layout) {
   using Clock = std::chrono::steady_clock;
   for (auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67}) {
     for (int width : {1920, 3840}) {
       auto job = fixture(width, width * 9 / 16, Mode::Luminance);
       job.pane_width = 512;
       job.pane_height = 256;
+      if (!layout.empty()) {
+        job.options.histogram = hdr_scope::parse_histogram("display_mode=" + layout);
+        job.options.waveform = hdr_scope::parse_waveform("display=" + layout);
+      }
       // Use distinct, deterministic RGB ramps with high-frequency variation.
       for (int side : {0, 1}) {
         auto& frame = *(side ? job.right.frame : job.left.frame);
@@ -274,9 +355,12 @@ int main(int argc, char** argv) {
     test_signal();
     test_pq_grid();
     test_sdr_and_mixed_modes();
-    test_parallel_and_crop();
+    for (auto display : {DisplayMode::Stack, DisplayMode::Parade, DisplayMode::Overlay}) {
+      test_waveform_layouts(display);
+      test_parallel_and_crop(display);
+    }
     if (argc > 1 && std::string(argv[1]) == "--benchmark") {
-      benchmark();
+      benchmark(argc > 2 ? argv[2] : "");
     }
     std::cout << "OK test_hdr_scope_channels\n";
   } catch (const std::exception& e) {

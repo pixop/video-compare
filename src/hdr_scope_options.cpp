@@ -8,7 +8,7 @@ namespace hdr_scope {
 namespace {
 
 template <typename Apply>
-void parse(const std::string& spec, const char* scope, const char* supported, Apply apply) {
+void parse(const std::string& spec, const char* scope, const char* supported, const char* display_key, Apply apply) {
   const std::string prefix = std::string("--") + scope + "-options with --hdr: ";
   std::set<std::string> seen;
   size_t start = 0;
@@ -19,7 +19,10 @@ void parse(const std::string& spec, const char* scope, const char* supported, Ap
     if (eq == std::string::npos || eq == 0 || eq + 1 == pair.size() || pair.find('=', eq + 1) != std::string::npos) {
       throw std::logic_error(prefix + "expected key=value pairs separated by ':', got '" + pair + "'");
     }
-    const auto key = pair.substr(0, eq);
+    auto key = pair.substr(0, eq);
+    if (display_key && key == "d") {
+      key = display_key;
+    }
     if (!seen.insert(key).second) {
       throw std::logic_error(prefix + "duplicate option '" + key + "'");
     }
@@ -35,6 +38,20 @@ void parse(const std::string& spec, const char* scope, const char* supported, Ap
     }
     start = end + 1;
   }
+}
+
+// FFmpeg numbers stack and parade in opposite orders in the two filters.
+DisplayMode display_mode(const std::string& value, bool histogram) {
+  if (value == "overlay" || value == "0") {
+    return DisplayMode::Overlay;
+  }
+  if (value == "stack" || value == (histogram ? "2" : "1")) {
+    return DisplayMode::Stack;
+  }
+  if (value == "parade" || value == (histogram ? "1" : "2")) {
+    return DisplayMode::Parade;
+  }
+  throw std::invalid_argument("stack, parade or overlay");
 }
 
 int component(const std::string& value, ScopeColorMode mode) {
@@ -93,8 +110,10 @@ bool grid(const std::string& value) {
 
 HistogramOptions parse_histogram(const std::string& spec, ScopeColorMode mode) {
   HistogramOptions options;
-  parse(spec, "histogram", "levels_mode, max_nits, graticule, components", [&](const std::string& key, const std::string& value) {
-    if (key == "levels_mode") {
+  parse(spec, "histogram", "display_mode (d), levels_mode, max_nits, graticule, components", "display_mode", [&](const std::string& key, const std::string& value) {
+    if (key == "display_mode") {
+      options.display_mode = display_mode(value, true);
+    } else if (key == "levels_mode") {
       if (value != "linear" && value != "logarithmic") {
         throw std::invalid_argument("linear or logarithmic");
       }
@@ -115,7 +134,7 @@ HistogramOptions parse_histogram(const std::string& spec, ScopeColorMode mode) {
 
 VectorscopeOptions parse_vectorscope(const std::string& spec) {
   VectorscopeOptions options;
-  parse(spec, "vectorscope", "graticule, targets, labels, zoom, intensity", [&](const std::string& key, const std::string& value) {
+  parse(spec, "vectorscope", "graticule, targets, labels, zoom, intensity", nullptr, [&](const std::string& key, const std::string& value) {
     if (key == "graticule") {
       if (value != "none" && value != "white" && value != "color") {
         throw std::invalid_argument("none, white or color");
@@ -142,8 +161,10 @@ VectorscopeOptions parse_vectorscope(const std::string& spec) {
 
 WaveformOptions parse_waveform(const std::string& spec, ScopeColorMode mode) {
   WaveformOptions options;
-  parse(spec, "waveform", "max_nits, intensity, graticule, components", [&](const std::string& key, const std::string& value) {
-    if (key == "max_nits") {
+  parse(spec, "waveform", "display (d), max_nits, intensity, graticule, components", "display", [&](const std::string& key, const std::string& value) {
+    if (key == "display") {
+      options.display = display_mode(value, false);
+    } else if (key == "max_nits") {
       options.max_nits = max_nits(value, mode);
     } else if (key == "components") {
       options.component = component(value, mode);

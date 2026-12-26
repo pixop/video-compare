@@ -7,6 +7,7 @@ namespace hdr_scope {
 
 constexpr int kMaxNits = 10000;
 enum class Graticule { None, White, Color };
+enum class DisplayMode { Stack, Parade, Overlay };
 
 // -1 selects all components of the chosen mode. Otherwise the index is
 // R/G/B or Y′/Cb/Cr respectively.
@@ -17,6 +18,7 @@ struct HistogramOptions {
   bool logarithmic{false};
   bool graticule{true};
   int component{kAllComponents};
+  DisplayMode display_mode{DisplayMode::Stack};
 };
 
 struct VectorscopeOptions {
@@ -32,6 +34,7 @@ struct WaveformOptions {
   float intensity{1.0F};
   bool graticule{true};
   int component{kAllComponents};
+  DisplayMode display{DisplayMode::Parade};
 };
 
 struct Options {

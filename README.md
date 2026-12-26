@@ -216,6 +216,14 @@ For the histogram and waveform, `luminance` shows Y′ in SDR and luminance in n
 `--hdr`. Select `rgb` for R, G and B or `yuv` for Y′, Cb and Cr. The vectorscope plots
 B′ against R′ in `rgb` mode and Cb against Cr in the other two modes.
 
+For RGB and YUV, choose `stack` for vertical plots, `parade` for side-by-side plots or
+`overlay` to combine the channels. Histograms default to `stack`. Waveforms default to
+`stack` in SDR and `parade` in HDR. This example works with or without `--hdr`.
+
+    video-compare --hdr --scope-color-mode rgb \
+        --histogram-window --histogram-options display_mode=overlay \
+        --waveform-window --waveform-options display=stack reference.mkv encode.mkv
+
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory

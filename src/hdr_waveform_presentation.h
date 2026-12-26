@@ -7,8 +7,9 @@ class HdrWaveformPresentation final : public hdr_scope::Preview<hdr_scope_job::N
 
  private:
   void draw(hdr_scope::Canvas& canvas) override;
-  void draw_peaks(hdr_scope::Canvas& canvas, const std::vector<int>& rows, int offset, int columns, const SDL_FRect& dst, SDL_Color trace, bool over);
+  void draw_peaks(hdr_scope::Canvas& canvas, const hdr_luminance_waveform::PaneStats& stats, int plot, const SDL_FRect& src, const SDL_FRect& dst, bool overlay);
   hdr_scope::WaveformOptions options_;
   hdr_scope::Texture texture_;
   std::vector<SDL_FRect> peaks_;
+  hdr_scope::OverlayRects overlay_;
 };

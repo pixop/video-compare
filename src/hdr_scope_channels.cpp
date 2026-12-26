@@ -7,6 +7,29 @@
 #include <cstring>
 
 namespace hdr_scope_job {
+
+Channel overlay_color(const ChannelLayout& layout, unsigned mask) {
+  const bool rgb = layout.mode == ScopeColorMode::Rgb;
+  switch (mask) {
+    case 1:
+      return channel(layout, 0);
+    case 2:
+      return channel(layout, 1);
+    case 4:
+      return channel(layout, 2);
+    case 3:
+      return rgb ? Channel{"RG", 255, 224, 97} : Channel{"Y′Cb", 183, 241, 255};
+    case 5:
+      return rgb ? Channel{"RB", 241, 132, 255} : Channel{"Y′Cr", 255, 208, 235};
+    case 6:
+      return rgb ? Channel{"GB", 85, 231, 238} : Channel{"CbCr", 191, 131, 255};
+    case 7:
+      return {"", 255, 255, 255};
+    default:
+      return {"", 0, 0, 0};
+  }
+}
+
 namespace {
 using namespace hdr_luminance_histogram;
 using namespace hdr_luminance_waveform;
@@ -77,20 +100,45 @@ int signal_row(double value, int height) {
   return static_cast<int>(std::lround((1.0 - std::max(0.0, std::min(value, 1.0))) * (height - 1)));
 }
 
-void draw_grid(NativeHdrWaveformResult& wave, int max_nits) {
+void draw_grid(NativeHdrWaveformResult& wave, int max_nits, int height) {
   const auto line = [&](int row, int shade) {
-    std::memset(wave.rgb.data() + static_cast<size_t>(row) * wave.width * 3, shade, wave.width * 3);
+    for (int y = row; y < wave.height; y += height) {
+      std::memset(wave.rgb.data() + static_cast<size_t>(y) * wave.width * 3, shade, wave.width * 3);
+    }
   };
   if (wave.channels.mode == ScopeColorMode::Rgb) {
     line(0, 60);
     for (const auto& tick : kAxisTicks) {
       if (tick.nits < max_nits) {
-        line(pq_spaced_plot_y(tick.nits, 0, wave.height, max_nits), reference_tick(tick.nits) ? 64 : 38);
+        line(pq_spaced_plot_y(tick.nits, 0, height, max_nits), reference_tick(tick.nits) ? 64 : 38);
       }
     }
   } else {
     for (int i = 0; i <= 4; ++i) {
-      line(signal_row(i / 4.0, wave.height), i == 2 ? 80 : 38);
+      line(signal_row(i / 4.0, height), i == 2 ? 80 : 38);
+    }
+  }
+}
+
+// A sample can hit the same location many times. Accumulate presence, then
+// color each occupied cell once. Unoccupied cells retain the graticule.
+void color_traces(NativeHdrWaveformResult& wave, int side, const std::vector<uint8_t>& masks, float gain) {
+  std::array<Channel, 8> colors{};
+  for (unsigned i = 1; i < colors.size(); ++i) {
+    const auto color = overlay_color(wave.channels, i);
+    colors[i] = {color.name, static_cast<uint8_t>(color.r * gain), static_cast<uint8_t>(color.g * gain), static_cast<uint8_t>(color.b * gain)};
+  }
+  const int width = wave.width / 2;
+  for (int y = 0; y < wave.height; ++y) {
+    auto* dst = wave.rgb.data() + (static_cast<size_t>(y) * wave.width + side * width) * 3;
+    for (int x = 0; x < width; ++x) {
+      const auto mask = masks[static_cast<size_t>(x) * wave.height + y];
+      if (mask) {
+        const auto color = colors[mask];
+        dst[3 * x] = color.r;
+        dst[3 * x + 1] = color.g;
+        dst[3 * x + 2] = color.b;
+      }
     }
   }
 }
@@ -110,28 +158,33 @@ void scan_pane(const NativeHdrWaveformJob& job, int side, NativeHdrHistogramResu
   const int width = bounds.x1 - bounds.x0;
   const auto* lut = hdr_color::hdr_rgb48_linearization_lut(frame.color_trc);
   const int bands = wave ? wave->channels.count() : 0;
-  const int columns = wave ? wave->width / (2 * bands) : width;
+  const auto plots = wave ? plot_grid(wave->channels, job.options.waveform.display) : PlotGrid{1, 1, false};
+  const int columns = wave ? wave->width / (2 * plots.columns) : width;
+  const int height = wave ? wave->height / plots.rows : 0;
+  // Store each column contiguously so workers writing adjacent columns
+  // rarely share a cache line. Overlaid channels share the same mask.
+  const size_t pitch = wave ? wave->height : 0;
+  const size_t channel_step = plots.overlay ? 0 : plots.rows > 1 ? height : columns * pitch;
   const int stride = (rows + kMaxDistributionRows - 1) / kMaxDistributionRows;
   const int limit = job.options.waveform.max_nits;
   thread_local PqGrid grid;
   if (rgb && frame.color_trc == AVCOL_TRC_SMPTE2084) {
-    grid.prepare(lut, hist != nullptr, wave && job.options.waveform.intensity > 0 ? wave->height : 0, limit);
+    grid.prepare(lut, hist != nullptr, job.options.waveform.intensity > 0 ? height : 0, limit);
   }
   // Capture the submitter's table by reference, including on pool threads.
   const auto& pq_grid = grid;
   std::vector<int> column;
   std::vector<double> peaks;
-  std::array<Channel, 3> colors{};
+  std::vector<uint8_t> masks;
+  const float gain = 0.78F * job.options.waveform.intensity;
   if (wave) {
     column.resize(width);
     for (int i = 0; i < width; ++i) {
       column[i] = canvas_x_to_plot_column(bounds.x0 + i, horizon, columns);
     }
     peaks.assign(columns * bands, -1.0F);
-    for (int c = 0; c < bands; ++c) {
-      auto color = channel(wave->channels, c);
-      const float gain = 0.78F * job.options.waveform.intensity;
-      colors[c] = {color.name, static_cast<uint8_t>(color.r * gain), static_cast<uint8_t>(color.g * gain), static_cast<uint8_t>(color.b * gain)};
+    if (gain > 0) {
+      masks.resize(pitch * (wave->width / 2));
     }
   }
 
@@ -149,7 +202,7 @@ void scan_pane(const NativeHdrWaveformJob& job, int side, NativeHdrHistogramResu
     const int first = boundary(start);
     const int end = boundary(stop);
     for (int y = bounds.y0; y < bounds.y1; ++y) {
-      const bool trace = wave && job.options.waveform.intensity > 0 && (y - bounds.y0) % stride == 0;
+      const bool trace = !masks.empty() && (y - bounds.y0) % stride == 0;
       visit_row<rgb>(frame, lut, job.sdr_white_nits, y, first, end, [&](int x, const auto& values, const uint16_t* pq) {
         if (hist) {
           for (int c = 0; c < hist->channels.count(); ++c) {
@@ -172,11 +225,8 @@ void scan_pane(const NativeHdrWaveformJob& job, int side, NativeHdrHistogramResu
             const auto v = values[index];
             peaks[pos] = std::max(peaks[pos], static_cast<double>(v));
             if (trace && (!rgb || v <= limit)) {
-              const int py = pq ? pq_grid.rows[pq[index]] : rgb ? pq_spaced_plot_row_lookup(v, 0, wave->height, limit) : signal_row(v, wave->height);
-              auto* pixel = wave->rgb.data() + (static_cast<size_t>(py) * wave->width + side * columns * bands + pos) * 3;
-              pixel[0] = colors[c].r;
-              pixel[1] = colors[c].g;
-              pixel[2] = colors[c].b;
+              const int py = pq ? pq_grid.rows[pq[index]] : rgb ? pq_spaced_plot_row_lookup(v, 0, height, limit) : signal_row(v, height);
+              masks[col * pitch + c * channel_step + py] |= 1U << c;
             }
           }
         }
@@ -203,6 +253,9 @@ void scan_pane(const NativeHdrWaveformJob& job, int side, NativeHdrHistogramResu
     }
   }
   if (wave) {
+    if (!masks.empty()) {
+      color_traces(*wave, side, masks, gain);
+    }
     auto& stats = wave->stats[side];
     stats.distribution_row_stride = stride;
     stats.has_samples = true;
@@ -222,7 +275,7 @@ void scan_pane(const NativeHdrWaveformJob& job, int side, NativeHdrHistogramResu
       if (rgb && v > limit) {
         stats.peak_rows[i] = kPeakAboveRange;
       } else if (job.options.waveform.intensity > 0) {
-        stats.peak_rows[i] = rgb ? pq_spaced_plot_row_lookup(v, 0, wave->height, limit) : signal_row(v, wave->height);
+        stats.peak_rows[i] = rgb ? pq_spaced_plot_row_lookup(v, 0, height, limit) : signal_row(v, height);
       }
     }
   }
@@ -234,12 +287,13 @@ void scan_channels(const NativeHdrWaveformJob& job, NativeHdrHistogramResult* hi
     if (job.pane_width <= 0 || job.pane_height <= 0 || job.left.frame->width != job.right.frame->width || job.left.frame->height != job.right.frame->height) {
       wave = nullptr;
     } else {
-      const int count = wave->channels.count();
-      wave->width = 2 * count * std::max(1, job.pane_width / count);
-      wave->height = job.pane_height;
+      const auto plots = plot_grid(wave->channels, job.options.waveform.display);
+      const int height = std::max(1, job.pane_height / plots.rows);
+      wave->width = 2 * plots.columns * std::max(1, job.pane_width / plots.columns);
+      wave->height = plots.rows * height;
       wave->rgb.resize(static_cast<size_t>(wave->width) * wave->height * 3);
       if (job.options.waveform.graticule) {
-        draw_grid(*wave, job.options.waveform.max_nits);
+        draw_grid(*wave, job.options.waveform.max_nits, height);
       }
     }
   }

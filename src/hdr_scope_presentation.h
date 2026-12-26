@@ -3,6 +3,7 @@
 #include "hdr_scope_waveform_result.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
+#include <array>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -39,6 +40,7 @@ class Canvas {
   void text(const std::string& label, int x, int center_y, SDL_Color color = kText);
   void fill(int x, int y, int w, int h, SDL_Color color);
   void header(int side, const std::string& source, const std::string& detail, const Readout& reading, const std::string& short_detail = {});
+  void legend(const hdr_scope_job::ChannelLayout& layout, int center_x, int center_y, int first = 0, int end = 3);
   void centered(int side, const std::string& message, SDL_Color color = kMuted);
   SDL_Renderer* renderer{nullptr};
   int font_size{0};
@@ -51,6 +53,16 @@ class Canvas {
   SDL_Texture* label(const std::string& text);
   std::unique_ptr<TTF_Font, decltype(&TTF_CloseFont)> font_{nullptr, TTF_CloseFont};
   std::unordered_map<std::string, Texture> labels_;
+};
+
+// Batch intersections by channel mask so an overlay needs at most seven colors.
+class OverlayRects {
+ public:
+  void add(unsigned mask, SDL_FRect rect) { groups_[mask].push_back(rect); }
+  void draw(Canvas& canvas, const hdr_scope_job::ChannelLayout& layout, float intensity = 1.0F);
+
+ private:
+  std::array<std::vector<SDL_FRect>, 8> groups_;
 };
 
 struct SignalTick {

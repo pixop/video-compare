@@ -28,6 +28,25 @@ std::vector<float> percent_ticks(float ceiling, bool logarithmic) {
   }
   return ticks;
 }
+
+// Split a column at each bar top, coloring each intersection exactly once.
+void overlay_bars(OverlayRects& rects, int x, int width, int bottom, const std::array<int, 3>& tops) {
+  for (int y = bottom + 1; y > 0;) {
+    unsigned mask = 0;
+    int next = 0;
+    for (int c = 0; c < 3; ++c) {
+      if (tops[c] < y) {
+        mask |= 1U << c;
+        next = std::max(next, tops[c]);
+      }
+    }
+    if (!mask) {
+      return;
+    }
+    rects.add(mask, {static_cast<float>(x), static_cast<float>(next), static_cast<float>(width), static_cast<float>(y - next)});
+    y = next;
+  }
+}
 }  // namespace
 
 std::string format_hdr_histogram_percent_tick(float percent) {
@@ -42,17 +61,26 @@ void HdrHistogramPresentation::draw(Canvas& canvas) {
   const auto percentages = percent_ticks(ceiling, options_.logarithmic);
   const auto& layout = result_.channels;
   const int count = layout.count();
+  const auto plots = plot_grid(layout, options_.display_mode);
+  const bool stack = plots.rows > 1;
+  const bool parade = plots.columns > 1;
   const bool signal = layout.mode == ScopeColorMode::Yuv;
+  const bool dual_scale = signal && plots.overlay;
   const auto ticks = nits_ticks(options_.max_nits);
   const float pq_max = signal ? 1.0F : hdr_color::linear_nits_to_pq_signal(options_.max_nits);
   // Reserve the widest percentage label so changing population never shifts the axis.
-  const int gutter = canvas.width("18.75%") + 3 * pad + (count > 1 ? 4 * pad : 0);
-  const bool labels = canvas.header_h && canvas.height >= canvas.header_h + (count > 1 ? 18 : 10) * pad && canvas.pane_w >= gutter + 6 * canvas.font_size;
+  const int gutter = canvas.width("18.75%") + 3 * pad + (stack ? 4 * pad : 0);
+  const int min_height = (stack ? 18 : (parade || dual_scale) ? 13 : 10) * pad;
+  const bool labels = canvas.header_h && canvas.height >= canvas.header_h + min_height && canvas.pane_w >= gutter + (parade ? 15 : 6) * canvas.font_size;
   const int left = labels ? gutter : 0;
-  const int start = canvas.header_h + (labels ? 2 * pad : 0);
-  const int width = canvas.pane_w - left - (labels ? 2 * pad : 0);
-  const int gap = labels ? (signal ? 4 : 3) * pad : 0;
-  const int height = std::max(1, (canvas.height - start - (labels ? 4 * pad : 0) - (count - 1) * gap) / count);
+  const int start = canvas.header_h + (labels ? (parade ? 4 : 2) * pad : 0);
+  const int gap_x = labels ? 2 * pad : 0;
+  const int gap_y = labels ? (signal ? 4 : 3) * pad : 0;
+  const int width = (canvas.pane_w - left - (labels ? 2 * pad : 0) - (plots.columns - 1) * gap_x) / plots.columns;
+  const int height = (canvas.height - start - (labels ? (dual_scale ? 7 : 4) * pad : 0) - (plots.rows - 1) * gap_y) / plots.rows;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
 
   for (int side : {0, 1}) {
     const auto get_pane = [&](int plot) -> const PaneHistogram& {
@@ -87,17 +115,26 @@ void HdrHistogramPresentation::draw(Canvas& canvas) {
       status = (options_.logarithmic ? "Log   " : "") + clipped + " " + compact;
     }
     canvas.header(side, transfer_label(trc, layout.mode), channel_label(layout), {status, compact, kBlue, over}, channel_label(layout, true));
-    const int x0 = side * canvas.pane_w + left;
-    for (int c = 0; c < count; ++c) {
+    for (int c = 0; c < plots.count(); ++c) {
       const auto& pane = get_pane(c);
       const auto color = channel_color(layout, c);
-      const int top = start + c * (height + gap);
+      const int x0 = side * canvas.pane_w + left + (parade ? c * (width + gap_x) : 0);
+      const int top = start + (stack ? c * (height + gap_y) : 0);
       const int bottom = top + height - 1;
       const auto plot_y = [&](float pct) {
         return bottom - static_cast<int>(std::lround(percent_fraction(pct, ceiling, options_.logarithmic) * (height - 1)));
       };
-      if (labels && count > 1) {
+      if (labels && stack) {
         canvas.text(channel(layout, c).name, side * canvas.pane_w + 2 * pad, top + height / 2, color);
+      } else if (labels && parade) {
+        const auto* name = channel(layout, c).name;
+        canvas.text(name, x0 + (width - canvas.width(name)) / 2, top - 2 * pad, color);
+      } else if (labels && plots.overlay) {
+        const int center = side * canvas.pane_w + left / 2;
+        canvas.legend(layout, center, bottom + 2 * pad, 0, dual_scale ? 1 : 3);
+        if (dual_scale) {
+          canvas.legend(layout, center, bottom + 5 * pad, 1, 3);
+        }
       }
       TickSpace vertical;
       for (float pct : percentages) {
@@ -105,29 +142,32 @@ void HdrHistogramPresentation::draw(Canvas& canvas) {
         if (options_.graticule) {
           canvas.fill(x0, y, width, 1, kGrid);
         }
-        if (labels && vertical.reserve(y, canvas.font_size, 1)) {
+        if (labels && (!parade || c == 0) && vertical.reserve(y, canvas.font_size, 1)) {
           const auto text = format_hdr_histogram_percent_tick(pct);
           canvas.text(text, x0 - pad - canvas.width(text), y);
         }
       }
 
       TickSpace horizontal;
-      const auto draw_tick = [&](float pos, const std::string& label, bool reference, bool endpoint) {
+      const auto draw_tick = [&](float pos, const std::string& label, bool reference, bool endpoint, bool second = false) {
         const int x = x0 + static_cast<int>(std::lround(pos * (width - 1)));
-        if (options_.graticule) {
+        if (options_.graticule && !second) {
           canvas.fill(x, top, 1, height, reference ? kReference : kGrid);
         }
-        if (labels && (signal || c == count - 1)) {
+        if (labels && (signal || !stack || c == count - 1)) {
           const int tw = canvas.width(label);
           const int tx = std::max(x0 - pad, std::min(x - tw / 2, x0 + width - tw));
           if (horizontal.reserve(tx, tw, 2 * pad / 3)) {
-            canvas.text(label, tx, bottom + 2 * pad, reference || endpoint ? kText : kMuted);
+            canvas.text(label, tx, bottom + (second ? 5 : 2) * pad, reference || endpoint ? kText : kMuted);
           }
         }
       };
       if (signal) {
-        for (const auto& tick : signal_ticks(layout.index(c) != 0)) {
-          draw_tick(tick.position, tick.label, tick.position == 0.5F, tick.position == 0 || tick.position == 1);
+        for (int axis = 0; axis < (dual_scale && labels ? 2 : 1); ++axis) {
+          horizontal = {};
+          for (const auto& tick : signal_ticks(axis || layout.index(c) != 0)) {
+            draw_tick(tick.position, tick.label, tick.position == 0.5F, tick.position == 0 || tick.position == 1, axis != 0);
+          }
         }
       } else {
         for (const auto& tick : ticks) {
@@ -139,11 +179,33 @@ void HdrHistogramPresentation::draw(Canvas& canvas) {
         continue;
       }
       // Draw the retained bins directly in drawable pixels, leaving the axes outside the data.
-      std::array<SDL_FRect, kBinCount> bars;
-      int bar_count = 0;
       const auto edge = [&](int bin) {
         return std::min(width, static_cast<int>(std::lround(bin * width / (pq_max * kBinCount))));
       };
+      if (plots.overlay) {
+        // When several bins share a pixel, keep the tallest bar per channel.
+        for (int bin = 0; bin < kBinCount;) {
+          const int x = std::min(width - 1, edge(bin));
+          std::array<int, 3> tops{bottom + 1, bottom + 1, bottom + 1};
+          do {
+            for (int i = 0; i < 3; ++i) {
+              const auto& data = get_pane(i);
+              if (data.bins[bin]) {
+                tops[i] = std::min(tops[i], plot_y(percent_of_valid(data.bins[bin], data.valid_total)));
+              }
+            }
+            ++bin;
+          } while (bin < kBinCount && std::min(width - 1, edge(bin)) == x);
+          overlay_bars(overlay_, x0 + x, std::max(1, edge(bin) - x), bottom, tops);
+        }
+        overlay_.draw(canvas, layout);
+        if (over) {
+          canvas.fill(x0 + width - 1, top, 1, height, kWarning);
+        }
+        continue;
+      }
+      std::array<SDL_FRect, kBinCount> bars;
+      int bar_count = 0;
       for (int bin = 0; bin < kBinCount; ++bin) {
         if (!pane.bins[bin]) {
           continue;

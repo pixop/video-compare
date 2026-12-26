@@ -42,8 +42,7 @@ to compare red-channel histograms, chroma vectorscopes and RGB parades, use
 | `rgb` | Linear BT.2020 R, G and B in nits | B′ horizontally and R′ vertically |
 | `yuv` | Nonlinear Y′ (0 to 1), Cb and Cr (−0.5 to +0.5) | Cb/Cr |
 
-The RGB and YUV views stack histogram channels vertically and place waveform channels
-side by side in each pane. Luminance and RGB use PQ-spaced axes. Y′CbCr and the
+Luminance and RGB use PQ-spaced axes. Y′CbCr and the
 vectorscope use the PQ or HLG signal after conversion to full-range RGB48 and any
 `--hdr-gain` adjustment. For SDR inputs these signal views use derived BT.2020 PQ.
 Matching signal values across PQ and HLG can represent different brightness levels.
@@ -57,6 +56,8 @@ chroma and compare highlights up to 1,000 nits, run
 
 | Flag | Setting | Accepted values | Default |
 |---|---|---|---|
+| `--histogram-options` | `display_mode` or `d` | `overlay` (0), `parade` (1), `stack` (2) | `stack` |
+| `--waveform-options` | `display` or `d` | `overlay` (0), `stack` (1), `parade` (2) | `parade` |
 | `--histogram-options` | `levels_mode` | `linear`, `logarithmic` | `linear` |
 | `--histogram-options` and `--waveform-options` | `max_nits` | Integer from 100 to 10000 in `luminance` or `rgb` mode | `10000` |
 | `--histogram-options` and `--waveform-options` | `components` | One of `r`, `g`, `b` in `rgb` mode or `y`, `cb`, `cr` in `yuv` mode | All channels of the chosen mode |
@@ -66,6 +67,15 @@ chroma and compare highlights up to 1,000 nits, run
 | `--vectorscope-options` | `labels` | `1` or `0` for axis and target names | `1` |
 | `--vectorscope-options` | `zoom` | `1`, `2`, `4` | `1` |
 | `--vectorscope-options` and `--waveform-options` | `intensity` | Trace brightness from 0 to 1 | `1` |
+
+Each pane can show RGB or YUV channels in separate rows (`stack`), side by side
+(`parade`) or together (`overlay`). A stacked waveform keeps the full width for
+each channel. Luminance and isolated components always use the whole plot.
+
+Overlapping RGB traces mix to yellow (R+G), magenta (R+B), cyan (G+B) or white
+(all three). In YUV overlays, neutral chroma lines up with Y′ at 0.5. Read Y′
+on the upper histogram scale or left waveform scale and chroma on the lower
+or right scale.
 
 - **F1** shows the percentage of pixels in each of 256 bins per channel. Use
   `--histogram-options levels_mode=logarithmic` to reveal small populations. Only the
@@ -78,7 +88,7 @@ chroma and compare highlights up to 1,000 nits, run
   Targets outside the view disappear and an orange warning indicates off-scale samples.
   `graticule=none` hides the grid, reference boxes and labels together.
 - **F3** plots samples by horizontal position. A gold line marks the peak luminance in
-  each column. RGB and YUV parades use a brighter shade of each trace for its peak.
+  each column. RGB and YUV use a brighter shade of each trace for its peak.
   The trace samples up to 540 rows per pane, while the peak scan includes every row.
   Orange marks columns that exceed `max_nits`, even when `intensity=0`.
 

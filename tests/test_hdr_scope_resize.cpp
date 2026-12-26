@@ -314,11 +314,16 @@ int count_pixels(const Surface& surface, SDL_Rect area, Match match) {
   return count;
 }
 
-void test_channel_views() {
+void test_channel_views(bool swap_layouts) {
   using namespace hdr_scope_job;
   for (auto mode : {ScopeColorMode::Rgb, ScopeColorMode::Yuv}) {
-    ScopeWindow histogram{ScopeWindow::Type::Histogram, 512, 256, false, 0, true, mode, "", true};
-    ScopeWindow waveform{ScopeWindow::Type::Waveform, 512, 256, false, 0, true, mode, "", true};
+    hdr_scope::Options options;
+    if (swap_layouts) {
+      options.histogram = hdr_scope::parse_histogram("display_mode=parade", mode);
+      options.waveform = hdr_scope::parse_waveform("display=stack", mode);
+    }
+    ScopeWindow histogram{ScopeWindow::Type::Histogram, 512, 256, false, 0, true, mode, "", true, options};
+    ScopeWindow waveform{ScopeWindow::Type::Waveform, 512, 256, false, 0, true, mode, "", true, options};
     histogram.set_roi({0, 0, 320, 240}, 320, 240);
     waveform.set_roi({0, 0, 320, 240}, 320, 240);
     NativeHdrHistogramResult hist;
@@ -332,11 +337,11 @@ void test_channel_views() {
       data.right = data.left;
     }
     wave.width = 1020;
-    wave.height = 256;
+    wave.height = swap_layouts ? 255 : 256;
     wave.rgb.resize(wave.width * wave.height * 3);
     for (auto& stats : wave.stats) {
       stats.has_samples = true;
-      stats.peak_rows.assign(wave.width / 2, 128);
+      stats.peak_rows.assign((swap_layouts ? 3 : 1) * wave.width / 2, swap_layouts ? 42 : 128);
     }
     histogram.apply_native_hdr_histogram_result(std::move(hist));
     waveform.apply_native_hdr_waveform_result(std::move(wave));
@@ -355,11 +360,79 @@ void test_channel_views() {
         for (int c = 0; c < 3; ++c) {
           const auto color = channel(layout, c);
           const auto matches = [&](int r, int g, int b) { return r == color.r && g == color.g && b == color.b; };
-          check(count_pixels(bars, {side * pane + 90, 42 + c * 69, pane - 90, 42}, matches) > 20, "stacked histogram color and order");
+          const SDL_Rect band{side * pane + 90, 42 + c * 69, pane - 90, 42};
           const int x = side * pane + (c * pane) / 3;
-          check(count_pixels(traces, {x, 95, pane / 3, 80}, matches) > 25, "waveform parade color and order");
+          const SDL_Rect column{x, 95, pane / 3, 80};
+          check(count_pixels(bars, swap_layouts ? column : band, matches) > 20, "histogram color and order");
+          check(count_pixels(traces, swap_layouts ? band : column, matches) > 25, "waveform color and order");
         }
       }
+    }
+  }
+}
+
+void test_overlay_views() {
+  using namespace hdr_scope_job;
+  for (auto mode : {ScopeColorMode::Rgb, ScopeColorMode::Yuv}) {
+    hdr_scope::Options options;
+    options.histogram = hdr_scope::parse_histogram("display_mode=overlay:graticule=none", mode);
+    options.waveform = hdr_scope::parse_waveform("display=overlay:graticule=none", mode);
+    if (mode == ScopeColorMode::Rgb) {
+      options.waveform.max_nits = 1000;
+    }
+    ScopeWindow histogram{ScopeWindow::Type::Histogram, 512, 256, false, 0, true, mode, "", true, options};
+    ScopeWindow waveform{ScopeWindow::Type::Waveform, 512, 256, false, 0, true, mode, "", true, options};
+    histogram.set_roi({0, 0, 320, 240}, 320, 240);
+    waveform.set_roi({0, 0, 320, 240}, 320, 240);
+    NativeHdrHistogramResult hist;
+    NativeHdrWaveformResult wave;
+    hist.ok = wave.ok = true;
+    const ChannelLayout layout{mode};
+    hist.channels = wave.channels = layout;
+    hist.histograms.resize(3);
+    for (int c = 0; c < 3; ++c) {
+      auto& data = hist.histograms[c];
+      data.left.valid_total = data.right.valid_total = 3;
+      data.left.bins[128] = 3 - c;
+      data.right.bins[128] = c + 1;
+      data.left.bins[0] = c;
+      data.right.bins[0] = 2 - c;
+    }
+    constexpr int columns = 2048;
+    wave.width = 2 * columns;
+    wave.height = 256;
+    wave.rgb.resize(wave.width * wave.height * 3);
+    for (auto& stats : wave.stats) {
+      stats.has_samples = true;
+      stats.peak_rows.assign(3 * columns, 128);
+      // On the left half, the three peaks coincide only after downscaling.
+      for (int i = 0; i < columns / 2; ++i) {
+        stats.peak_rows[i] = i % 2 ? 200 : 128;
+        stats.peak_rows[columns + i] = i % 2 ? 128 : 200;
+      }
+    }
+    if (mode == ScopeColorMode::Rgb) {
+      wave.stats[1].peak_rows[columns / 2] = hdr_luminance_waveform::kPeakAboveRange;
+      wave.stats[1].peak_rows[columns + columns / 2] = 0;
+      wave.stats[1].peak_nits = 1200;
+    }
+    histogram.apply_native_hdr_histogram_result(std::move(hist));
+    waveform.apply_native_hdr_waveform_result(std::move(wave));
+    const auto bars = snapshot(histogram);
+    const auto traces = snapshot(waveform);
+    for (int side : {0, 1}) {
+      const auto present = [&](const Surface& image, SDL_Rect area, unsigned mask) {
+        const auto color = overlay_color(layout, mask);
+        area.x += side * 512;
+        return count_pixels(image, area, [&](int r, int g, int b) { return r == color.r && g == color.g && b == color.b; });
+      };
+      check(present(bars, {220, 55, 125, 25}, side ? 4 : 1) >= 20, "overlay keeps tallest histogram bar");
+      check(present(bars, {220, 120, 125, 25}, side ? 6 : 3) >= 20, "two-channel histogram intersection");
+      check(present(bars, {220, 172, 125, 25}, 7) >= 20, "three-channel histogram intersection");
+      check(present(traces, {120, 100, 260, 70}, 7) >= 250, "coincident waveform peaks share one color");
+      const auto warning = [](int r, int g, int b) { return r == 255 && g == 115 && b == 80; };
+      const bool clipped = count_pixels(traces, {side * 512 + 100, 35, 300, 30}, warning) != 0;
+      check(clipped == (side == 1 && mode == ScopeColorMode::Rgb), "overlapping traces must not hide a clipped peak");
     }
   }
 }
@@ -540,7 +613,9 @@ int main() {
     test_histogram_resize_keeps_counts();
     test_vectorscope_resize_repaints_retained();
     test_vectorscope_options();
-    test_channel_views();
+    test_channel_views(false);
+    test_channel_views(true);
+    test_overlay_views();
     test_histogram_options();
     test_waveform_peak_overlay();
     std::puts("test_hdr_scope_resize: OK");

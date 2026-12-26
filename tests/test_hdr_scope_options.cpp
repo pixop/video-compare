@@ -2,6 +2,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 void require(bool ok, const std::string& message) {
@@ -26,6 +27,7 @@ void reject(Parse parse, const std::string& name, const std::string& spec, const
 void test_options() {
   using namespace hdr_scope;
   const Options defaults;
+  require(defaults.histogram.display_mode == DisplayMode::Stack && defaults.waveform.display == DisplayMode::Parade, "HDR layout defaults");
   require(defaults.histogram.max_nits == 10000 && !defaults.histogram.logarithmic && defaults.histogram.graticule, "histogram defaults");
   require(defaults.waveform.max_nits == 10000 && defaults.waveform.intensity == 1 && defaults.waveform.graticule, "waveform defaults");
   const auto& v = defaults.vectorscope;
@@ -51,12 +53,28 @@ void test_options() {
   const auto wave_luma = [](const std::string& spec) { return parse_waveform(spec); };
   reject(hist_luma, "histogram", "components=r", "--scope-color-mode");
 
+  for (const auto& entry : {std::make_pair("stack", DisplayMode::Stack), std::make_pair("parade", DisplayMode::Parade), std::make_pair("overlay", DisplayMode::Overlay)}) {
+    const std::string name = entry.first;
+    require(hist_rgb("display_mode=" + name + ":components=b").display_mode == entry.second && hist_luma("d=" + name).display_mode == entry.second, "histogram " + name);
+    require(wave_yuv("intensity=.5:display=" + name).display == entry.second && wave_luma("d=" + name).display == entry.second, "waveform " + name);
+  }
+  require(hist_rgb("d=0").display_mode == DisplayMode::Overlay && hist_rgb("display_mode=1").display_mode == DisplayMode::Parade &&
+              hist_rgb("d=2").display_mode == DisplayMode::Stack, "FFmpeg histogram display_mode numbers");
+  require(wave_yuv("d=0").display == DisplayMode::Overlay && wave_yuv("display=1").display == DisplayMode::Stack &&
+              wave_yuv("d=2").display == DisplayMode::Parade, "FFmpeg waveform display numbers");
+  reject(hist_luma, "histogram", "display_mode=overlay:d=parade", "duplicate");
+  reject(wave_luma, "waveform", "d=1:display=stack", "duplicate");
+  reject(hist_rgb, "histogram", "d=3", "stack, parade or overlay");
+  reject(wave_yuv, "waveform", "display=stacked", "stack, parade or overlay");
+  reject(hist_rgb, "histogram", "display=overlay", "Supported options");
+  reject(wave_yuv, "waveform", "display_mode=overlay", "Supported options");
+  reject(parse_vectorscope, "vectorscope", "d=stack", "Supported options");
+
   for (const auto* bad : {"", "zoom", "zoom=", "=2", ":zoom=2", "zoom=2:", "zoom=2::labels=0", "zoom=2=4"}) {
     reject(parse_vectorscope, "vectorscope", bad, "key=value");
   }
   reject(hist_luma, "histogram", "levels_mode=linear:levels_mode=linear", "duplicate");
   reject(hist_luma, "histogram", "levels_mode=log", "logarithmic");
-  reject(hist_luma, "histogram", "display_mode=parade", "Supported options");
   reject(parse_vectorscope, "vectorscope", "graticule=green", "white");
   reject(parse_vectorscope, "vectorscope", "targets=true", "0 or 1");
   reject(parse_vectorscope, "vectorscope", "labels=2", "0 or 1");

@@ -389,7 +389,8 @@ void ScopeManagerLifecycleTestAccess::test_channel_selection_on_toggle() {
   check(config.hdr.color_modes.histogram == ScopeColorMode::Luminance && config.hdr.color_modes.waveform == ScopeColorMode::Luminance &&
             config.hdr.color_modes.vectorscope == ScopeColorMode::Yuv, "default HDR configuration");
   config.hdr.color_modes = parse_scope_color_modes("yuv:rgb:rgb", true);
-  config.hdr.histogram = hdr_scope::parse_histogram("components=cb", config.hdr.color_modes.histogram);
+  config.hdr.histogram = hdr_scope::parse_histogram("components=cb:display_mode=parade", config.hdr.color_modes.histogram);
+  config.hdr.waveform = hdr_scope::parse_waveform("display=stack", config.hdr.color_modes.waveform);
   ScopeManager manager(config, true, 0, true);
   for (auto type : ScopeWindow::all_types()) {
     check(manager.request_toggle(type), "open channel plots by toggle");
@@ -408,6 +409,7 @@ void ScopeManagerLifecycleTestAccess::test_channel_selection_on_toggle() {
               result.histogram.histograms.front().left.bins[128] == kSamples, "F1 selected Cb");
     check(result.vectorscope.vectorscope_data && result.vectorscope.vectorscope_data->rgb_axes, "F2 selected B/R");
     check(result.waveform.channels.mode == ScopeColorMode::Rgb && result.waveform.channels.count() == 3, "F3 selected RGB");
+    check(result.waveform.stats[0].peak_rows.size() == 3U * (config.width / 2), "stacked F3 preserves the whole pane width after toggle");
   }
   poll_until_applied(manager, frames, kAllOutputs);
   check_previews(manager, kAllOutputs);
