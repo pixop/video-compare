@@ -224,6 +224,8 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	$$wrap ./$(integration_bin) seek "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
 	echo "Running $(integration_bin) still-seek"; \
 	$$wrap ./$(integration_bin) still-seek docs/images/screenshot_1.jpg docs/images/screenshot_2.jpg; \
+	echo "Running $(integration_bin) startup-still-seek"; \
+	$$wrap ./$(integration_bin) startup-still-seek docs/images/screenshot_1.jpg docs/images/screenshot_2.jpg; \
 	echo "Running $(integration_bin) sync-mismatch"; \
 	$$wrap ./$(integration_bin) sync-mismatch "$$media/sync_left_25.mp4" "$$media/sync_right_30.mp4"; \
 	echo "Running $(integration_bin) multi-right-sync"; \

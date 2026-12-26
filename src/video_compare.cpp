@@ -1743,7 +1743,8 @@ void VideoCompare::compare() {
 
       // handle regular playback only
       if (!skip_update && display_->get_buffer_play_loop_mode() == Display::Loop::Off) {
-        if (!adjusting && fetch_next_frame) {
+        // A pause or failed seek at startup can leave us without a picture to hold.
+        if (!adjusting && (fetch_next_frame || left.frames_.empty())) {
           // A stopped queue may still contain frames. Once one input drains,
           // don't keep consuming the longer inputs while waiting at the end.
           bool all_popped = std::none_of(converted_frame_queues_.begin(), converted_frame_queues_.end(), [](const auto& pair) { return pair.second->is_stopped() && pair.second->is_drained(); });

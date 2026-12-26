@@ -124,6 +124,7 @@ enum class Scenario {
   PipeSeek,
   ClipboardSeek,
   StillSeek,
+  StartupStillSeek,
   SyncMismatch,
   MultiRightSync,
   QuantizedSync,
@@ -252,6 +253,8 @@ const char* scenario_name(const Scenario scenario) {
       return "clipboard-seek";
     case Scenario::StillSeek:
       return "still-seek";
+    case Scenario::StartupStillSeek:
+      return "startup-still-seek";
     case Scenario::SyncMismatch:
       return "sync-mismatch";
     case Scenario::MixedRateKeyframes:
@@ -1303,15 +1306,13 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
         break;
       }
     }
-  } else if (scenario == Scenario::StillSeek) {
-    // Let both JPEG decoders reach EOF and confirm a single picture.
-    // RIGHT only: plan_seek rewrites seek_relative from left.delta_pts
-    // before the backward decision, so LEFT (-1.0) becomes the same
-    // forward still-seek when delta_pts > 0.
-    push_keydown(SDLK_RIGHT, SDL_SCANCODE_RIGHT, 0);
-    sleep_ms(600);
-    // Proof of life after skip_update + buffer restore. Do not quit
-    // immediately after the seek. F dumps the presented stills.
+  } else if (scenario == Scenario::StillSeek || scenario == Scenario::StartupStillSeek) {
+    if (scenario == Scenario::StillSeek) {
+      // Seek after both JPEG decoders have reached EOF and confirmed a single picture.
+      push_relative_seek(1);
+      sleep_ms(600);
+    }
+    // The startup case already sought past EOF before either still was displayed.
     push_keydown(SDLK_F, SDL_SCANCODE_F, 0);
     sleep_ms(500);
   } else if (scenario == Scenario::SyncMismatch) {
@@ -1860,7 +1861,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   std::vector<std::string> resolved = files;
   std::unique_ptr<DumpDirectory> dump_directory;
   std::vector<std::string> seek_sync_files;
-  if (scenario == Scenario::StillSeek || scenario == Scenario::SeekSync) {
+  if (scenario == Scenario::StillSeek || scenario == Scenario::StartupStillSeek || scenario == Scenario::SeekSync) {
     for (std::string& file : resolved) {
       file = resolve_path(file);
     }
@@ -1997,14 +1998,14 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         throw std::runtime_error(std::string("Cannot disable simulated VSync for sync playback test: ") + SDL_GetError());
       }
     }
-    if (scenario == Scenario::StartupKeyframe || scenario == Scenario::StartupForwardSeek) {
+    if (scenario == Scenario::StartupKeyframe || scenario == Scenario::StartupForwardSeek || scenario == Scenario::StartupStillSeek) {
       // Process pause and seek before the first normal frame fetch, independent of startup speed.
       push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
-      if (scenario == Scenario::StartupForwardSeek) {
-        push_relative_seek(1);
-        push_relative_seek(1);
-      } else {
+      if (scenario == Scenario::StartupKeyframe) {
         push_relative_seek(-1);
+      } else {
+        push_relative_seek(1);
+        push_relative_seek(1);
       }
     }
 #ifdef TEST_WRAP_SEEK
@@ -2146,7 +2147,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         std::printf("PASS seek-sync independently encoded inputs remained picture-aligned after all seeks\n");
       }
     }
-  } else if (scenario == Scenario::StillSeek) {
+  } else if (scenario == Scenario::StillSeek || scenario == Scenario::StartupStillSeek) {
     // A still seek often lands on the same PTS, so clipboard deltas are not
     // used as proof. F after the seek proves the post-seek stills were still
     // presentable (frames in the display buffer, refresh + PNG write succeeded).
@@ -2154,19 +2155,19 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     const char* saved = "Saved screenshot_1_0001.png, screenshot_2_0001.png and screenshot_1_screenshot_2_osd_0001.png";
     const char* dumps[] = {"screenshot_1_0001.png", "screenshot_2_0001.png", "screenshot_1_screenshot_2_osd_0001.png"};
     if (output.find(saved) == std::string::npos) {
-      std::fprintf(stderr, "FAIL still-seek did not save post-seek PNGs\n");
+      std::fprintf(stderr, "FAIL %s did not save post-seek PNGs\n", scenario_name(scenario));
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
       exit_code = EXIT_FAILURE;
     } else {
       bool all_present = true;
       for (const char* dump : dumps) {
         if (!file_is_non_empty(dump)) {
-          std::fprintf(stderr, "FAIL still-seek dump missing or empty: %s\n", dump);
+          std::fprintf(stderr, "FAIL %s dump missing or empty: %s\n", scenario_name(scenario), dump);
           all_present = false;
         }
       }
       if (all_present) {
-        std::printf("PASS still-seek left presentable frames after skip_update (PNG dumps exist and are non-empty)\n");
+        std::printf("PASS %s saved both stills and the displayed comparison after seeking\n", scenario_name(scenario));
       } else {
         exit_code = EXIT_FAILURE;
       }
@@ -3224,6 +3225,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s high-dpi-input LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s still-seek LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s startup-still-seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s pipe-seek LEFT RIGHT [RIGHT2]\n", argv0);
   std::fprintf(stderr, "  %s seek-sync LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s clipboard-seek LEFT RIGHT\n", argv0);
@@ -3313,12 +3315,12 @@ int main(int argc, char** argv) {
       }
       return run_scenario(Scenario::ClipboardSeek, files);
     }
-    if (name == "still-seek") {
+    if (name == "still-seek" || name == "startup-still-seek") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
-      return run_scenario(Scenario::StillSeek, files);
+      return run_scenario(name == "still-seek" ? Scenario::StillSeek : Scenario::StartupStillSeek, files);
     }
     if (name == "sync-mismatch") {
       if (files.size() != 2) {
