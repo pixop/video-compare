@@ -299,11 +299,8 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
     filtered_frame_queues_[side] = std::make_unique<FrameQueue>(QUEUE_SIZE);
     converted_frame_queues_[side] = std::make_unique<FrameQueue>(QUEUE_SIZE);
 
-    // Initialize media frame detection state
-    auto& detection_state = media_frame_detection_states_[side];
-    detection_state.cardinality.store(MediaFrameCardinality::Unknown, std::memory_order_relaxed);
-    detection_state.decoded_count.store(0, std::memory_order_relaxed);
-    detection_state.last_counted_pts.store(std::numeric_limits<int64_t>::min(), std::memory_order_relaxed);
+    // Create every entry before the decoder threads access the map.
+    media_frame_detection_states_[side];
   }
   auto dump_video_info = [&](const Side& side, const InputVideo& input) {
     const std::string dimensions = string_sprintf("%dx%d", video_decoders_[side]->width(), video_decoders_[side]->height());
@@ -505,6 +502,8 @@ void VideoCompare::decode_video(const Side& side) {
   ScopedLogSide scoped_log_side(side);
 
   try {
+    const auto& demuxer = demuxers_.at(side);
+    const int64_t start_pts = av_rescale_q(demuxer->video_start_time(), AV_R_MICROSECONDS, demuxer->time_base());
     while (keep_running()) {
       // Sleep if we are finished for now
       if (decoded_frame_queues_[side]->is_stopped() || (side.is_right() && single_decoder_mode_)) {
@@ -529,11 +528,14 @@ void VideoCompare::decode_video(const Side& side) {
           ;
         }
 
-        // Enter wait state
+        // A stopped queue can mean EOF, a seek or shutdown.
+        const bool reached_eof = !seeking_ && !packet_queues_[side]->is_quit();
+        media_frame_detection_states_.at(side).finish_decode(reached_eof, start_pts);
         decoded_frame_queues_[side]->stop();
         if (single_decoder_mode_) {
           for (auto& pair : decoded_frame_queues_) {
             if (pair.first.is_right()) {
+              media_frame_detection_states_.at(pair.first).finish_decode(reached_eof, start_pts);
               pair.second->stop();
             }
           }
@@ -581,17 +583,18 @@ bool VideoCompare::process_packet(const Side& side, AVPacket* packet) {
       frame_for_filtering = frame_decoded;
     }
 
+    const int64_t pts = frame_for_filtering->pts;
     if (!decoded_frame_queues_[side]->push(frame_for_filtering)) {
       return sent;
     }
-    note_decoded_frame(side, frame_for_filtering->pts);
+    media_frame_detection_states_.at(side).note_frame(pts);
 
     // Send the decoded frame to all right filterers when a single decoder drives all sides.
     if (single_decoder_mode_ && side.is_left()) {
       for (auto& pair : decoded_frame_queues_) {
         if (pair.first.is_right()) {
           pair.second->push(frame_for_filtering);
-          note_decoded_frame(pair.first, frame_for_filtering->pts);
+          media_frame_detection_states_.at(pair.first).note_frame(pts);
         }
       }
     }
@@ -725,24 +728,6 @@ void VideoCompare::quit_all_queues() {
 
 void VideoCompare::update_decoder_mode(const int64_t right_time_shift) {
   single_decoder_mode_ = same_decoded_video_both_sides_ && (av_q2d(time_shift_.multiplier) == 1.0) && right_time_shift > -NEAR_ZERO_TIME_SHIFT_THRESHOLD && right_time_shift < NEAR_ZERO_TIME_SHIFT_THRESHOLD;
-}
-
-void VideoCompare::note_decoded_frame(const Side& side, const int64_t pts) {
-  auto& detection_state = media_frame_detection_states_.at(side);
-  auto& last_pts = detection_state.last_counted_pts;
-  const int64_t previous_pts = last_pts.exchange(pts, std::memory_order_relaxed);
-
-  if (previous_pts == pts) {
-    return;
-  }
-
-  const int decoded_count = detection_state.decoded_count.fetch_add(1, std::memory_order_relaxed) + 1;
-
-  if (decoded_count == 1) {
-    detection_state.cardinality.store(MediaFrameCardinality::SingleFrame, std::memory_order_relaxed);
-  } else if (decoded_count >= 2) {
-    detection_state.cardinality.store(MediaFrameCardinality::MultiFrame, std::memory_order_relaxed);
-  }
 }
 
 void VideoCompare::refresh_side_filter_metadata(const Side& side, const std::string& filters) {
@@ -1069,7 +1054,7 @@ void VideoCompare::dump_debug_info(const int frame_number, const int64_t effecti
     std::cout << pair.first.to_string() << " format converter: size=" << pair.second->size() << ", is_stopped=" << pair.second->is_stopped() << ", quit=" << pair.second->is_quit() << std::endl;
   }
   for (const auto& pair : media_frame_detection_states_) {
-    const MediaFrameCardinality cardinality = pair.second.cardinality.load(std::memory_order_relaxed);
+    const MediaFrameCardinality cardinality = pair.second.cardinality();
     std::cout << pair.first.to_string() << " media frame cardinality: " << (cardinality == MediaFrameCardinality::Unknown ? "Unknown" : (cardinality == MediaFrameCardinality::SingleFrame ? "SingleFrame" : "MultiFrame")) << std::endl;
   }
 
@@ -1360,8 +1345,7 @@ void VideoCompare::compare() {
         request.seek_relative = request_seek_relative;
         request.seek_from_start = request_seek_from_start;
         request.force_seek_current_position = request_force_seek_current_position;
-        request.all_sides_multi_frame =
-            std::all_of(media_frame_detection_states_.cbegin(), media_frame_detection_states_.cend(), [](const auto& kv) { return kv.second.cardinality.load(std::memory_order_relaxed) == MediaFrameCardinality::MultiFrame; });
+        request.all_sides_multi_frame = std::all_of(media_frame_detection_states_.cbegin(), media_frame_detection_states_.cend(), [](const auto& kv) { return kv.second.cardinality() == MediaFrameCardinality::MultiFrame; });
         request.shift_right_frames = request_shift_right_frames;
         request.shortest_duration = shortest_duration_;
         request.left_pts = left.pts_;
@@ -1371,7 +1355,7 @@ void VideoCompare::compare() {
         request.left.first_pts = left.first_pts_;
         request.left.delta_pts = left.delta_pts_;
         request.left.duration_seconds = demuxers_.at(LEFT)->duration() * AV_TIME_TO_SEC;
-        request.left.single_frame = media_frame_detection_states_.at(LEFT).cardinality.load(std::memory_order_relaxed) == MediaFrameCardinality::SingleFrame;
+        request.left.single_frame = media_frame_detection_states_.at(LEFT).cardinality() == MediaFrameCardinality::SingleFrame;
 
         for (const auto& pair : side_states) {
           if (!pair.first.is_right()) {
@@ -1383,7 +1367,7 @@ void VideoCompare::compare() {
           right_input.first_pts = pair.second.first_pts_;
           right_input.delta_pts = pair.second.delta_pts_;
           right_input.duration_seconds = demuxers_.at(pair.first)->duration() * AV_TIME_TO_SEC;
-          right_input.single_frame = media_frame_detection_states_.at(pair.first).cardinality.load(std::memory_order_relaxed) == MediaFrameCardinality::SingleFrame;
+          right_input.single_frame = media_frame_detection_states_.at(pair.first).cardinality() == MediaFrameCardinality::SingleFrame;
           request.rights.push_back(right_input);
         }
 

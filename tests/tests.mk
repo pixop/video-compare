@@ -271,6 +271,8 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	$$wrap ./$(integration_bin) unequal-duration-loop "$$media/seek_left_25.mp4" "$$media/right0_25.mp4"; \
 	echo "Running $(integration_bin) frame-navigation"; \
 	$$wrap ./$(integration_bin) frame-navigation "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
+	echo "Running $(integration_bin) startup-forward-seek"; \
+	$$wrap ./$(integration_bin) startup-forward-seek "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
 	echo "Running $(integration_bin) startup-keyframe"; \
 	$$wrap ./$(integration_bin) startup-keyframe "$$media/seek_left_gop25.mp4" "$$media/seek_right_gop25.mp4"; \
 	if [ -f "$$media/kf_left_gop50.mp4" ] && [ -f "$$media/kf_right_gop50.mp4" ]; then \

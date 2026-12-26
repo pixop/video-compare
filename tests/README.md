@@ -44,6 +44,7 @@ Integration scenarios (one fresh process each):
 - `unequal-duration-loop` — verifies that automatic looping starts when the shorter input drains, in both input orders.
 - `clipboard-seek` — checks millisecond and higher-precision timestamps and an absolute seek to zero.
 - `frame-navigation`
+- `startup-forward-seek` — queues pause and two Right presses before playback starts and verifies that both inputs land at two seconds.
 - `startup-keyframe` — pauses and seeks before the first playback frame, steps forward once and checks that Ctrl+Shift+A returns to the first keyframe at zero.
 - `buffer-forward-only`
 - `buffer-pingpong`
@@ -67,6 +68,7 @@ Adding a unit test:
 What `check` covers:
 
 - **Timing and timestamps** — signed time shifts, millisecond rounding, long time origins, clipboard precision and nearest-frame boundaries for mixed rates.
+- **Still-image detection** — checks that a seek interrupting the first decode leaves the input unclassified. Covers repeated timestamps, a seek to the final picture and a complete read from a nonzero stream start.
 - **Split texture uploads** — compare cached and full uploads pixel by pixel at 8 and 10 bits. With the pictures held still, the expected uploaded area is the initial canvas plus the columns crossed by the slider.
 - **Frame metadata** — effective DAR from width/height × SAR. Invalid SAR → 1:1. Non-positive dims → unavailable.
 - **Conversion geometry** — native centering (odd extra pixels land on the right/bottom); oversized native content → empty rect; stretch fill-rect; crop mapping for inside / partial / padding-only selections; canvas-point mapping; stretch 1px selection → min 2×2 crop.

@@ -1,7 +1,6 @@
 #pragma once
 #include <atomic>
 #include <exception>
-#include <limits>
 #include <map>
 #include <memory>
 #include <shared_mutex>
@@ -16,6 +15,7 @@
 #include "format_converter.h"
 #include "frame_metadata.h"
 #include "keyframe_navigation.h"
+#include "media_frame_detection.h"
 #include "queue.h"
 #include "scope_manager.h"
 #include "timer.h"
@@ -116,14 +116,6 @@ struct RightVideoInfo {
   VideoMetadata metadata;
 };
 
-enum class MediaFrameCardinality { Unknown, SingleFrame, MultiFrame };
-
-struct MediaFrameDetectionState {
-  std::atomic<MediaFrameCardinality> cardinality{MediaFrameCardinality::Unknown};
-  std::atomic_int decoded_count{0};
-  std::atomic<int64_t> last_counted_pts{std::numeric_limits<int64_t>::min()};
-};
-
 class VideoCompare {
  public:
   VideoCompare(const VideoCompareConfig& config, playback_keyframe::KeyframeNavigationLandingObserver keyframe_landing_observer = {});
@@ -148,8 +140,6 @@ class VideoCompare {
   void quit_all_queues();
 
   void update_decoder_mode(int64_t right_time_shift);
-
-  void note_decoded_frame(const Side& side, const int64_t pts);
 
   void refresh_side_filter_metadata(const Side& side, const std::string& filters);
 

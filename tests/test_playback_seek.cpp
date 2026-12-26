@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include "media_frame_detection.h"
 #include "playback_seek.h"
 
 static int failures = 0;
@@ -73,6 +74,50 @@ static float right_restore(const playback_seek::SeekRequest& request, const size
 int main() {
   using playback_seek::compute_post_seek_static_right_time_shift;
   using playback_seek::plan_seek;
+
+  {
+    // A seek can drain exactly one picture from the decoder at startup.
+    MediaFrameDetectionState video;
+    video.note_frame(0);
+    expect_bool("first picture is inconclusive", video.cardinality() == MediaFrameCardinality::Unknown, true);
+    video.finish_decode(false, 0);
+    auto request = base_request();
+    request.left_pts = 0;
+    request.seek_relative = 2.0F;
+    request.left.single_frame = video.cardinality() == MediaFrameCardinality::SingleFrame;
+    expect_near("interrupted decode preserves forward seek", plan_seek(request).left_target_position, 2.0F);
+    video.note_frame(50);
+    expect_bool("two distinct timestamps establish video", video.cardinality() == MediaFrameCardinality::MultiFrame, true);
+    video.finish_decode(true, 0);
+    expect_bool("EOF preserves video detection", video.cardinality() == MediaFrameCardinality::MultiFrame, true);
+  }
+
+  {
+    MediaFrameDetectionState still;
+    still.note_frame(20);
+    still.note_frame(20);
+    still.finish_decode(true, 20);
+    expect_bool("one distinct timestamp through EOF establishes a still", still.cardinality() == MediaFrameCardinality::SingleFrame, true);
+    still.finish_decode(false, 20);
+    expect_bool("seeking preserves a confirmed still", still.cardinality() == MediaFrameCardinality::SingleFrame, true);
+  }
+
+  {
+    MediaFrameDetectionState tail;
+    tail.finish_decode(false, 0);
+    tail.note_frame(99);
+    tail.finish_decode(true, 0);
+    expect_bool("a seek to the final picture cannot establish a still", tail.cardinality() == MediaFrameCardinality::Unknown, true);
+
+    MediaFrameDetectionState restart;
+    restart.note_frame(20);
+    restart.finish_decode(false, 20);
+    restart.finish_decode(true, 20);
+    expect_bool("empty read cannot confirm an earlier partial decode", restart.cardinality() == MediaFrameCardinality::Unknown, true);
+    restart.note_frame(20);
+    restart.finish_decode(true, 20);
+    expect_bool("rereading from a nonzero stream start confirms the still", restart.cardinality() == MediaFrameCardinality::SingleFrame, true);
+  }
 
   {
     const playback_seek::SeekRequest request = base_request();

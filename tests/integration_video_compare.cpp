@@ -134,6 +134,7 @@ enum class Scenario {
   SharedDecoderEof,
   UnequalDurationLoop,
   FrameNavigation,
+  StartupForwardSeek,
   StartupKeyframe,
   KeyframeNavigation,
   KeyframeNavigationEof,
@@ -271,6 +272,8 @@ const char* scenario_name(const Scenario scenario) {
       return "unequal-duration-loop";
     case Scenario::FrameNavigation:
       return "frame-navigation";
+    case Scenario::StartupForwardSeek:
+      return "startup-forward-seek";
     case Scenario::StartupKeyframe:
       return "startup-keyframe";
     case Scenario::KeyframeNavigation:
@@ -1301,9 +1304,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       }
     }
   } else if (scenario == Scenario::StillSeek) {
-    // JPEG/image2 becomes SingleFrame after the first unique PTS, then EOF.
-    // The 1000 ms settle above is required: a JPEG input alone does not mean
-    // single_frame is already true when the first event arrives.
+    // Let both JPEG decoders reach EOF and confirm a single picture.
     // RIGHT only: plan_seek rewrites seek_relative from left.delta_pts
     // before the backward decision, so LEFT (-1.0) becomes the same
     // forward still-seek when delta_pts > 0.
@@ -1435,6 +1436,12 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
+  } else if (scenario == Scenario::StartupForwardSeek) {
+    push_copy_timestamp();
+    wait_for_copy(1);
+    toggle_swap();
+    push_copy_timestamp();
+    wait_for_copy(2);
   } else if (scenario == Scenario::StartupKeyframe) {
     // The initial seek was queued before playback started.
     push_copy_timestamp();
@@ -1990,10 +1997,15 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         throw std::runtime_error(std::string("Cannot disable simulated VSync for sync playback test: ") + SDL_GetError());
       }
     }
-    if (scenario == Scenario::StartupKeyframe) {
+    if (scenario == Scenario::StartupKeyframe || scenario == Scenario::StartupForwardSeek) {
       // Process pause and seek before the first normal frame fetch, independent of startup speed.
       push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
-      push_keydown(SDLK_LEFT, SDL_SCANCODE_LEFT, 0);
+      if (scenario == Scenario::StartupForwardSeek) {
+        push_relative_seek(1);
+        push_relative_seek(1);
+      } else {
+        push_relative_seek(-1);
+      }
     }
 #ifdef TEST_WRAP_SEEK
     if (captures_pictures(scenario)) {
@@ -2323,6 +2335,14 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       } else {
         std::printf("PASS Shift+D / Shift+A presented one frame forward then one frame backward\n");
       }
+    }
+  } else if (scenario == Scenario::StartupForwardSeek) {
+    const auto times = copied_positions(output);
+    if (times.size() != 2 || !pts_near(times[0], 2.0) || !pts_near(times[1], 2.0)) {
+      std::fprintf(stderr, "FAIL startup-forward-seek expected both inputs at 2.000 s\n");
+      exit_code = EXIT_FAILURE;
+    } else {
+      std::printf("PASS startup-forward-seek reached 2.000 s on both inputs\n");
     }
   } else if (scenario == Scenario::StartupKeyframe) {
     const auto times = copied_positions(output);
@@ -3217,6 +3237,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s shared-decoder-eof INPUT\n", argv0);
   std::fprintf(stderr, "  %s unequal-duration-loop LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s frame-navigation LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s startup-forward-seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s startup-keyframe LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s keyframe-navigation LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s keyframe-navigation-eof LEFT RIGHT\n", argv0);
@@ -3341,12 +3362,19 @@ int main(int argc, char** argv) {
       }
       return run_scenario(Scenario::FrameNavigation, files);
     }
-    if (name == "startup-keyframe" || name == "keyframe-navigation") {
+    if (name == "startup-forward-seek" || name == "startup-keyframe") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
-      return run_scenario(name == "startup-keyframe" ? Scenario::StartupKeyframe : Scenario::KeyframeNavigation, files);
+      return run_scenario(name == "startup-forward-seek" ? Scenario::StartupForwardSeek : Scenario::StartupKeyframe, files);
+    }
+    if (name == "keyframe-navigation") {
+      if (files.size() != 2) {
+        print_usage(argv[0]);
+        return EXIT_FAILURE;
+      }
+      return run_scenario(Scenario::KeyframeNavigation, files);
     }
     if (name == "keyframe-navigation-eof" || name == "keyframe-navigation-eof-recovery") {
       if (files.size() != 2 && !(name == "keyframe-navigation-eof-recovery" && files.size() == 3)) {
