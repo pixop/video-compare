@@ -134,6 +134,7 @@ enum class Scenario {
   SharedDecoderEof,
   UnequalDurationLoop,
   FrameNavigation,
+  StartupKeyframe,
   KeyframeNavigation,
   KeyframeNavigationEof,
   KeyframeNavigationEofRecovery,
@@ -270,6 +271,8 @@ const char* scenario_name(const Scenario scenario) {
       return "unequal-duration-loop";
     case Scenario::FrameNavigation:
       return "frame-navigation";
+    case Scenario::StartupKeyframe:
+      return "startup-keyframe";
     case Scenario::KeyframeNavigation:
       return "keyframe-navigation";
     case Scenario::KeyframeNavigationEof:
@@ -1428,6 +1431,18 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
+  } else if (scenario == Scenario::StartupKeyframe) {
+    // The initial seek was queued before playback started.
+    push_copy_timestamp();
+    wait_for_copy(1);
+    push_keydown(SDLK_D, SDL_SCANCODE_D, 0, SDL_KMOD_SHIFT);
+    sleep_ms(300);
+    push_copy_timestamp();
+    wait_for_copy(2);
+    push_keydown(SDLK_A, SDL_SCANCODE_A, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
+    sleep_ms(600);
+    push_copy_timestamp();
+    wait_for_copy(3);
   } else if (scenario == Scenario::KeyframeNavigation) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(300);
@@ -1955,12 +1970,18 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   int exit_code = EXIT_SUCCESS;
   std::vector<playback_keyframe::KeyframeNavigationLandingObservation> keyframe_landing_observations;
   playback_keyframe::KeyframeNavigationLandingObserver keyframe_landing_observer;
-  if (scenario == Scenario::MixedRateKeyframes || scenario == Scenario::KeyframeNavigationUnionTimeShift || scenario == Scenario::KeyframeNavigationEof || scenario == Scenario::KeyframeNavigationEofRecovery) {
+  if (scenario == Scenario::StartupKeyframe || scenario == Scenario::MixedRateKeyframes || scenario == Scenario::KeyframeNavigationUnionTimeShift || scenario == Scenario::KeyframeNavigationEof ||
+      scenario == Scenario::KeyframeNavigationEofRecovery) {
     keyframe_landing_observer = [&keyframe_landing_observations](const playback_keyframe::KeyframeNavigationLandingObservation& observation) { keyframe_landing_observations.push_back(observation); };
   }
 
   try {
     VideoCompare video_compare(config, keyframe_landing_observer);
+    if (scenario == Scenario::StartupKeyframe) {
+      // Process pause and seek before the first normal frame fetch, independent of startup speed.
+      push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+      push_keydown(SDLK_LEFT, SDL_SCANCODE_LEFT, 0);
+    }
 #ifdef TEST_WRAP_SEEK
     if (captures_pictures(scenario)) {
       push_keydown(SDLK_3, SDL_SCANCODE_3, 0);  // Hide the HUD over the markers.
@@ -2289,6 +2310,15 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       } else {
         std::printf("PASS Shift+D / Shift+A presented one frame forward then one frame backward\n");
       }
+    }
+  } else if (scenario == Scenario::StartupKeyframe) {
+    const auto times = copied_positions(output);
+    if (times.size() != 3 || times[0] != 0.0 || times[1] <= 0.0 || times[2] != 0.0 || keyframe_landing_observations.size() != 1 ||
+        keyframe_landing_observations.front().verification_status != playback_keyframe::KeyframeNavigationStatus::None) {
+      std::fprintf(stderr, "FAIL startup-keyframe expected a step from zero and a return to the first keyframe\n");
+      exit_code = EXIT_FAILURE;
+    } else {
+      std::printf("PASS startup-keyframe returned from %.3f to the first keyframe\n", times[1]);
     }
   } else if (scenario == Scenario::KeyframeNavigation) {
     const std::vector<double> times = copied_positions(output);
@@ -3174,6 +3204,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s shared-decoder-eof INPUT\n", argv0);
   std::fprintf(stderr, "  %s unequal-duration-loop LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s frame-navigation LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s startup-keyframe LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s keyframe-navigation LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s keyframe-navigation-eof LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s keyframe-navigation-eof-recovery LEFT RIGHT\n", argv0);
@@ -3297,12 +3328,12 @@ int main(int argc, char** argv) {
       }
       return run_scenario(Scenario::FrameNavigation, files);
     }
-    if (name == "keyframe-navigation") {
+    if (name == "startup-keyframe" || name == "keyframe-navigation") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
-      return run_scenario(Scenario::KeyframeNavigation, files);
+      return run_scenario(name == "startup-keyframe" ? Scenario::StartupKeyframe : Scenario::KeyframeNavigation, files);
     }
     if (name == "keyframe-navigation-eof" || name == "keyframe-navigation-eof-recovery") {
       if (files.size() != 2 && !(name == "keyframe-navigation-eof-recovery" && files.size() == 3)) {

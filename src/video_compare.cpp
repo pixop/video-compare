@@ -1723,6 +1723,11 @@ void VideoCompare::compare() {
         if (!result) {
           end_of_file = true;
         } else {
+          // A seek starts the picture count at one. If it happened before
+          // playback, keep using the stream start as the lower seek bound.
+          if (side_state.decoded_picture_number_ == 0) {
+            side_state.first_pts_ = side_state.frame_->pts;
+          }
           side_state.decoded_picture_number_++;
           // Catch-up frames need the same PTS transform as regular playback.
           if (side_state.side_.is_right()) {
@@ -1783,13 +1788,6 @@ void VideoCompare::compare() {
               timer_->shift_target(static_cast<int64_t>(play_frame_delay / pace_divisor));
             } else {
               timer_->update();
-            }
-
-            // update first PTS for all videos
-            for (auto& pair : side_states) {
-              if (pair.second.first_pts_ == INT64_MIN) {
-                pair.second.first_pts_ = pair.second.frame_->pts;
-              }
             }
           }
         } else {

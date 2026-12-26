@@ -42,6 +42,7 @@ Integration scenarios (one fresh process each):
 - `unequal-duration-loop` — verifies that automatic looping starts when the shorter input drains, in both input orders.
 - `clipboard-seek` — checks millisecond and higher-precision timestamps and an absolute seek to zero.
 - `frame-navigation`
+- `startup-keyframe` — pauses and seeks before the first playback frame, steps forward once and checks that Ctrl+Shift+A returns to the first keyframe at zero.
 - `buffer-forward-only`
 - `buffer-pingpong`
 - `vfr-loop` — checks the hold time of the last and first frames across a loop with varying frame durations.
