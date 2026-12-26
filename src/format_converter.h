@@ -25,7 +25,8 @@ class FormatConverter : public SideAware {
                   const Side& side = NONE,
                   const int flags = SWS_FAST_BILINEAR,
                   const bool hdr_force_full_range_rgb_output = false,
-                  const float hdr_gain = 1.0F);
+                  const float hdr_gain = 1.0F,
+                  hdr_color::HlgReference hlg = {});
   ~FormatConverter();
 
   void init();
@@ -60,6 +61,7 @@ class FormatConverter : public SideAware {
   const bool hdr_force_full_range_rgb_output_;
   bool expand_limited_rgb_{false};
   const float hdr_gain_;
+  const hdr_color::HlgReference hlg_;
   AVColorTransferCharacteristic gain_transfer_{AVCOL_TRC_UNSPECIFIED};
   std::unique_ptr<hdr_color::Rgb48GainLut> gain_lut_;
   std::unique_ptr<RowWorkers> gain_workers_;

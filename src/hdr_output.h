@@ -1,5 +1,6 @@
 #pragma once
 
+#include "hdr_color.h"
 #include <SDL3/SDL.h>
 #include <cstdint>
 #include <string>
@@ -83,6 +84,6 @@ NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Wind
 void require_viable_native_hdr_output(const NativeHdrStatus& status);
 std::string format_native_hdr_output(const NativeHdrStatus& status, const NativeHdrStatus* previous = nullptr);
 std::string format_hdr_headroom(float headroom);
-std::string format_display_state(const NativeHdrStatus& status, const Options& options, float left_gain, float right_gain, float sdr_white_nits);
+std::string format_display_state(const NativeHdrStatus& status, const Options& options, float left_gain, float right_gain, hdr_color::ReferenceLevels levels);
 
 }  // namespace hdr_output

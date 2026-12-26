@@ -71,7 +71,7 @@ bool rasterize_native_hdr_waveform(const NativeHdrWaveformJob& job, NativeHdrWav
   }
   hdr_luminance_waveform::HstackLayout layout;
   if (!hdr_luminance_waveform::build_hstack_waveform_bitmap(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, roi_effective.x,
-                                                            roi_effective.y, roi_effective.w, roi_effective.h, job.pane_width, job.pane_height, out.rgb, layout, out.stats, job.sdr_white_nits, job.options.waveform)) {
+                                                            roi_effective.y, roi_effective.w, roi_effective.h, job.pane_width, job.pane_height, out.rgb, layout, out.stats, job.levels, job.options.waveform)) {
     return false;
   }
   out.width = layout.out_width;
@@ -87,7 +87,7 @@ bool rasterize_native_hdr_histogram(const NativeHdrWaveformJob& job, NativeHdrHi
   prepare_histogram(job, out);
   if (out.channels.mode == ScopeColorMode::Luminance) {
     hdr_luminance_histogram::compute_histogram_data(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h,
-                                                    job.roi_x, job.roi_y, job.roi_w, job.roi_h, out.histograms.front(), job.sdr_white_nits, job.options.histogram.max_nits);
+                                                    job.roi_x, job.roi_y, job.roi_w, job.roi_h, out.histograms.front(), job.levels, job.options.histogram.max_nits);
   } else {
     scan_channels(job, &out, nullptr);
   }
@@ -101,7 +101,7 @@ bool rasterize_native_hdr_vectorscope(const NativeHdrWaveformJob& job, NativeHdr
   }
   out.vectorscope_data = std::make_unique<hdr_vectorscope::VectorscopeData>();
   hdr_vectorscope::compute_vectorscope_data(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, job.roi_x, job.roi_y,
-                                            job.roi_w, job.roi_h, *out.vectorscope_data, job.sdr_white_nits, job.options.color_modes.vectorscope);
+                                            job.roi_w, job.roi_h, *out.vectorscope_data, job.levels.sdr_white_nits, job.options.color_modes.vectorscope);
   out.ok = true;
   return true;
 }

@@ -4,12 +4,6 @@
 
 namespace hdr_luminance_scope_row {
 
-float hlg_scene_luminance_to_display_nits(const float y_scene) {
-  const float y_pos = std::max(y_scene, 0.0F);
-  const float gain = hdr_color::kHlgReferencePeakNits * std::pow(y_pos, hdr_color::kHlgSystemGamma - 1.0F);
-  return gain * y_scene;
-}
-
 SampleBounds sample_bounds_for_horizon(const hdr_luminance_waveform::WaveformHorizon& horizon, const ConversionFit fit, const int frame_w, const int frame_h, const int content_w, const int content_h) {
   SampleBounds b;
   if (!horizon.valid || frame_w <= 0 || frame_h <= 0 || horizon.w <= 0 || horizon.h <= 0) {

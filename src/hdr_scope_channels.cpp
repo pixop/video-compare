@@ -68,12 +68,12 @@ struct PqGrid {
 };
 
 template <bool rgb, typename Visit>
-void visit_row(const AVFrame& frame, const float* lut, float white, int row, int first, int end, const Visit& visit) {
+void visit_row(const AVFrame& frame, const float* lut, hdr_color::ReferenceLevels levels, int row, int first, int end, const Visit& visit) {
   const auto* p = reinterpret_cast<const uint16_t*>(frame.data[0] + static_cast<ptrdiff_t>(row) * frame.linesize[0]) + 3 * first;
   if (!lut) {
     // Match playback for SDR primaries, and F2's derived PQ signal for Y′CbCr.
     for (int x = first; x < end; ++x, p += 3) {
-      const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(p[0], p[1], p[2], frame.color_trc, hdr_color::kHlgReferencePeakNits, white, frame.color_primaries);
+      const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(p[0], p[1], p[2], frame.color_trc, levels, frame.color_primaries);
       if (rgb) {
         visit(x, nits, nullptr);
       } else {
@@ -87,7 +87,7 @@ void visit_row(const AVFrame& frame, const float* lut, float white, int row, int
   } else if (frame.color_trc == AVCOL_TRC_ARIB_STD_B67) {
     // All three channels share the OOTF gain computed from this pixel's scene Y.
     for (int x = first; x < end; ++x, p += 3) {
-      visit(x, hdr_color::hlg_relative_rgb_to_display_nits(lut[p[0]], lut[p[1]], lut[p[2]], hdr_color::kHlgReferencePeakNits), nullptr);
+      visit(x, levels.hlg.rgb_nits(lut[p[0]], lut[p[1]], lut[p[2]]), nullptr);
     }
   } else {
     for (int x = first; x < end; ++x, p += 3) {
@@ -203,7 +203,7 @@ void scan_pane(const NativeHdrWaveformJob& job, int side, NativeHdrHistogramResu
     const int end = boundary(stop);
     for (int y = bounds.y0; y < bounds.y1; ++y) {
       const bool trace = !masks.empty() && (y - bounds.y0) % stride == 0;
-      visit_row<rgb>(frame, lut, job.sdr_white_nits, y, first, end, [&](int x, const auto& values, const uint16_t* pq) {
+      visit_row<rgb>(frame, lut, job.levels, y, first, end, [&](int x, const auto& values, const uint16_t* pq) {
         if (hist) {
           for (int c = 0; c < hist->channels.count(); ++c) {
             auto& pane = partials[worker][c];

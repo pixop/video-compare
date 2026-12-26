@@ -82,18 +82,18 @@ float round_percent_ceiling(float peak_percent) {
   return 100.0F;
 }
 
-void fill_row_context(hdr_luminance_scope_row::RowScanContext& ctx, const AVFrame& frame, const SampleBounds& bounds, AVColorTransferCharacteristic trc, float sdr_white_nits) {
+void fill_row_context(hdr_luminance_scope_row::RowScanContext& ctx, const AVFrame& frame, const SampleBounds& bounds, AVColorTransferCharacteristic trc, hdr_color::ReferenceLevels levels) {
   ctx.base = frame.data[0];
   ctx.linesize = frame.linesize[0];
   ctx.bounds_x0 = bounds.x0;
   ctx.bounds_x1 = bounds.x1;
   ctx.trc = trc;
   ctx.rgb_lut = hdr_color::hdr_rgb48_linearization_lut(trc);
-  ctx.sdr_white_nits = sdr_white_nits;
+  ctx.levels = levels;
   ctx.primaries = frame.color_primaries;
 }
 
-void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, const float sdr_white_nits,
+void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, const hdr_color::ReferenceLevels levels,
                               const hdr_luminance_scope_row::SampleBounds& bounds, PaneHistogram& out) {
   if (!bounds.valid || frame.format != AV_PIX_FMT_RGB48LE || frame.data[0] == nullptr) {
     return;
@@ -108,7 +108,7 @@ void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, con
         continue;
       }
       const uint16_t* pixel = row + x * 3;
-      const auto photometry = hdr_color::hdr_rgb48_pixel_photometry(pixel[0], pixel[1], pixel[2], trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, frame.color_primaries);
+      const auto photometry = hdr_color::hdr_rgb48_pixel_photometry(pixel[0], pixel[1], pixel[2], trc, levels, frame.color_primaries);
       const int bin = bin_index_for_display_nits(photometry.y_bt2020_nits);
       ++out.bins[static_cast<size_t>(bin)];
       ++out.valid_total;
@@ -251,24 +251,25 @@ std::array<PaneHistogram, kMaxHistogramRowWorkers>& histogram_worker_partials() 
   return partials;
 }
 
-bool prepare_row_accumulation_context(const AVFrame& frame, const AVColorTransferCharacteristic trc, const float sdr_white_nits, const hdr_luminance_scope_row::SampleBounds& bounds, hdr_luminance_scope_row::RowScanContext& ctx_out) {
+bool prepare_row_accumulation_context(const AVFrame& frame, const AVColorTransferCharacteristic trc, const hdr_color::ReferenceLevels levels, const hdr_luminance_scope_row::SampleBounds& bounds,
+                                      hdr_luminance_scope_row::RowScanContext& ctx_out) {
   if (!bounds.valid || frame.format != AV_PIX_FMT_RGB48LE || frame.data[0] == nullptr) {
     return false;
   }
   if (!hdr_metadata::is_native_comparison_transfer(trc)) {
     return false;
   }
-  fill_row_context(ctx_out, frame, bounds, trc, sdr_white_nits);
+  fill_row_context(ctx_out, frame, bounds, trc, levels);
   return true;
 }
 
-void accumulate_bounds_row_scan(const AVFrame& frame, const AVColorTransferCharacteristic trc, const float sdr_white_nits, const hdr_luminance_scope_row::SampleBounds& bounds, PaneHistogram& out,
+void accumulate_bounds_row_scan(const AVFrame& frame, const AVColorTransferCharacteristic trc, const hdr_color::ReferenceLevels levels, const hdr_luminance_scope_row::SampleBounds& bounds, PaneHistogram& out,
                                 const int force_row_workers, const int max_nits = hdr_scope::kMaxNits) {
   // Cleared on the submitter before validation. The callback captures this array; workers must not look up their own thread-local copy.
   std::array<uint8_t, 4>& submitter_slots = histogram_dispatch_slots();
   submitter_slots.fill(0);
   hdr_luminance_scope_row::RowScanContext ctx;
-  if (!prepare_row_accumulation_context(frame, trc, sdr_white_nits, bounds, ctx)) {
+  if (!prepare_row_accumulation_context(frame, trc, levels, bounds, ctx)) {
     return;
   }
   const int row_count = bounds.y1 - bounds.y0;
@@ -326,24 +327,24 @@ float shared_percent_axis_ceiling(const HistogramData& data) {
 }
 
 void accumulate_pane_histogram_scalar_baseline(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
-                                               PaneHistogram& out, const float sdr_white_nits) {
+                                               PaneHistogram& out, const hdr_color::ReferenceLevels levels) {
   out = {};
   const hdr_luminance_scope_row::SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
-  accumulate_bounds_scalar(frame, fit, content_w, content_h, trc, sdr_white_nits, bounds, out);
+  accumulate_bounds_scalar(frame, fit, content_w, content_h, trc, levels, bounds, out);
 }
 
 void accumulate_pane_histogram_serial_row_scan(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
-                                               PaneHistogram& out, const float sdr_white_nits) {
+                                               PaneHistogram& out, const hdr_color::ReferenceLevels levels) {
   out = {};
   const hdr_luminance_scope_row::SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
-  accumulate_bounds_row_scan(frame, trc, sdr_white_nits, bounds, out, 1);
+  accumulate_bounds_row_scan(frame, trc, levels, bounds, out, 1);
 }
 
 void accumulate_pane_histogram_with_row_workers(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
-                                                PaneHistogram& out, const int force_row_workers, const float sdr_white_nits) {
+                                                PaneHistogram& out, const int force_row_workers, const hdr_color::ReferenceLevels levels) {
   out = {};
   const hdr_luminance_scope_row::SampleBounds bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
-  accumulate_bounds_row_scan(frame, trc, sdr_white_nits, bounds, out, force_row_workers);
+  accumulate_bounds_row_scan(frame, trc, levels, bounds, out, force_row_workers);
 }
 
 std::array<uint8_t, 4>& histogram_dispatch_slots() {
@@ -366,22 +367,22 @@ void release_histogram_row_workers() {
 }
 
 void accumulate_pane_histogram_optimized(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc,
-                                         PaneHistogram& out, const float sdr_white_nits) {
-  accumulate_pane_histogram_with_row_workers(frame, horizon, fit, content_w, content_h, trc, out, 0, sdr_white_nits);
+                                         PaneHistogram& out, const hdr_color::ReferenceLevels levels) {
+  accumulate_pane_histogram_with_row_workers(frame, horizon, fit, content_w, content_h, trc, out, 0, levels);
 }
 
 void accumulate_pane_histogram(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const AVColorTransferCharacteristic trc, PaneHistogram& out,
-                               const float sdr_white_nits) {
-  accumulate_pane_histogram_optimized(frame, horizon, fit, content_w, content_h, trc, out, sdr_white_nits);
+                               const hdr_color::ReferenceLevels levels) {
+  accumulate_pane_histogram_optimized(frame, horizon, fit, content_w, content_h, trc, out, levels);
 }
 
 void compute_histogram_data(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w, const int right_content_h,
-                            const int roi_x, const int roi_y, const int roi_w, const int roi_h, HistogramData& out, const float sdr_white_nits, const int max_nits) {
+                            const int roi_x, const int roi_y, const int roi_w, const int roi_h, HistogramData& out, const hdr_color::ReferenceLevels levels, const int max_nits) {
   out = {};
   const auto scan = [&](const AVFrame& frame, int content_w, int content_h, PaneHistogram& pane) {
     const auto horizon = shared_waveform_horizon(frame.width, frame.height, roi_x, roi_y, roi_w, roi_h);
     const auto bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
-    accumulate_bounds_row_scan(frame, frame.color_trc, sdr_white_nits, bounds, pane, 0, max_nits);
+    accumulate_bounds_row_scan(frame, frame.color_trc, levels, bounds, pane, 0, max_nits);
   };
   scan(left, left_content_w, left_content_h, out.left);
   scan(right, right_content_w, right_content_h, out.right);

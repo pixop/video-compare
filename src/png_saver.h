@@ -1,4 +1,5 @@
 #pragma once
+#include "hdr_color.h"
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -22,7 +23,7 @@ class PngSaver {
   static void save(const AVFrame* frame, const std::string& filename);
   static void save_native_color(const AVFrame* frame, const std::string& filename);
   // Both cutouts are full-range native RGB48. The caller owns the returned frame.
-  static AVFrame* concatenate_as_pq(const AVFrame& left, const AVFrame& right, float sdr_white_nits);
+  static AVFrame* concatenate_as_pq(const AVFrame& left, const AVFrame& right, hdr_color::ReferenceLevels levels);
 
  private:
   struct AVFrameDeleter {

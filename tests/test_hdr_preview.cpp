@@ -54,7 +54,7 @@ int encode(double v, int peak) {
 // Scalar reference: apply exposure first, then fit each channel into
 // the display gamut by finding the shortest distance to a boundary.
 std::array<double, 3> reference(const uint16_t* p, const AVFrame& frame, const hdr_preview::Settings& settings) {
-  const auto photo = hdr_color::hdr_rgb48_pixel_photometry(p[0], p[1], p[2], frame.color_trc, hdr_color::kHlgReferencePeakNits, settings.sdr_white_nits, frame.color_primaries);
+  const auto photo = hdr_color::hdr_rgb48_pixel_photometry(p[0], p[1], p[2], frame.color_trc, settings.levels, frame.color_primaries);
   const double ev = std::exp2(static_cast<double>(settings.exposure_ev));
   const double y = ev * photo.y_bt2020_nits;
   const double gray = y / (100 + y);
@@ -75,7 +75,7 @@ std::array<double, 3> reference(const uint16_t* p, const AVFrame& frame, const h
   return output;
 }
 
-void check_video(RowWorkers& workers) {
+void check_video(RowWorkers& workers, hdr_color::HlgReference hlg) {
   Picture left(42), right(123);
   const uint16_t probes[][3] = {{0, 0, 0}, {65535, 65535, 65535}, {65535, 0, 0}, {0, 65535, 0}, {0, 0, 65535}, {1, 2, 3}, {32768, 32768, 32768}};
   int x = roi.x;
@@ -87,7 +87,7 @@ void check_video(RowWorkers& workers) {
   const auto original_left = left.data, original_right = right.data;
   std::vector<uint32_t> pixels(pitch * roi.h, 123);
   hdr_preview::Settings settings;
-  settings.sdr_white_nits = 203;
+  settings.levels = {203, hlg};
   const std::pair<AVColorTransferCharacteristic, AVColorPrimaries> tags[] = {
       {AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020}, {AVCOL_TRC_BT709, AVCOL_PRI_BT709}, {AVCOL_TRC_SMPTE170M, AVCOL_PRI_SMPTE170M},
       {AVCOL_TRC_GAMMA28, AVCOL_PRI_BT470BG}, {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_BT709}};
@@ -134,7 +134,7 @@ void check_difference(RowWorkers& workers) {
   right.frame.width = roi.x + roi.w;
   bool rejected = false;
   try {
-    hdr_preview::convert(left.frame, right.frame, roi, 0, pixels.data(), roi.w * 4, {SDL_PIXELFORMAT_ARGB2101010, 0, 100, true, Mode::AbsLinear}, workers);
+    hdr_preview::convert(left.frame, right.frame, roi, 0, pixels.data(), roi.w * 4, {SDL_PIXELFORMAT_ARGB2101010, 0, {}, true, Mode::AbsLinear}, workers);
   } catch (const std::invalid_argument&) {
     rejected = true;
   }
@@ -142,10 +142,10 @@ void check_difference(RowWorkers& workers) {
   right.frame.width = width;
   for (auto mode : {Mode::LegacyAbs, Mode::AbsLinear, Mode::AbsSqrt, Mode::SignedDiverging}) {
     for (bool luma : {false, true}) {
-      const auto diff = hdr_difference::settings_for_frames(left.frame, right.frame, mode, luma, 100);
+      const auto diff = hdr_difference::settings_for_frames(left.frame, right.frame, mode, luma, {});
       hdr_difference::write_row(left.at(roi.x, roi.y), right.at(roi.x, roi.y), native.data(), roi.w, left.frame.color_trc, right.frame.color_trc, diff);
       for (float ev : {-4.0F, 2.0F}) {
-        const hdr_preview::Settings settings{SDL_PIXELFORMAT_ARGB2101010, ev, 100, true, mode, luma};
+        const hdr_preview::Settings settings{SDL_PIXELFORMAT_ARGB2101010, ev, {}, true, mode, luma};
         hdr_preview::convert(left.frame, right.frame, roi, 0, pixels.data(), roi.w * 4, settings, workers);
         for (int i = 0; i < roi.w; ++i) {
           for (int c = 0; c < 3; ++c) {
@@ -168,7 +168,9 @@ int main() {
     check(hdr_preview::texture_format(ten, true) == SDL_PIXELFORMAT_ARGB8888, "linear output requires an sRGB sampler");
     check(hdr_preview::texture_format(eight, false) == SDL_PIXELFORMAT_ABGR8888, "8-bit preview fallback");
     RowWorkers workers(3);
-    check_video(workers);
+    check_video(workers, {});
+    check_video(workers, hdr_color::HlgReference(100));
+    check_video(workers, hdr_color::HlgReference(600));
     check_difference(workers);
     std::puts("test_hdr_preview: OK");
     return 0;

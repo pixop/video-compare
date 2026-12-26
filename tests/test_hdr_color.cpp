@@ -36,7 +36,7 @@ int test_input_gain() {
       const auto sdr_primaries = trc == AVCOL_TRC_SMPTE170M ? AVCOL_PRI_SMPTE170M : AVCOL_PRI_BT709;
       const auto primaries = is_sdr_comparison_transfer(trc) ? sdr_primaries : AVCOL_PRI_BT2020;
       const auto decode = [&](uint16_t r, uint16_t g, uint16_t b) {
-        return hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, kHlgReferencePeakNits, 203.0F, primaries);
+        return hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, {203.0F}, primaries);
       };
       const auto before = decode(42500, 30000, 16000);
       const auto after = decode((*table)[42500], (*table)[30000], (*table)[16000]);
@@ -172,9 +172,45 @@ int test_sdr_regression_unchanged() {
 }
 
 int test_hlg_ootf_reference_display() {
-  const float nits = hdr_color::hlg_signal_to_display_nits(0.75F);
-  if (!near(nits, 203.0F, 4.0F)) {
-    return fail("HLG 0.75 signal OOTF display nits");
+  using namespace hdr_color;
+  if (hlg_rgb48_full_range_sample_to_relative_linear(65535) != 1.0F) {
+    return fail("The last HLG LUT entry must be exact reference white");
+  }
+  // BT.2100-3 Table 5, Note 5f. Values include RGB48 rounding of 75% to 49151.
+  const struct {
+    float peak, gamma, gray, red_y;
+  } cases[] = {
+      {1, 0.420344F, 0.57218F, 0.32622F},
+      {100, 0.845907F, 32.513F, 10.495F},
+      {399, 1.043723F, 99.754F, 24.718F},
+      {400, 1.032865F, 101.456F, 25.507F},
+      {600, 1.106824F, 137.946F, 31.416F},
+      {1000, 1.2F, 203.147F, 40.847F},
+      {2000, 1.326433F, 343.488F, 58.326F},
+      {2001, 1.333301F, 340.539F, 57.297F},
+      {4000, 1.481185F, 559.341F, 77.231F},
+      {10000, 1.702316F, 1042.470F, 107.103F},
+  };
+  for (const auto& c : cases) {
+    const HlgReference hlg(c.peak);
+    const auto red = hdr_rgb48_pixel_photometry(49151, 0, 0, AVCOL_TRC_ARIB_STD_B67, {203, hlg});
+    if (!near(hlg.system_gamma(), c.gamma, 1e-6F) || !near(hlg_signal_to_display_nits(0.75F, hlg), c.gray, 0.003F) || !near(red.y_bt2020_nits, c.red_y, 0.003F) ||
+        !near(hlg_signal_to_display_nits(1, hlg), c.peak, c.peak * 1e-6F) || float_to_fp16(hlg_signal_to_display_nits(0, hlg)) != 0) {
+      return fail("HLG system gamma or display light at " + std::to_string(c.peak) + " nits");
+    }
+
+    // Test a non-neutral pixel low enough to avoid clipping even at the lowest gamma.
+    const auto table = make_rgb48_gain_lut(AVCOL_TRC_ARIB_STD_B67, 2, hlg);
+    const auto before = hlg_rgb48_pixel_to_display_linear_nits(30000, 20000, 10000, hlg);
+    const auto after = hlg_rgb48_pixel_to_display_linear_nits((*table)[30000], (*table)[20000], (*table)[10000], hlg);
+    for (size_t i = 0; i < before.size(); ++i) {
+      if (!near(after[i] / before[i], 2, 0.0005F)) {
+        return fail("HLG input gain must follow system gamma");
+      }
+    }
+  }
+  if (hlg_signal_to_display_nits(0.75F) != hlg_signal_to_display_nits(0.75F, HlgReference(1000))) {
+    return fail("HLG default reference peak");
   }
   return EXIT_SUCCESS;
 }
@@ -307,8 +343,19 @@ int test_optimized_hdr_upload() {
     state = state * 1664525U + 1013904223U;
     input.push_back(static_cast<uint16_t>(state >> 16));
   }
+  const struct {
+    AVColorTransferCharacteristic transfer;
+    HlgReference hlg;
+  } cases[] = {
+      {AVCOL_TRC_SMPTE2084, {}},
+      {AVCOL_TRC_ARIB_STD_B67, {}},
+      {AVCOL_TRC_ARIB_STD_B67, HlgReference(100)},
+      {AVCOL_TRC_ARIB_STD_B67, HlgReference(600)},
+      {AVCOL_TRC_ARIB_STD_B67, HlgReference(4000)},
+  };
   for (const float white : {kWindowsScrgbContentWhiteNits, kMacOsNominalEdrWhiteNits}) {
-    for (const auto transfer : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67}) {
+    for (const auto& c : cases) {
+      const auto transfer = c.transfer;
       const auto convert = select_hdr_upload_row(transfer);
       if (!convert) {
         return fail("missing HDR upload converter");
@@ -321,7 +368,7 @@ int test_optimized_hdr_upload() {
       while (pixel < input.size() / 3) {
         const int width = std::min(static_cast<int>(input.size() / 3 - pixel), widths[row++ % 9]);
         std::vector<uint16_t> output(4 * width + 8, sentinel);
-        convert(input.data() + 3 * pixel, output.data() + 4, width, white);
+        convert(input.data() + 3 * pixel, output.data() + 4, width, white, c.hlg);
         for (int i = 0; i < 4; ++i) {
           if (output[i] != sentinel || output[4 * width + 4 + i] != sentinel) {
             return fail("HDR upload touched pixels outside the row region");
@@ -329,7 +376,7 @@ int test_optimized_hdr_upload() {
         }
         for (int i = 0; i < width; ++i, ++pixel) {
           const auto* rgb = input.data() + 3 * pixel;
-          const auto want = hdr_rgb48_full_range_pixel_to_scrgb_linear(rgb[0], rgb[1], rgb[2], transfer, white);
+          const auto want = hdr_rgb48_full_range_pixel_to_scrgb_linear(rgb[0], rgb[1], rgb[2], transfer, white, {kDefaultSdrWhiteNits, c.hlg});
           const auto* actual = output.data() + 4 + 4 * i;
           if (actual[3] != 0x3c00U) {
             return fail("HDR upload alpha must be exactly one");
@@ -405,7 +452,7 @@ int test_sdr_upload_lut() {
       }
       for (int i = 0; i < width; ++i) {
         const auto* rgb = input.data() + 3 * i;
-        const auto expected = hdr_rgb48_full_range_pixel_to_scrgb_linear(rgb[0], rgb[1], rgb[2], transfer, white, kHlgReferencePeakNits, sdr_white, AVCOL_PRI_BT709);
+        const auto expected = hdr_rgb48_full_range_pixel_to_scrgb_linear(rgb[0], rgb[1], rgb[2], transfer, white, {sdr_white}, AVCOL_PRI_BT709);
         const auto* actual = output.data() + 4 * (i + 1);
         if (actual[0] != float_to_fp16(expected[0]) || actual[1] != float_to_fp16(expected[1]) ||
             actual[2] != float_to_fp16(expected[2]) || actual[3] != 0x3c00U) {

@@ -105,7 +105,7 @@ ScopesConfig config_for_mask(const uint8_t mask) {
 
 bool submit(ScopeManager& manager, const ScopesConfig& config, const FramePair& frames, const ScopeWindow::Roi roi = kFullRoi) {
   return manager.submit_native_hdr_waveform_async(frames.left.get(), frames.right.get(), ConversionFit::Stretch, kFrameSize, kFrameSize, kFrameSize, kFrameSize, roi, config.width / 2, config.height,
-                                                  FrameMetadata::require_key(frames.left.get()), FrameMetadata::require_key(frames.right.get()), 100.0F);
+                                                  FrameMetadata::require_key(frames.left.get()), FrameMetadata::require_key(frames.right.get()), {});
 }
 
 void poll_until_applied(ScopeManager& manager, const FramePair& frames, const uint8_t expected_mask) {

@@ -147,6 +147,11 @@ int test_mixed_transfer_compare() {
   if (!matched.ok || (matched.psnr != "inf" && std::atof(matched.psnr.c_str()) < 70.0) || std::atof(matched.ssim.c_str()) < 0.9999) {
     return fail("matched PQ and HLG patches must agree in the shared luminance domain");
   }
+  pq.fill_neutral_pq(137.946F);
+  const auto at_600 = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *hlg.frame, 32, 32, {100, hdr_color::HlgReference(600)});
+  if (!at_600.ok || (at_600.psnr != "inf" && std::atof(at_600.psnr.c_str()) < 80.0) || std::atof(at_600.ssim.c_str()) < 0.9999) {
+    return fail("75% HLG at a 600-nit peak should match 138-nit PQ");
+  }
   pq.fill_neutral_pq(228.0F);
   const auto offset = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *hlg.frame, 32, 32);
   const auto swap = hdr_luminance_metrics::compare_rgb48_crops(*hlg.frame, *pq.frame, 32, 32);
@@ -162,14 +167,14 @@ int test_sdr_midgray_reference_white() {
   FrameHolder pq(32, 32, AVCOL_TRC_SMPTE2084);
   sdr.fill_neutral(32768);
   pq.fill_neutral_pq(38.46F);
-  const auto match = hdr_luminance_metrics::compare_rgb48_crops(*sdr.frame, *pq.frame, 32, 32, 203.0F);
-  const auto swap = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *sdr.frame, 32, 32, 203.0F);
+  const auto match = hdr_luminance_metrics::compare_rgb48_crops(*sdr.frame, *pq.frame, 32, 32, {203.0F});
+  const auto swap = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *sdr.frame, 32, 32, {203.0F});
   const auto darker = hdr_luminance_metrics::compare_rgb48_crops(*sdr.frame, *pq.frame, 32, 32);
   if (!match.ok || !swap.ok || !darker.ok || match.psnr != swap.psnr || match.ssim != swap.ssim ||
       (match.psnr != "inf" && std::atof(match.psnr.c_str()) < 75.0) || std::atof(darker.psnr.c_str()) > 40.0) {
     return fail("SDR midgray must match 38.46 nits at 203-nit white, but not at 100-nit white");
   }
-  const auto hdr_only = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *pq.frame, 32, 32, 203.0F);
+  const auto hdr_only = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *pq.frame, 32, 32, {203.0F});
   if (!hdr_only.ok || hdr_only.psnr != "inf") {
     return fail("SDR white must not change HDR-only comparisons");
   }
@@ -202,8 +207,8 @@ int test_sd_red_primaries() {
       }
     }
   }
-  const auto p = hdr_color::hdr_rgb48_pixel_photometry(65535, 0, 0, pal.frame->color_trc, 1000.0F, 100.0F, pal.frame->color_primaries);
-  const auto n = hdr_color::hdr_rgb48_pixel_photometry(65535, 0, 0, ntsc.frame->color_trc, 1000.0F, 100.0F, ntsc.frame->color_primaries);
+  const auto p = hdr_color::hdr_rgb48_pixel_photometry(65535, 0, 0, pal.frame->color_trc, {}, pal.frame->color_primaries);
+  const auto n = hdr_color::hdr_rgb48_pixel_photometry(65535, 0, 0, ntsc.frame->color_trc, {}, ntsc.frame->color_primaries);
   if (!near(p.y_bt2020_nits, 22.2004F, .02F) || !near(n.y_bt2020_nits, 21.2376F, .02F)) {
     return fail("PAL and NTSC red must use their own distinct color primaries");
   }
@@ -213,7 +218,7 @@ int test_sd_red_primaries() {
   if (!mp.ok || !mn.ok || (mp.psnr != "inf" && std::atof(mp.psnr.c_str()) < 75.0) || std::atof(mn.psnr.c_str()) > 60.0) {
     return fail("mixed SD/PQ luminance metrics must distinguish the 625- and 525-line gamuts");
   }
-  const auto g = hdr_color::hdr_rgb48_pixel_photometry(32768, 32768, 32768, AVCOL_TRC_GAMMA28, 1000.0F, 100.0F, AVCOL_PRI_BT470BG);
+  const auto g = hdr_color::hdr_rgb48_pixel_photometry(32768, 32768, 32768, AVCOL_TRC_GAMMA28, {}, AVCOL_PRI_BT470BG);
   if (!near(g.y_bt2020_nits, 14.36F, .03F)) {
     return fail("explicit legacy gamma 2.8 must not be interpreted as BT.1886");
   }

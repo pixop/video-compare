@@ -75,6 +75,15 @@ Press `P` inside a step to read luminance after conversion to RGB48. The
 represents about 99.91 nits. With libswscale 7.5.100 on Linux, `P` reported
 97.98 nits for that step. Preview exposure does not affect the reading.
 
+To test HLG interpretation, compare the 203-nit step at (592, 192) with the
+default peak and then with a 600-nit peak.
+
+    video-compare --hdr patterns/luminance-hlg.mkv patterns/luminance-pq.mkv
+    video-compare --hdr --hlg-peak-nits 600 patterns/luminance-hlg.mkv patterns/luminance-pq.mkv
+
+The HLG reading should drop from roughly 203 to 138 nits. The PQ reading
+and both sets of RGB and YUV codes should stay the same.
+
 ## Regeneration
 
 Install NumPy and Pillow for Python 3 and put FFmpeg with `zscale`, 10-bit

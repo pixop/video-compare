@@ -1,6 +1,7 @@
 #define SDL_MAIN_HANDLED
 #include <algorithm>
 #include <cinttypes>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -441,19 +442,14 @@ ToneMapping parse_tone_mapping_mode(const std::string& mode) {
   }
 }
 
-unsigned parse_peak_nits(const std::string& nits_str) {
-  if (nits_str.empty()) {
+unsigned parse_peak_nits(const std::string& nits_str, const std::string& option = {}) {
+  // Only the per-input tone mapping options allow an omitted side.
+  if (nits_str.empty() && option.empty()) {
     return 0;
   }
-  if (!std::regex_match(nits_str, UNSIGNED_INTEGER_RE)) {
-    throw std::logic_error{"Cannot parse peak nits (required format: [number], e.g. 400, 850 or 1000)"};
-  }
-  int nits = std::stoi(nits_str);
-  if (nits < 1) {
-    throw std::logic_error{"Peak nits must be at least 1"};
-  }
-  if (nits > 10000) {
-    throw std::logic_error{"Peak nits must not be more than 10000"};
+  const unsigned long nits = std::regex_match(nits_str, UNSIGNED_INTEGER_RE) ? std::strtoul(nits_str.c_str(), nullptr, 10) : 0;
+  if (nits < 1 || nits > 10000) {
+    throw std::logic_error{(option.empty() ? "Peak nits" : option) + " must be a whole number from 1 to 10000"};
   }
   return static_cast<unsigned>(nits);
 }
@@ -572,6 +568,9 @@ void apply_right_video_spec(InputVideo& video, const RightVideoSpec& spec, const
   if (const std::string* val = get_param("peak-nits")) {
     video.peak_luminance_nits = parse_peak_nits(*val);
   }
+  if (get_param("hlg-peak-nits")) {
+    throw std::logic_error{"--hlg-peak-nits applies to all HLG inputs. Set it before the filenames with --hdr"};
+  }
   if (const std::string* val = get_param("hdr-gain")) {
     video.hdr_gain = parse_hdr_multiplier(*val, "--hdr-gain", native_hdr);
   }
@@ -638,6 +637,7 @@ int main(int argc, char** argv) {
          {"hdr-gain", {"--hdr-gain"}, "adjust input brightness in linear light with --hdr, including analysis and PNG exports. Use one positive factor or left:right (e.g. '2', '2.03:1' or ':0.5', default 1)", 1},
          {"hdr-text-boost", {"--hdr-text-boost"}, "overlay text luminance multiplier with --hdr (default 2, compressed to fit the SDR preview)", 1},
          {"sdr-white-nits", {"--sdr-white-nits"}, "SDR input reference white with --hdr (default 100 nits)", 1},
+         {"hlg-peak-nits", {"--hlg-peak-nits"}, "HLG reference display peak with --hdr (1 to 10000 nits, default 1000). System gamma adjusts automatically", 1},
          {"find-filters", {"--find-filters"}, "find FFmpeg video filters that match the provided search term (e.g. 'scale', 'libvmaf' or 'dnn'; use \"\" to list all)", 1},
          {"conversion-size", {"--conversion-size"}, "shared conversion canvas size: 'max' (default, axis-wise maximum of filtered destinations) or an explicit [width]x[height] (e.g. 1920x1440)", 1},
          {"conversion-fit", {"--conversion-fit"}, "how filtered frames are placed on the conversion canvas: 'stretch' (default, scale to fill) or 'native' (1:1 centered samples with black padding)", 1},
@@ -823,15 +823,17 @@ int main(int argc, char** argv) {
       if (args["hdr-text-boost"]) {
         config.hdr_text_boost = parse_hdr_multiplier(static_cast<const std::string&>(args["hdr-text-boost"]), "--hdr-text-boost", config.native_hdr);
       }
-      if (args["sdr-white-nits"]) {
+      const auto reference_nits = [&](const std::string& key) {
         if (!config.native_hdr) {
-          throw std::logic_error{"--sdr-white-nits requires --hdr"};
+          throw std::logic_error{"--" + key + " requires --hdr"};
         }
-        const auto& white_spec = static_cast<const std::string&>(args["sdr-white-nits"]);
-        config.sdr_white_nits = parse_peak_nits(white_spec);
-        if (config.sdr_white_nits == 0) {
-          throw std::logic_error{"--sdr-white-nits requires a positive value"};
-        }
+        return static_cast<float>(parse_peak_nits(static_cast<const std::string&>(args[key]), "--" + key));
+      };
+      if (args["sdr-white-nits"]) {
+        config.hdr_levels.sdr_white_nits = reference_nits("sdr-white-nits");
+      }
+      if (args["hlg-peak-nits"]) {
+        config.hdr_levels.hlg = hdr_color::HlgReference(reference_nits("hlg-peak-nits"));
       }
       config.fast_input_alignment = args["fast-alignment"];
       config.bilinear_texture_filtering = args["bilinear-texture"];

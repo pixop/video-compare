@@ -164,8 +164,8 @@ right videos, and the active right video can be switched within the UI:
 
     video-compare reference.mp4 rendition1.mp4 rendition2.mp4
 
-Override any command-line option for individual right videos using the `::` separator. Global settings
-apply to all right videos by default, but can be overridden per-video:
+Use the `::` separator to override input options such as filters, decoding and gain for
+individual right videos. Reference levels such as `--hlg-peak-nits` apply across the comparison.
 
     video-compare -r yadif input.mp4 output1.mp4 \
         output2.mp4::filters=__,scale=1920:-1 \
@@ -196,6 +196,11 @@ When comparing SDR and HDR inputs, `--hdr` uses 100 nits for SDR white by defaul
 `--sdr-white-nits` to set a different reference level, such as 203 nits.
 
     video-compare --hdr --sdr-white-nits 203 sdr.mkv hdr10.mkv
+
+HLG inputs assume a 1,000-nit reference display. Use `--hlg-peak-nits` to change this
+peak for all HLG inputs. System gamma adjusts automatically for playback and analysis.
+
+    video-compare --hdr --hlg-peak-nits 600 hlg.mkv hdr10.mkv
 
 Use `--hdr-gain` to multiply brightness in linear light for playback, analysis and all PNG exports.
 Give one factor for both inputs or use `left:right`. This example boosts the left input by 2.03×

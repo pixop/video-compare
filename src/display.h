@@ -185,7 +185,7 @@ class Display {
   std::vector<float> hdr_right_gains_;
   const float hdr_text_boost_;
   overlay::Colors overlay_colors_;
-  float sdr_white_nits_{hdr_color::kDefaultSdrWhiteNits};
+  const hdr_color::ReferenceLevels hdr_levels_;
   float scrgb_content_white_nits_{hdr_color::platform_scrgb_content_white_nits()};
   hdr_output::NativeHdrStatus native_hdr_status_;
   bool native_output() const { return native_hdr_status_.use_native_texture(hdr_options_.mode); }
@@ -531,7 +531,7 @@ class Display {
           const bool start_in_fullscreen,
           const std::string& left_file_name,
           const std::string& right_file_name,
-          float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits, float hdr_text_boost = overlay::kDefaultHdrTextBoost, hdr_output::Options hdr_options = {});
+          hdr_color::ReferenceLevels levels = {}, float hdr_text_boost = overlay::kDefaultHdrTextBoost, hdr_output::Options hdr_options = {});
   ~Display();
 
   // Reinitialize size-dependent rendering resources while preserving the SDL window.

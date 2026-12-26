@@ -253,7 +253,7 @@ Display::Display(const int display_number,
                  const bool start_in_fullscreen,
                  const std::string& left_file_name,
                  const std::string& right_file_name,
-                 const float sdr_white_nits,
+                 const hdr_color::ReferenceLevels levels,
                  const float hdr_text_boost,
                  const hdr_output::Options hdr_options)
     : display_number_{display_number},
@@ -269,7 +269,7 @@ Display::Display(const int display_number,
       hdr_options_{hdr_options},
       hdr_text_boost_{hdr_text_boost},
       overlay_colors_{overlay::colors(native_hdr, hdr_text_boost)},
-      sdr_white_nits_{sdr_white_nits},
+      hdr_levels_{levels},
       fast_input_alignment_{fast_input_alignment},
       bilinear_texture_filtering_{bilinear_texture_filtering},
       conversion_fit_{conversion_fit},
@@ -861,7 +861,8 @@ void Display::print_verbose_info() {
 
   std::cout << "Native HDR active:     " << std::boolalpha << (native_output() && native_hdr_status_.display_hdr_enabled) << std::endl;
   if (hdr_analysis_) {
-    std::cout << "SDR reference white:   " << sdr_white_nits_ << " nits" << std::endl;
+    std::cout << "SDR reference white:   " << hdr_levels_.sdr_white_nits << " nits" << std::endl;
+    std::cout << "HLG reference peak:    " << hdr_levels_.hlg.peak_nits() << " nits (system gamma " << hdr_levels_.hlg.system_gamma() << ")" << std::endl;
   }
   if (hdr_preview_active()) {
     std::cout << "SDR preview:           Reinhard, " << hdr_options_.exposure_ev << " EV" << std::endl;
@@ -2601,7 +2602,7 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
   std::thread save_concatenated_thread([&] {
     if (convert_concat) {
       try {
-        concatenated.reset(PngSaver::concatenate_as_pq(*left_selected, *right_selected, sdr_white_nits_));
+        concatenated.reset(PngSaver::concatenate_as_pq(*left_selected, *right_selected, hdr_levels_));
       } catch (const std::runtime_error& e) {
         std::cerr << "Error preparing the combined HDR cutout: " << e.what() << std::endl;
         error_occurred = true;
@@ -2723,7 +2724,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       const auto right_coord = format_content_coord(original_right_dims);
 
       if (hdr_analysis_) {
-        std::cout << display_readout::hdr_pixels(left_coord.second ? left_frame : nullptr, right_coord.second ? right_frame : nullptr, pixel_video_x, pixel_video_y, left_coord.first, right_coord.first, sdr_white_nits_)
+        std::cout << display_readout::hdr_pixels(left_coord.second ? left_frame : nullptr, right_coord.second ? right_frame : nullptr, pixel_video_x, pixel_video_y, left_coord.first, right_coord.first, hdr_levels_)
                   << std::endl;
       } else {
         std::cout << "Left:  " << left_coord.first;
@@ -4065,7 +4066,7 @@ void Display::handle_event(const SDL_Event& event) {
             if (hdr_analysis_) {
               // Gains follow the input files, just like filters_left and filters_right.
               const float right_gain = active_right_index_ < hdr_right_gains_.size() ? hdr_right_gains_[active_right_index_] : 1.0F;
-              message += " " + hdr_output::format_display_state(native_hdr_status_, hdr_options_, hdr_left_gain_, right_gain, sdr_white_nits_);
+              message += " " + hdr_output::format_display_state(native_hdr_status_, hdr_options_, hdr_left_gain_, right_gain, hdr_levels_);
             }
             if (visual_left_pre_canvas_size_.first > 0 && visual_left_pre_canvas_size_.second > 0) {
               message += string_sprintf(" visual_left=%dx%d", visual_left_pre_canvas_size_.first, visual_left_pre_canvas_size_.second);

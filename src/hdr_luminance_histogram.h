@@ -38,26 +38,26 @@ float percent_of_valid(uint64_t bin_count, uint64_t valid_total);
 float shared_percent_axis_ceiling(const HistogramData& data);
 
 void accumulate_pane_histogram(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc, PaneHistogram& out,
-                               float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+                               hdr_color::ReferenceLevels levels = {});
 
 void compute_histogram_data(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y, int roi_w,
-                            int roi_h, HistogramData& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits, int max_nits = hdr_scope::kMaxNits);
+                            int roi_h, HistogramData& out, hdr_color::ReferenceLevels levels = {}, int max_nits = hdr_scope::kMaxNits);
 
 // Test/benchmark: per-pixel primaries-aware conversion without row batching.
 void accumulate_pane_histogram_scalar_baseline(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
-                                               PaneHistogram& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+                                               PaneHistogram& out, hdr_color::ReferenceLevels levels = {});
 
 // Serial row visitor with batched HLG LUT gathers (bin updates stay scalar); equality and before-timing oracle.
 void accumulate_pane_histogram_serial_row_scan(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
-                                               PaneHistogram& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+                                               PaneHistogram& out, hdr_color::ReferenceLevels levels = {});
 
 // Production scan: serial row visitor or RowWorkers static slices when the ROI is large enough.
 void accumulate_pane_histogram_optimized(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
-                                         PaneHistogram& out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+                                         PaneHistogram& out, hdr_color::ReferenceLevels levels = {});
 
 // force_row_workers: 0 = default policy, 1 = serial, >=2 = that pool size, ignoring the production size cutoff (tests only; capped at 4).
 void accumulate_pane_histogram_with_row_workers(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,
-                                                  PaneHistogram& out, int force_row_workers, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+                                                  PaneHistogram& out, int force_row_workers, hdr_color::ReferenceLevels levels = {});
 
 // Marks from the latest scan on this submitting thread. Each dispatched slice writes one byte through the submitter's array. All zeros means the scan did not enter RowWorkers.
 const std::array<uint8_t, 4>& last_histogram_dispatch_slots();

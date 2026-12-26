@@ -109,7 +109,7 @@ float independent_bt2020_y_pq(const uint16_t r, const uint16_t g, const uint16_t
 float independent_bt2020_y_hlg(const uint16_t r, const uint16_t g, const uint16_t b) {
   const float* lut = hdr_color::hdr_rgb48_linearization_lut(AVCOL_TRC_ARIB_STD_B67);
   const float y_scene = hdr_color::kBt2020LumaCoeffR * lut[r] + hdr_color::kBt2020LumaCoeffG * lut[g] + hdr_color::kBt2020LumaCoeffB * lut[b];
-  return hdr_luminance_scope_row::hlg_scene_luminance_to_display_nits(y_scene);
+  return hdr_color::HlgReference{}.luminance_nits(y_scene);
 }
 
 // Smallest finite float that is not below the exact nits value. Nearest-even cast is not this threshold.
@@ -368,7 +368,7 @@ int test_transfer_accumulation() {
         row[x * 3 + 2] = c.sample;
       }
     }
-    const auto photo = hdr_color::hdr_rgb48_pixel_photometry(c.sample, c.sample, c.sample, c.trc, hdr_color::kHlgReferencePeakNits, hdr_color::kDefaultSdrWhiteNits, c.primaries);
+    const auto photo = hdr_color::hdr_rgb48_pixel_photometry(c.sample, c.sample, c.sample, c.trc, {}, c.primaries);
     if (!photo.valid) {
       return fail("transfer photometry oracle");
     }
@@ -496,13 +496,13 @@ int test_parallel_matches_serial_row_scan() {
     }
     const float white = hdr_color::is_sdr_comparison_transfer(tc.trc) ? 203.0F : hdr_color::kDefaultSdrWhiteNits;
     hdr_luminance_histogram::PaneHistogram serial_white;
-    hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, tc.trc, serial_white, white);
+    hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, tc.trc, serial_white, {white});
     if (hdr_color::is_sdr_comparison_transfer(tc.trc)) {
       sdr_serials.push_back(serial_white);
     }
     for (const int workers : worker_counts) {
       hdr_luminance_histogram::PaneHistogram parallel;
-      hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, tc.trc, parallel, workers, white);
+      hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*frame.frame, horizon, ConversionFit::Stretch, 17, 13, tc.trc, parallel, workers, {white});
       if (!pane_histograms_equal(serial_white, parallel) || !bins_sum_to_valid(parallel)) {
         return fail(std::string("parallel row scan must match serial for ") + hdr_color::native_hdr_transfer_label(tc.trc) + " workers=" + std::to_string(workers));
       }
@@ -541,7 +541,7 @@ int test_parallel_matches_serial_row_scan() {
   };
   int probe_bins[4] = {};
   for (int i = 0; i < 4; ++i) {
-    const auto photo = hdr_color::hdr_rgb48_pixel_photometry(probes[i].r, probes[i].g, probes[i].b, probes[i].trc, hdr_color::kHlgReferencePeakNits, 203.0F, probes[i].primaries);
+    const auto photo = hdr_color::hdr_rgb48_pixel_photometry(probes[i].r, probes[i].g, probes[i].b, probes[i].trc, {203.0F}, probes[i].primaries);
     if (!photo.valid) {
       return fail("SDR probe photometry");
     }
@@ -604,12 +604,12 @@ int test_parallel_matches_serial_row_scan() {
   hdr_luminance_histogram::PaneHistogram left_parallel;
   hdr_luminance_histogram::PaneHistogram right_parallel;
   hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*left.frame, mixed_horizon, ConversionFit::Stretch, 9, 5, AVCOL_TRC_SMPTE2084, left_serial);
-  hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*right.frame, mixed_horizon, ConversionFit::Stretch, 9, 5, AVCOL_TRC_BT709, right_serial, 203.0F);
+  hdr_luminance_histogram::accumulate_pane_histogram_serial_row_scan(*right.frame, mixed_horizon, ConversionFit::Stretch, 9, 5, AVCOL_TRC_BT709, right_serial, {203.0F});
   hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*left.frame, mixed_horizon, ConversionFit::Stretch, 9, 5, AVCOL_TRC_SMPTE2084, left_parallel, 4);
   if (!pane_histograms_equal(left_serial, left_parallel) || !dispatch_slots_are(4)) {
     return fail("mixed left PQ pane must dispatch");
   }
-  hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*right.frame, mixed_horizon, ConversionFit::Stretch, 9, 5, AVCOL_TRC_BT709, right_parallel, 4, 203.0F);
+  hdr_luminance_histogram::accumulate_pane_histogram_with_row_workers(*right.frame, mixed_horizon, ConversionFit::Stretch, 9, 5, AVCOL_TRC_BT709, right_parallel, 4, {203.0F});
   if (!pane_histograms_equal(right_serial, right_parallel) || !bins_sum_to_valid(right_parallel) || !dispatch_slots_are(4)) {
     return fail("mixed SDR pane at non-default white must dispatch and match serial");
   }
@@ -753,7 +753,6 @@ int test_production_policy_dispatches_above_cutoff() {
   job.pane_width = 512;
   job.pane_height = 256;
   job.output_mask = hdr_scope_job::kNativeHdrOutputHistogram;
-  job.sdr_white_nits = hdr_color::kDefaultSdrWhiteNits;
   if (!hdr_scope_job::fill_frame_refs(job, frame.frame, frame.frame)) {
     return fail("scope job must retain the parallel-sized frames");
   }
@@ -1059,7 +1058,6 @@ ContentionWindow measure_contention_window(FrameHolder& left, FrameHolder& right
   const auto horizon = hdr_luminance_waveform::shared_waveform_horizon(kWidth, kHeight, 0, 0, kWidth, kHeight);
   hdr_native_fp16_upload::UploadContext ctx;
   ctx.scrgb_content_white_nits = hdr_color::platform_scrgb_content_white_nits();
-  ctx.sdr_white_nits = hdr_color::kDefaultSdrWhiteNits;
   ctx.sdr_lut = &sdr_lut;
   ctx.row_workers = &upload_pool;
   const SDL_Rect roi{0, 0, kWidth, kHeight};

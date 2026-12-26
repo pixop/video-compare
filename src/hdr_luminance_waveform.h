@@ -16,8 +16,8 @@ namespace hdr_luminance_waveform {
 constexpr int kMaxDistributionRows = 540;
 constexpr float kFixedAxisMaxNits = hdr_scope::kMaxNits;
 
-// BT.2020 photometric Y in nits (PQ EOTF or HLG inverse OETF+OOTF @ 1000 nits peak).
-float absolute_y_nits_from_rgb48(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+// BT.2020 photometric Y in nits (PQ EOTF or HLG inverse OETF+OOTF at the selected peak).
+float absolute_y_nits_from_rgb48(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, hdr_color::ReferenceLevels levels = {});
 
 struct WaveformHorizon {
   int x{0};
@@ -70,7 +70,7 @@ struct PanePlotParams {
 };
 
 void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, int pane_width, int pane_height, AVColorTransferCharacteristic trc,
-                          std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits, const hdr_scope::WaveformOptions& options = {});
+                          std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out, hdr_color::ReferenceLevels levels = {}, const hdr_scope::WaveformOptions& options = {});
 
 // PQ-spaced plot row with exact fallback at bucket boundaries.
 int pq_spaced_plot_row_lookup(float nits, int plot_y, int plot_h, int max_nits = hdr_scope::kMaxNits);
@@ -90,7 +90,7 @@ struct HstackLayout {
 HstackLayout hstack_layout(int pane_width, int pane_height);
 
 bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y,
-                                  int roi_w, int roi_h, int pane_width, int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits,
+                                  int roi_w, int roi_h, int pane_width, int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, hdr_color::ReferenceLevels levels = {},
                                   const hdr_scope::WaveformOptions& options = {});
 
 // Exposed for unit tests (PQ-spaced Y from nits).

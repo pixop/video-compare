@@ -22,16 +22,16 @@ bool same_pixel(const uint16_t* left, const uint16_t* right, const AVColorTransf
 struct LinearReader {
   AVColorTransferCharacteristic trc;
   AVColorPrimaries primaries;
-  float sdr_white_nits;
+  hdr_color::ReferenceLevels levels;
   const float* lut = hdr_color::hdr_rgb48_linearization_lut(trc);
 
   std::array<float, 3> operator()(const uint16_t* pixel) const {
     if (!lut) {
-      return hdr_color::hdr_rgb48_pixel_to_display_linear_nits(pixel[0], pixel[1], pixel[2], trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, primaries);
+      return hdr_color::hdr_rgb48_pixel_to_display_linear_nits(pixel[0], pixel[1], pixel[2], trc, levels, primaries);
     }
     const float r = lut[pixel[0]], g = lut[pixel[1]], b = lut[pixel[2]];
     if (trc == AVCOL_TRC_ARIB_STD_B67) {
-      return hdr_color::hlg_relative_rgb_to_display_nits(r, g, b, hdr_color::kHlgReferencePeakNits);
+      return levels.hlg.rgb_nits(r, g, b);
     }
     return {r, g, b};
   }
@@ -61,8 +61,8 @@ void write_mapped_row(const uint16_t* left, const uint16_t* right, uint16_t* out
     return hdr_color::float_to_fp16(mode == Mode::AbsSqrt ? std::sqrt(magnitude) : magnitude);
   };
 
-  const LinearReader read_left{left_trc, settings.left_primaries, settings.sdr_white_nits};
-  const LinearReader read_right{right_trc, settings.right_primaries, settings.sdr_white_nits};
+  const LinearReader read_left{left_trc, settings.left_primaries, settings.levels};
+  const LinearReader read_right{right_trc, settings.right_primaries, settings.levels};
   for (int x = 0; x < pixels; ++x, left += 3, right += 3, output += 4) {
     output[3] = opaque;
     if (settings.left_primaries == settings.right_primaries && same_pixel(left, right, left_trc, right_trc)) {
@@ -82,7 +82,7 @@ void write_mapped_row(const uint16_t* left, const uint16_t* right, uint16_t* out
 }  // namespace
 
 float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const AVColorTransferCharacteristic left_trc,
-                                const AVColorTransferCharacteristic right_trc, const bool luminance_only, const float sdr_white_nits) {
+                                const AVColorTransferCharacteristic right_trc, const bool luminance_only, const hdr_color::ReferenceLevels levels) {
   constexpr float min_delta_nits = 1.0F;
   constexpr int sample_cols = 256;
   constexpr int sample_rows = 144;
@@ -96,8 +96,8 @@ float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const
   for (int i = 0; i < cols; ++i) {
     x_offsets[i] = static_cast<int>((static_cast<int64_t>(2 * i + 1) * left.width) / (2 * cols)) * 3;
   }
-  const LinearReader read_left{left_trc, left.color_primaries, sdr_white_nits};
-  const LinearReader read_right{right_trc, right.color_primaries, sdr_white_nits};
+  const LinearReader read_left{left_trc, left.color_primaries, levels};
+  const LinearReader read_right{right_trc, right.color_primaries, levels};
   std::vector<float> magnitudes;
   magnitudes.reserve(static_cast<size_t>(cols) * rows);
   for (int j = 0; j < rows; ++j) {
@@ -120,12 +120,12 @@ float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const
   return std::max(min_delta_nits, *p99);
 }
 
-Settings settings_for_frames(const AVFrame& left, const AVFrame& right, difference_view::Mode mode, bool luma_only, float sdr_white_nits) {
+Settings settings_for_frames(const AVFrame& left, const AVFrame& right, difference_view::Mode mode, bool luma_only, hdr_color::ReferenceLevels levels) {
   return {
       mode,
       luma_only,
-      mode == difference_view::Mode::LegacyAbs ? kWhiteDeltaNits : estimate_white_delta_nits(left, right, left.color_trc, right.color_trc, luma_only, sdr_white_nits),
-      sdr_white_nits,
+      mode == difference_view::Mode::LegacyAbs ? kWhiteDeltaNits : estimate_white_delta_nits(left, right, left.color_trc, right.color_trc, luma_only, levels),
+      levels,
       left.color_primaries,
       right.color_primaries,
   };

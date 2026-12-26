@@ -440,12 +440,13 @@ static void test_large_rgb48_gain() {
   }
 
   bool ok = true;
+  const hdr_color::HlgReference hlg(600);
   for (const float gain : {1.0F, 2.03F}) {
-    FormatConverter converter(width, height, width, height, AV_PIX_FMT_RGB48LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_RGB, AVCOL_RANGE_JPEG, ConversionFit::Stretch, NONE, SWS_POINT, true, gain);
+    FormatConverter converter(width, height, width, height, AV_PIX_FMT_RGB48LE, AV_PIX_FMT_RGB48LE, AVCOL_SPC_RGB, AVCOL_RANGE_JPEG, ConversionFit::Stretch, NONE, SWS_POINT, true, gain, hlg);
     for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_SMPTE2084}) {
       src->color_trc = trc;
       converter(src, dst);
-      const auto table = gain == 1.0F ? nullptr : hdr_color::make_rgb48_gain_lut(trc, gain);
+      const auto table = gain == 1.0F ? nullptr : hdr_color::make_rgb48_gain_lut(trc, gain, hlg);
       for (int y = 0; y < height && ok; ++y) {
         const auto* row = reinterpret_cast<const uint16_t*>(dst->data[0] + y * dst->linesize[0]);
         for (int i = 0; i < width * 3 && ok; ++i) {

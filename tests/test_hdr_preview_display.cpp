@@ -63,7 +63,7 @@ void exercise_preview(hdr_output::Mode mode) {
   const std::string r = "preview-hlg-" + std::to_string(std::random_device{}());
   constexpr int width = 320, height = 180;
   Display display(0, Display::Mode::Split, false, false, false, 1, {}, Display::AspectLockMode::Off, Display::AspectViewMode::Stretch, true, true, false, false, ConversionFit::Stretch,
-                  {width, height}, width, height, 1, 1, false, false, l + ".mkv", r + ".mkv", 100, 2, {mode, -0.5F});
+                  {width, height}, width, height, 1, 1, false, false, l + ".mkv", r + ".mkv", {100, hdr_color::HlgReference(600)}, 2, {mode, -0.5F});
   if (mode == hdr_output::Mode::Auto) {
     // The same SDR-only backend must fail when the user explicitly requires HDR.
     const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(SDL_CreateWindow("Strict HDR", 64, 64, SDL_WINDOW_HIDDEN), SDL_DestroyWindow);
@@ -101,7 +101,7 @@ void exercise_preview(hdr_output::Mode mode) {
   display.handle_event(move);
   key(display, SDLK_SPACE);
   key(display, SDLK_3);
-  check(display_state(display).find("hdr_output=sdr exposure=-0.5EV gain_left=1 gain_right=1 sdr_white=100") != std::string::npos, "preview display state");
+  check(display_state(display).find("hdr_output=sdr exposure=-0.5EV gain_left=1 gain_right=1 sdr_white=100 hlg_peak=600 hlg_gamma=1.10682") != std::string::npos, "preview display state");
   const auto save = [&] {
     key(display, SDLK_F);
     check(display.possibly_refresh(left.get(), right.get(), "1/1", 40000), "paused refresh");

@@ -4,6 +4,7 @@
 #include "conversion_geometry.h"
 #include "core_types.h"
 #include "display.h"
+#include "hdr_color.h"
 #include "scope_color.h"
 #include "hdr_scope_options.h"
 #include "tone_mapping.h"
@@ -77,7 +78,7 @@ struct VideoCompareConfig {
   bool native_hdr{false};  // --hdr input processing and analysis, independent of presentation.
   hdr_output::Options hdr_output;
   float hdr_text_boost{overlay::kDefaultHdrTextBoost};
-  unsigned sdr_white_nits{static_cast<unsigned>(hdr_color::kDefaultSdrWhiteNits)};
+  hdr_color::ReferenceLevels hdr_levels;
   bool fast_input_alignment{false};
   bool bilinear_texture_filtering{false};
   bool disable_auto_filters{false};

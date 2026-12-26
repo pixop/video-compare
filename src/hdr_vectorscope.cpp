@@ -107,7 +107,7 @@ void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, con
       const uint16_t* pixel = row + x * 3;
       int index = 0;
       if (mode == PaneAccumMode::SdrDerivedPq) {
-        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(pixel[0], pixel[1], pixel[2], frame.color_trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, frame.color_primaries);
+        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(pixel[0], pixel[1], pixel[2], frame.color_trc, {sdr_white_nits}, frame.color_primaries);
         index = exact_sdr_grid_index(nits, false);
       } else {
         project_rgb48_native(pixel[0], pixel[1], pixel[2], index);
@@ -159,7 +159,7 @@ struct RowAccumContext {
 };
 
 inline int sdr_grid_index(const RowAccumContext& ctx, const uint16_t* pixel) {
-  const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(pixel[0], pixel[1], pixel[2], ctx.trc, hdr_color::kHlgReferencePeakNits, ctx.sdr_white_nits, ctx.primaries);
+  const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(pixel[0], pixel[1], pixel[2], ctx.trc, {ctx.sdr_white_nits}, ctx.primaries);
   const auto& pq = *ctx.pq_grid;
   const float r = pq(nits[0]);
   const float b = pq(nits[2]);

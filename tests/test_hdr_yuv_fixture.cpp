@@ -242,7 +242,7 @@ int test_limited_bt709_display() {
   const auto* row = reinterpret_cast<const uint16_t*>(output->data[0] + 3 * output->linesize[0]);
   const auto nits_at = [&](int x, float white) {
     const auto* px = row + x * 3;
-    return hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(px[0], px[1], px[2], AVCOL_TRC_BT709, kRef, hdr_color::kHlgReferencePeakNits, white)[0] * kRef;
+    return hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(px[0], px[1], px[2], AVCOL_TRC_BT709, kRef, {white})[0] * kRef;
   };
   // swscale may leave roughly 1% headroom at nominal white in RGB48.
   if (!near(nits_at(2, 203.0F), 0.0F, 0.2F) || !near(nits_at(7, 203.0F), 38.46F, 0.5F) ||

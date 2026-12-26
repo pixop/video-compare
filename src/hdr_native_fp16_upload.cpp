@@ -24,17 +24,17 @@ struct RowConverter {
   const AVFrame& frame;
   const UploadContext& ctx;
   hdr_color::HdrUploadRow convert = hdr_color::select_hdr_upload_row(frame.color_trc);
-  const hdr_color::SdrUploadLut::Table* sdr_lut = convert || !ctx.sdr_lut ? nullptr : ctx.sdr_lut->select(frame.color_trc, frame.color_primaries, ctx.scrgb_content_white_nits, ctx.sdr_white_nits);
+  const hdr_color::SdrUploadLut::Table* sdr_lut = convert || !ctx.sdr_lut ? nullptr : ctx.sdr_lut->select(frame.color_trc, frame.color_primaries, ctx.scrgb_content_white_nits, ctx.levels.sdr_white_nits);
 
   void write(int x, int y, int width, uint16_t* output) const {
     const auto* input = reinterpret_cast<const uint16_t*>(frame.data[0] + static_cast<ptrdiff_t>(y) * frame.linesize[0]) + x * 3;
     if (convert) {
-      convert(input, output, width, ctx.scrgb_content_white_nits);
+      convert(input, output, width, ctx.scrgb_content_white_nits, ctx.levels.hlg);
     } else if (sdr_lut) {
       hdr_color::SdrUploadLut::convert_row(input, output, width, *sdr_lut);
     } else {
       for (int i = 0; i < width; ++i, input += 3, output += 4) {
-        const auto scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(input[0], input[1], input[2], frame.color_trc, ctx.scrgb_content_white_nits, hdr_color::kHlgReferencePeakNits, ctx.sdr_white_nits, frame.color_primaries);
+        const auto scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(input[0], input[1], input[2], frame.color_trc, ctx.scrgb_content_white_nits, ctx.levels, frame.color_primaries);
         output[0] = hdr_color::float_to_fp16(scrgb[0]);
         output[1] = hdr_color::float_to_fp16(scrgb[1]);
         output[2] = hdr_color::float_to_fp16(scrgb[2]);
@@ -47,7 +47,7 @@ struct RowConverter {
 void render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer, const UploadContext& ctx) {
   const auto left_trc = left.color_trc;
   const auto right_trc = right.color_trc;
-  const auto settings = hdr_difference::settings_for_frames(left, right, ctx.diff_mode, ctx.diff_luma_only, ctx.sdr_white_nits);
+  const auto settings = hdr_difference::settings_for_frames(left, right, ctx.diff_mode, ctx.diff_luma_only, ctx.levels);
   require_workers(ctx).run_dynamic(
       roi.h,
       [&](const int start_row, const int end_row) {

@@ -55,8 +55,8 @@ void test_equal_keys_require_fresh_estimates_on_input_swap() {
   SyntheticFrame left_b(64, 64, 3, AVCOL_TRC_SMPTE2084, pq_sample(500.0F));
   SyntheticFrame right_b(64, 64, 4, AVCOL_TRC_SMPTE2084, pq_sample(20.0F));
   left_b.set_corner_hotspot(900.0F);
-  const float scale_a = hdr_difference::estimate_white_delta_nits(left_a.frame, right_a.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, 100.0F);
-  const float scale_b = hdr_difference::estimate_white_delta_nits(left_b.frame, right_b.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, 100.0F);
+  const float scale_a = hdr_difference::estimate_white_delta_nits(left_a.frame, right_a.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, {});
+  const float scale_b = hdr_difference::estimate_white_delta_nits(left_b.frame, right_b.frame, AVCOL_TRC_SMPTE2084, AVCOL_TRC_SMPTE2084, false, {});
   check(scale_a != scale_b, "production fresh estimates must differ when inputs differ despite equal PTS/generation keys");
   check(std::fabs(scale_b - scale_a) > 1.0F, "swapped inputs must change adaptive white-delta materially");
 }
@@ -96,7 +96,7 @@ void bench_if_requested() {
     std::vector<uint16_t> out(static_cast<size_t>(c.w) * 4U);
     for (int run = 0; run < kRuns; ++run) {
       const auto t0 = std::chrono::steady_clock::now();
-      const float scale = hdr_difference::estimate_white_delta_nits(left.frame, right.frame, c.trc, c.trc, true, 100.0F);
+      const float scale = hdr_difference::estimate_white_delta_nits(left.frame, right.frame, c.trc, c.trc, true, {});
       const auto t1 = std::chrono::steady_clock::now();
       estimate_only.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
       settings.white_delta_nits = scale;

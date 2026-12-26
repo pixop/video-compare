@@ -22,8 +22,6 @@ struct SampleBounds {
 
 SampleBounds sample_bounds_for_horizon(const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int frame_w, int frame_h, int content_w, int content_h);
 
-float hlg_scene_luminance_to_display_nits(float y_scene);
-
 // Rows and columns must come from sample_bounds_for_horizon (already clipped to valid content).
 struct RowScanContext {
   const uint8_t* base{nullptr};
@@ -32,7 +30,7 @@ struct RowScanContext {
   int bounds_x1{0};
   AVColorTransferCharacteristic trc{AVCOL_TRC_UNSPECIFIED};
   const float* rgb_lut{nullptr};
-  float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
+  hdr_color::ReferenceLevels levels{};
   AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};
 };
 
@@ -61,7 +59,7 @@ inline void visit_row_display_y_nits(const RowScanContext& ctx, const int row_y,
       const int count = std::min(detail::kHlgLuminanceBatchSize, ctx.bounds_x1 - x);
       detail::hlg_scene_luminance_batch(ctx.rgb_lut, row + x * 3, count, luminance);
       for (int i = 0; i < count; ++i) {
-        visit(x + i, hlg_scene_luminance_to_display_nits(luminance[i]));
+        visit(x + i, ctx.levels.hlg.luminance_nits(luminance[i]));
       }
     }
   } else if (ctx.rgb_lut) {
@@ -73,7 +71,7 @@ inline void visit_row_display_y_nits(const RowScanContext& ctx, const int row_y,
   } else {
     for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
       const uint16_t* pixel = row + x * 3;
-      const auto photometry = hdr_color::hdr_rgb48_pixel_photometry(pixel[0], pixel[1], pixel[2], ctx.trc, hdr_color::kHlgReferencePeakNits, ctx.sdr_white_nits, ctx.primaries);
+      const auto photometry = hdr_color::hdr_rgb48_pixel_photometry(pixel[0], pixel[1], pixel[2], ctx.trc, ctx.levels, ctx.primaries);
       visit(x, photometry.y_bt2020_nits);
     }
   }

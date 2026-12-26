@@ -443,7 +443,7 @@ void check_sdr_grid(const AVColorTransferCharacteristic trc, const AVColorPrimar
       const auto* row = reinterpret_cast<const uint16_t*>(frame.frame->data[0] + y * frame.frame->linesize[0]);
       for (int x = 1; x < w - 1; ++x) {
         const auto* p = row + 3 * x;
-        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(p[0], p[1], p[2], trc, hdr_color::kHlgReferencePeakNits, white, primaries);
+        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(p[0], p[1], p[2], trc, {white}, primaries);
         const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
         ++chroma.bins[reference_rgb48_bin(pq[0], pq[1], pq[2])];
         const auto bin = [](uint16_t code) { return std::lround(code * 256.0 / 65535.0); };
@@ -657,8 +657,7 @@ void reference_benchmark_bins(const AVFrame& frame, hdr_vectorscope::PaneVectors
       const auto* pixel = row + 3 * x;
       std::array<uint16_t, 3> rgb{{pixel[0], pixel[1], pixel[2]}};
       if (sdr) {
-        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(rgb[0], rgb[1], rgb[2], frame.color_trc, hdr_color::kHlgReferencePeakNits, hdr_color::kDefaultSdrWhiteNits,
-                                                                          frame.color_primaries);
+        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(rgb[0], rgb[1], rgb[2], frame.color_trc, {}, frame.color_primaries);
         rgb = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
       }
       ++out.bins[static_cast<size_t>(reference_rgb48_bin(rgb[0], rgb[1], rgb[2]))];
@@ -770,7 +769,6 @@ ContentionWindow measure_contention_window(const BenchmarkPair& frames, const Co
                                            hdr_color::SdrUploadLut& sdr_lut) {
   hdr_native_fp16_upload::UploadContext ctx;
   ctx.scrgb_content_white_nits = hdr_color::platform_scrgb_content_white_nits();
-  ctx.sdr_white_nits = hdr_color::kDefaultSdrWhiteNits;
   ctx.sdr_lut = &sdr_lut;
   ctx.row_workers = &upload_pool;
   const SDL_Rect roi{0, 0, kBenchmarkWidth, kBenchmarkHeight};

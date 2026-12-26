@@ -61,7 +61,7 @@ AVFrame* Display::capture_native_hdr_screenshot() {
 }
 
 void Display::upload_hdr_preview(const AVFrame& left, const AVFrame& right, const SDL_Rect& left_roi, const SDL_Rect& right_roi, const SDL_Rect& right_destination) {
-  const hdr_preview::Settings settings{video_texture_->format, hdr_options_.exposure_ev, sdr_white_nits_, subtraction_mode_, diff_mode_, diff_luma_only_};
+  const hdr_preview::Settings settings{video_texture_->format, hdr_options_.exposure_ev, hdr_levels_, subtraction_mode_, diff_mode_, diff_luma_only_};
   const bool staged = hdr_native_upload_staging::roi_tight_staging_enabled();
   const auto upload = [&](const SDL_Rect& roi, const SDL_Rect& destination, int left_width) {
     const auto write = [&](uint32_t* pixels, int pitch) { hdr_preview::convert(left, right, roi, left_width, pixels, pitch, settings, row_workers_); };
@@ -93,7 +93,7 @@ void Display::upload_native_hdr_video(const AVFrame& left, const AVFrame& right,
   const bool tight_roi = hdr_native_upload_staging::roi_tight_staging_enabled();
   hdr_native_fp16_upload::UploadContext ctx;
   ctx.scrgb_content_white_nits = scrgb_content_white_nits_;
-  ctx.sdr_white_nits = sdr_white_nits_;
+  ctx.levels = hdr_levels_;
   ctx.diff_mode = diff_mode_;
   ctx.diff_luma_only = diff_luma_only_;
   ctx.sdr_lut = &sdr_hdr_upload_lut_;
@@ -160,7 +160,7 @@ void Display::print_native_hdr_metrics(const AVFrame* left_frame, const AVFrame*
     } else {
       const int crop_width = effective_roi_left.w;
       const int crop_height = effective_roi_left.h;
-      const hdr_luminance_metrics::PqLuminanceCompareResult metrics = hdr_luminance_metrics::compare_rgb48_crops(*left_crop, *right_crop, crop_width, crop_height, sdr_white_nits_);
+      const hdr_luminance_metrics::PqLuminanceCompareResult metrics = hdr_luminance_metrics::compare_rgb48_crops(*left_crop, *right_crop, crop_width, crop_height, hdr_levels_);
 
       if (!metrics.ok) {
         std::cerr << "PQ luminance metrics: " << metrics.error << std::endl;

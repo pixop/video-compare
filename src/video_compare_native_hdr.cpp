@@ -55,7 +55,7 @@ void VideoCompare::service_native_hdr_scope_for_playback(ScopeManager& manager, 
     const int right_cw = FrameMetadata::get_original_width(right_display_frame, right_display_frame->width);
     const int right_ch = FrameMetadata::get_original_height(right_display_frame, right_display_frame->height);
     if (manager.submit_native_hdr_waveform_async(left_display_frame, right_display_frame, config.conversion_fit, left_cw, left_ch, right_cw, right_ch, scope_window_roi, config.scopes.width / 2,
-                                                 config.scopes.height, left_key, right_key, static_cast<float>(config.sdr_white_nits))) {
+                                                 config.scopes.height, left_key, right_key, config.hdr_levels)) {
       update.update(scope_sample);
       playback.last_submit_us = now_us;
       manager.clear_native_hdr_scope_resubmit_due();

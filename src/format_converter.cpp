@@ -71,7 +71,8 @@ FormatConverter::FormatConverter(const size_t src_width,
                                  const Side& side,
                                  const int flags,
                                  const bool hdr_force_full_range_rgb_output,
-                                 const float hdr_gain)
+                                 const float hdr_gain,
+                                 const hdr_color::HlgReference hlg)
     : SideAware(side),
       src_width_{src_width},
       src_height_{src_height},
@@ -82,6 +83,7 @@ FormatConverter::FormatConverter(const size_t src_width,
       conversion_fit_{conversion_fit},
       hdr_force_full_range_rgb_output_{hdr_force_full_range_rgb_output},
       hdr_gain_{hdr_gain},
+      hlg_{hlg},
       src_color_space_{src_color_space},
       src_color_range_{src_color_range},
       active_flags_(flags),
@@ -225,7 +227,7 @@ void FormatConverter::set_pending_flags(const int flags) {
 
 void FormatConverter::apply_hdr_gain(AVFrame& frame, const ContentRect& content) {
   if (!gain_lut_ || gain_transfer_ != frame.color_trc) {
-    gain_lut_ = hdr_color::make_rgb48_gain_lut(frame.color_trc, hdr_gain_);
+    gain_lut_ = hdr_color::make_rgb48_gain_lut(frame.color_trc, hdr_gain_, hlg_);
     gain_transfer_ = frame.color_trc;
   }
   const auto apply_rows = [&](const int begin, const int end) {

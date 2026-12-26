@@ -134,7 +134,7 @@ void test_mixed_cutout() {
   }
 
   const auto free_frame = [](AVFrame* frame) { av_frame_free(&frame); };
-  const std::unique_ptr<AVFrame, decltype(free_frame)> concat(PngSaver::concatenate_as_pq(left, right, 203.0F), free_frame);
+  const std::unique_ptr<AVFrame, decltype(free_frame)> concat(PngSaver::concatenate_as_pq(left, right, {203.0F}), free_frame);
   check(concat->width == kWidth && concat->height == kHeight && concat->color_primaries == AVCOL_PRI_BT2020 &&
             concat->color_trc == AVCOL_TRC_SMPTE2084 && concat->colorspace == AVCOL_SPC_RGB && concat->color_range == AVCOL_RANGE_JPEG,
         "Combined PNG canvas and tags");
@@ -154,10 +154,14 @@ void test_mixed_cutout() {
   for (int c = 0; c < 3; ++c) {
     AV_WL16(right_pixels.data() + c * 2, 49151);
   }
-  const std::unique_ptr<AVFrame, decltype(free_frame)> hlg_concat(PngSaver::concatenate_as_pq(left, right, 203.0F), free_frame);
+  const std::unique_ptr<AVFrame, decltype(free_frame)> hlg_concat(PngSaver::concatenate_as_pq(left, right, {203.0F}), free_frame);
+  const std::unique_ptr<AVFrame, decltype(free_frame)> at_600(PngSaver::concatenate_as_pq(left, right, {203, hdr_color::HlgReference(600)}), free_frame);
   for (int c = 0; c < 3; ++c) {
     const auto sample = AV_RL16(hlg_concat->data[0] + (3 + c) * 2);
     check(std::fabs(hdr_color::pq_rgb48_full_range_sample_to_nits(sample) - 203.0F) < 4.0F, "Combined PNG HLG reference white");
+    const auto adjusted = AV_RL16(at_600->data[0] + (3 + c) * 2);
+    check(std::fabs(hdr_color::pq_rgb48_full_range_sample_to_nits(adjusted) - 137.946F) < 0.1F, "Combined PNG HLG peak override");
+    check(AV_RL16(at_600->data[0] + c * 2) == expected[c], "HLG peak changed SDR cutout");
   }
 }
 

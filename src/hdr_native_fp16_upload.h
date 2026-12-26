@@ -24,7 +24,7 @@ struct StagingBuffer {
 
 struct UploadContext {
   float scrgb_content_white_nits{hdr_color::platform_scrgb_content_white_nits()};
-  float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
+  hdr_color::ReferenceLevels levels{};
   difference_view::Mode diff_mode{difference_view::Mode::AbsLinear};
   bool diff_luma_only{false};
   hdr_color::SdrUploadLut* sdr_lut{nullptr};

@@ -93,9 +93,43 @@ void test_rgb() {
   check(wave.stats[1].peak_rows[0] == kPeakAboveRange && wave.stats[1].peak_rows[100] == kNoPeak, "muted waveform keeps only over-range markers");
 }
 
+void test_hlg_peak() {
+  auto job = fixture(100, 8, Mode::Luminance);
+  job.right.frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
+  fill(*job.right.frame, {{49151, 0, 0}});
+  NativeHdrScopeCompleted result;
+  compute_native_hdr_scope_job(job, result);
+  const auto signal = result.vectorscope.vectorscope_data->right.bins;
+  const auto pq = result.histogram.histograms.front().left.bins;
+
+  job.levels.hlg = hdr_color::HlgReference(600);
+  compute_native_hdr_scope_job(job, result);
+  check(result.vectorscope.vectorscope_data->right.bins == signal, "HLG peak changed Cb/Cr");
+  check(result.histogram.histograms.front().left.bins == pq, "HLG peak changed PQ");
+  check_spike(result.histogram.histograms.front().right, bin_index_for_display_nits(31.416F), 800);
+  check(std::abs(result.waveform.stats[1].peak_nits - 31.416F) < 0.01F, "HLG luminance waveform peak");
+
+  job.options.color_modes = {Mode::Rgb, Mode::Rgb, Mode::Rgb};
+  compute_native_hdr_scope_job(job, result);
+  const float red_nits = 31.416F / 0.2627F;
+  check_spike(result.histogram.histograms.front().right, bin_index_for_display_nits(red_nits), 800);
+  check(std::abs(result.waveform.stats[1].peak_nits - red_nits) < 0.01F, "HLG RGB waveform peak");
+
+  // Full-range white sits exactly on a scope limit equal to the HLG peak.
+  fill(*job.right.frame, {{65535, 65535, 65535}});
+  job.options.histogram.max_nits = job.options.waveform.max_nits = 600;
+  for (auto mode : {Mode::Luminance, Mode::Rgb}) {
+    job.options.color_modes.histogram = job.options.color_modes.waveform = mode;
+    compute_native_hdr_scope_job(job, result);
+    check(result.histogram.histograms.front().right.above_range == 0, "HLG white counted as above the histogram limit");
+    check(result.waveform.stats[1].peak_rows[0] == 0, "HLG white marked as above the waveform limit");
+  }
+}
+
 void test_signal() {
   auto job = fixture(100, 1, Mode::Yuv);
   job.right.frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
+  job.levels.hlg = hdr_color::HlgReference(600);
   NativeHdrScopeCompleted result;
   compute_native_hdr_scope_job(job, result);
   // BT.2100 Table 6. The chroma axes run from -0.5 to +0.5.
@@ -165,7 +199,7 @@ void test_sdr_and_mixed_modes() {
   frame.color_trc = AVCOL_TRC_BT709;
   frame.color_primaries = AVCOL_PRI_BT709;
   frame.colorspace = AVCOL_SPC_BT709;
-  job.sdr_white_nits = 203;
+  job.levels.sdr_white_nits = 203;
   job.options.color_modes.waveform = Mode::Yuv;
   job.options.color_modes.vectorscope = Mode::Luminance;
   NativeHdrScopeCompleted result;
@@ -352,6 +386,7 @@ int main(int argc, char** argv) {
   } release;
   try {
     test_rgb();
+    test_hlg_peak();
     test_signal();
     test_pq_grid();
     test_sdr_and_mixed_modes();

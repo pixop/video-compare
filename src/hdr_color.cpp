@@ -7,10 +7,27 @@
 
 namespace hdr_color {
 
+HlgReference::HlgReference(const float peak_nits) : peak_nits_(peak_nits) {
+  // BT.2100-3 Table 5, Note 5f gives an extended formula outside the
+  // usual production monitoring range of 400 to 2,000 cd/m².
+  const double ratio = peak_nits / 1000.0;
+  system_gamma_ = static_cast<float>(peak_nits >= 400 && peak_nits <= 2000 ? 1.2 + 0.42 * std::log10(ratio) : 1.2 * std::pow(1.111, std::log2(ratio)));
+}
+
+std::array<float, 3> HlgReference::rgb_nits(float r, float g, float b) const {
+  const float gain = rgb_gain(r, g, b);
+  return {gain * r, gain * g, gain * b};
+}
+
 float hlg_signal_to_relative_linear(const float signal) {
   const float e = std::max(0.0F, signal);
   if (e <= 0.5F) {
     return e * e / 3.0F;
+  }
+  // Rounded OETF constants can otherwise put white just above the selected
+  // peak and trigger a false over-range warning in the histogram or waveform.
+  if (e == 1.0F) {
+    return 1.0F;
   }
   constexpr float a = 0.17883277F;
   constexpr float b = 0.28466892F;
@@ -123,7 +140,7 @@ const float* hdr_rgb48_linearization_lut(const AVColorTransferCharacteristic tra
   }
 }
 
-std::unique_ptr<Rgb48GainLut> make_rgb48_gain_lut(const AVColorTransferCharacteristic transfer, const float gain) {
+std::unique_ptr<Rgb48GainLut> make_rgb48_gain_lut(const AVColorTransferCharacteristic transfer, const float gain, const HlgReference hlg) {
   if (gain <= 0.0F) {
     throw std::invalid_argument("HDR input gain must be positive");
   }
@@ -134,7 +151,7 @@ std::unique_ptr<Rgb48GainLut> make_rgb48_gain_lut(const AVColorTransferCharacter
 
   // The HLG OOTF scales scene RGB by Y_scene^(gamma-1). Scaling all three
   // channels by k therefore scales display light by k^gamma, even for colors.
-  const double scale = transfer == AVCOL_TRC_ARIB_STD_B67 ? std::pow(static_cast<double>(gain), 1.0 / kHlgSystemGamma) : gain;
+  const double scale = transfer == AVCOL_TRC_ARIB_STD_B67 ? std::pow(static_cast<double>(gain), 1.0 / hlg.system_gamma()) : gain;
   auto table = std::make_unique<Rgb48GainLut>();
   // Both curves are monotone. Walk the playback table once, choosing the
   // closest representable level and clipping at the last code.
@@ -194,18 +211,11 @@ float hlg_rgb48_full_range_sample_to_signal(const uint16_t sample) {
   return static_cast<float>(sample) / 65535.0F;
 }
 
-std::array<float, 3> hlg_relative_rgb_to_display_nits(const float rs, const float gs, const float bs, const float hlg_reference_peak_nits) {
-  const float y_scene = kBt2020LumaCoeffR * rs + kBt2020LumaCoeffG * gs + kBt2020LumaCoeffB * bs;
-  const float y_pos = std::max(y_scene, 0.0F);
-  const float gain = hlg_reference_peak_nits * std::pow(y_pos, kHlgSystemGamma - 1.0F);
-  return {gain * rs, gain * gs, gain * bs};
-}
-
-std::array<float, 3> hlg_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const float hlg_reference_peak_nits) {
+std::array<float, 3> hlg_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const HlgReference hlg) {
   const float rs = hlg_rgb48_full_range_sample_to_relative_linear(r);
   const float gs = hlg_rgb48_full_range_sample_to_relative_linear(g);
   const float bs = hlg_rgb48_full_range_sample_to_relative_linear(b);
-  return hlg_relative_rgb_to_display_nits(rs, gs, bs, hlg_reference_peak_nits);
+  return hlg.rgb_nits(rs, gs, bs);
 }
 
 const std::array<float, 9>& sdr_to_bt2020_matrix(const AVColorPrimaries primaries) {
@@ -229,38 +239,38 @@ const std::array<float, 9>& sdr_to_bt2020_matrix(const AVColorPrimaries primarie
   return primaries == AVCOL_PRI_BT470BG ? pal_to_2020 : (primaries == AVCOL_PRI_SMPTE170M ? ntsc_to_2020 : to_bt2020);
 }
 
-std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float hlg_reference_peak_nits, const float sdr_white_nits, const AVColorPrimaries primaries) {
+std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const ReferenceLevels levels, const AVColorPrimaries primaries) {
   if (trc == AVCOL_TRC_SMPTE2084) {
     return {pq_rgb48_full_range_sample_to_nits(r), pq_rgb48_full_range_sample_to_nits(g), pq_rgb48_full_range_sample_to_nits(b)};
   }
   if (trc == AVCOL_TRC_ARIB_STD_B67) {
-    return hlg_rgb48_pixel_to_display_linear_nits(r, g, b, hlg_reference_peak_nits);
+    return hlg_rgb48_pixel_to_display_linear_nits(r, g, b, levels.hlg);
   }
   if (is_sdr_comparison_transfer(trc)) {
     const auto& matrix = sdr_to_bt2020_matrix(primaries);
     const auto* lut = sdr_linearization_lut(trc);
-    return mat3_mul(matrix, {lut[r] * sdr_white_nits, lut[g] * sdr_white_nits, lut[b] * sdr_white_nits});
+    return mat3_mul(matrix, {lut[r] * levels.sdr_white_nits, lut[g] * levels.sdr_white_nits, lut[b] * levels.sdr_white_nits});
   }
   return {0.0F, 0.0F, 0.0F};
 }
 
-float hlg_signal_to_display_nits(const float signal, const float hlg_reference_peak_nits) {
+float hlg_signal_to_display_nits(const float signal, const HlgReference hlg) {
   const float clamped = std::min(1.0F, std::max(0.0F, signal));
   const uint16_t sample = static_cast<uint16_t>(std::lround(clamped * 65535.0F));
-  return hlg_rgb48_pixel_to_display_linear_nits(sample, sample, sample, hlg_reference_peak_nits)[0];
+  return hlg_rgb48_pixel_to_display_linear_nits(sample, sample, sample, hlg)[0];
 }
 
 float bt2020_photometric_luminance_nits(const float r_nits, const float g_nits, const float b_nits) {
   return kBt2020LumaCoeffR * r_nits + kBt2020LumaCoeffG * g_nits + kBt2020LumaCoeffB * b_nits;
 }
 
-HdrRgb48PixelPhotometry hdr_rgb48_pixel_photometry(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float hlg_reference_peak_nits, const float sdr_white_nits, const AVColorPrimaries primaries) {
+HdrRgb48PixelPhotometry hdr_rgb48_pixel_photometry(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const ReferenceLevels levels, const AVColorPrimaries primaries) {
   HdrRgb48PixelPhotometry result;
   if (trc != AVCOL_TRC_SMPTE2084 && trc != AVCOL_TRC_ARIB_STD_B67 && !is_sdr_comparison_transfer(trc)) {
     return result;
   }
   result.valid = true;
-  const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hlg_reference_peak_nits, sdr_white_nits, primaries);
+  const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, levels, primaries);
   result.r_nits = nits[0];
   result.g_nits = nits[1];
   result.b_nits = nits[2];
@@ -291,19 +301,19 @@ const char* native_hdr_transfer_label(const AVColorTransferCharacteristic trc) {
 }
 
 std::array<float, 3> hdr_rgb48_full_range_pixel_to_scrgb_linear(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float scrgb_content_white_nits,
-                                                                const float hlg_reference_peak_nits, const float sdr_white_nits, const AVColorPrimaries primaries) {
+                                                               const ReferenceLevels levels, const AVColorPrimaries primaries) {
   const float denom = std::max(scrgb_content_white_nits, 1.0F);
   if (is_sdr_comparison_transfer(trc) && !is_bt601_primaries(primaries)) {
-    const float scale = sdr_white_nits / denom;
+    const float scale = levels.sdr_white_nits / denom;
     const auto* lut = sdr_linearization_lut(trc);
     return {lut[r] * scale, lut[g] * scale, lut[b] * scale};
   }
-  const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hlg_reference_peak_nits, sdr_white_nits, primaries);
+  const std::array<float, 3> nits = hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, levels, primaries);
   return mat3_mul(kBt2020ToBt709Matrix, {nits[0] / denom, nits[1] / denom, nits[2] / denom});
 }
 
 std::array<float, 3> pq_rgb48_full_range_pixel_to_scrgb_linear(const uint16_t r, const uint16_t g, const uint16_t b, const float scrgb_content_white_nits) {
-  return hdr_rgb48_full_range_pixel_to_scrgb_linear(r, g, b, AVCOL_TRC_SMPTE2084, scrgb_content_white_nits, kHlgReferencePeakNits);
+  return hdr_rgb48_full_range_pixel_to_scrgb_linear(r, g, b, AVCOL_TRC_SMPTE2084, scrgb_content_white_nits);
 }
 
 namespace {
@@ -341,7 +351,7 @@ uint16_t float_to_fp16(float value) {
 namespace {
 
 template <bool Hlg>
-void convert_hdr_upload_row(const uint16_t* input, uint16_t* output, const int width, const float scrgb_white_nits) {
+void convert_hdr_upload_row(const uint16_t* input, uint16_t* output, const int width, const float scrgb_white_nits, const HlgReference hlg) {
   constexpr int block_width = 128;
   const float denom = std::max(scrgb_white_nits, 1.0F);
   const auto& lut = Hlg ? g_hlg_rgb48_signal_to_relative : g_pq_rgb48_full_to_nits;
@@ -351,8 +361,7 @@ void convert_hdr_upload_row(const uint16_t* input, uint16_t* output, const int w
     const int count = std::min(block_width, width - x);
     for (int i = 0; i < count; ++i, input += 3) {
       const float ri = lut[input[0]], gi = lut[input[1]], bi = lut[input[2]];
-      const float y_scene = kBt2020LumaCoeffR * ri + kBt2020LumaCoeffG * gi + kBt2020LumaCoeffB * bi;
-      const float gain = Hlg ? kHlgReferencePeakNits * std::pow(std::max(y_scene, 0.0F), kHlgSystemGamma - 1.0F) : 1.0F;
+      const float gain = Hlg ? hlg.rgb_gain(ri, gi, bi) : 1.0F;
       r[i] = gain * ri / denom;
       g[i] = gain * gi / denom;
       b[i] = gain * bi / denom;

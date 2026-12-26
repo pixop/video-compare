@@ -8,9 +8,9 @@ See the [playback review and benchmarks](benchmark_hdr_playback.md) for correctn
 - Native PQ and HLG inputs require BT.2020 primaries and a supported matrix (`bt2020nc` for YUV). BT.2020 CL is rejected. SDR and JPEG inputs are qualified separately.
 - With `hdr_force_full_range_rgb_output`, `FormatConverter` converts limited-range YUV and explicitly limited RGB to **full-range RGB48** and preserves transfer metadata (`tests/test_hdr_yuv_fixture`).
 - Native output converts each input to absolute linear nits, transforms BT.2020 to BT.709 and scales for `SDL_PIXELFORMAT_RGBA64_FLOAT` upload. Nominal scRGB content white is 80 nits on Windows and 100 nits on macOS. Video and magnification compensate for SDL's SDR white multiplier. The HUD follows the system SDR brightness setting. Overlay text gets an additional linear luminance multiplier (`--hdr-text-boost`, default 2). Use 1 for the original brightness.
-- BT.2100 HLG per Table 5: inverse OETF per channel (65536-entry LUT), **one** OOTF gain `1000·Y_scene^0.2` on RGB with `Y_scene=0.2627R+0.678G+0.059B` scene-linear (`hdr_rgb48_pixel_to_display_linear_nits` shared by picker, renderer, metrics). Neutral 0.75 → ~203 nits; saturated (0.75,0,0) → **~40.85** Y nits (not ~53 from per-channel gamma).
-- With `--hdr`, the console reports either native HDR or HDR analysis with a tone-mapped SDR display. Use `-v` for the renderer, texture format and HDR headroom or preview exposure.
-- **Shift+X** reports the current output mode, native HDR headroom or SDR preview exposure, input gains and SDR reference white in nits. Gains follow the original left input and the selected right input even when you swap their positions.
+- HLG uses a [configurable reference display](#hlg-reference-display). At the default 1,000-nit peak, 75% neutral gray measures about 203 nits and 75% red measures about 40.85 nits.
+- With `--hdr`, the console reports either native HDR or HDR analysis with a tone-mapped SDR display. Use `-v` for the renderer, texture format, reference levels and HDR headroom or preview exposure.
+- **Shift+X** reports the current output mode, native HDR headroom or SDR preview exposure, input gains, SDR reference white, HLG reference peak and system gamma. Gains follow the original left input and the selected right input even when you swap their positions.
 - **P** prints full-range 16-bit RGB and YUV (Y′, Cb, Cr) after conversion and any `--hdr-gain`. YUV uses each input’s matrix (BT.601 or BT.709 for SDR, BT.2020 for PQ and HLG), with neutral chroma at 32768. The nits value is linear BT.2020 content luminance before the OS and display process it. When both sides contain picture data, `ΔY` is left minus right in nits.
 - **M** reports PSNR and SSIM for `[PQ luminance]` and includes the compared coordinates for a crop. It computes BT.2020 luminance in nits, encodes it with PQ and compares the resulting values with a peak of 1. Sampling runs on demand on a grid capped at 1920×1080. HDR VMAF is unavailable.
 - **F** saves both input frames with any `--hdr-gain` adjustment as tagged 16-bit PNGs. The `_osd_` PNG includes visible overlays and captures the app’s output before OS or monitor processing. It uses BT.2020 PQ for native HDR and sRGB for the SDR preview. Export requires an FFmpeg PNG encoder that writes color tags. HDR framebuffer readback still needs macOS and Windows testing.
@@ -149,9 +149,8 @@ the same curve at a fixed 0 EV so adjusting picture exposure keeps the HUD reada
 
 ### HDR inputs
 
-`--hdr` enables 10-bit processing and disables FFmpeg tone mapping. HLG uses a
-1,000-nit reference peak. `--sdr-white-nits` sets the SDR content reference and
-leaves display settings unchanged.
+`--hdr` enables 10-bit processing and disables FFmpeg tone mapping. Use
+`--sdr-white-nits` to set the SDR content reference white (default 100 nits).
 
 Untagged YUV video defaults to limited-range BT.709 with a warning. A BT.601 matrix
 alone cannot distinguish BT.470BG (625-line PAL) from SMPTE 170M (525-line NTSC).
@@ -163,6 +162,28 @@ profiles are ignored with a warning, so non-sRGB colors may differ. This example
 loops a still image alongside an HDR video.
 
     video-compare --hdr --left-demuxer image2:loop=1 still.jpg hdr10.mkv
+
+### HLG reference display
+
+With `--hdr`, `--hlg-peak-nits` sets the reference peak for all HLG inputs. It accepts
+whole numbers from 1 to 10,000 and defaults to 1,000. PQ and SDR inputs, the physical
+display settings and the available HDR headroom stay unchanged.
+
+    video-compare --hdr --hlg-peak-nits 600 hlg.mkv hdr10.mkv
+
+At 600 nits, system gamma falls from 1.2 to about 1.107. A 75% neutral HLG signal
+then measures about 138 nits instead of 203. Use `-v` or `Shift+X` to see both settings.
+
+The selected peak affects playback, subtraction, luminance and RGB scopes, pixel
+luminance, metrics, screenshots and cutouts converted to PQ. With input gain at 1,
+changing the peak preserves HLG signal values in the vectorscope, YUV scopes, RGB
+and YUV pixel readouts and individual HLG PNGs.
+
+Following [ITU-R BT.2100-3, Table 5, Note 5f](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.2100-3-202502-I%21%21PDF-E.pdf#page=9),
+the system gamma is `1.2 + 0.42 × log10(peak / 1000)` from 400 through 2,000 nits.
+Outside that range it is `1.2 × 1.111^log2(peak / 1000)`. After the inverse HLG OETF,
+all three scene-linear channels share the gain `peak × Y_scene^(gamma − 1)`, where
+`Y_scene = 0.2627R + 0.6780G + 0.0593B`. Black maps to zero.
 
 ### Input gain
 
@@ -182,13 +203,14 @@ Factors must be positive. An omitted side defaults to 1. To override one right i
 append `::hdr-gain=0.75` to its filename. Gain stays with the input when you swap sides.
 
 The original transfer and primaries are preserved. Channels clip at the maximum code
-for that transfer, corresponding to 10,000 nits for PQ white, 1,000 nits for HLG white
-and the configured reference white for SDR. Use `--sdr-white-nits` to raise SDR white
+for that transfer, corresponding to 10,000 nits for PQ white, the selected HLG peak
+for HLG white and the configured reference white for SDR. Use `--sdr-white-nits` to raise SDR white
 while preserving highlight detail.
 
 Gain 1 skips processing. For other values the converter builds a lookup table from the
 same transfer curves used for playback. HLG uses a scene-linear factor of
-`gain^(1/1.2)` so its display-linear light level scales by the requested amount.
+`gain^(1/gamma)` so its display-linear light level scales by the requested amount
+at the selected reference peak.
 
 ### HDR subtraction
 
@@ -215,7 +237,6 @@ Set `SDL34_SOURCE` to an SDL 3.4.20 source checkout when running `make check` to
 | Item | Notes |
 |------|--------|
 | Linux native output | HDR analysis and SDR preview work on Linux. Native HDR presentation requires Metal or Direct3D 11. |
-| Per-input mixed reference peaks (HLG) | Single `kHlgReferencePeakNits` (1000) for OOTF; no per-file override yet. |
 | HDR VMAF | Not implemented (libvmaf lacks HDR color metadata). PQ luminance PSNR/SSIM only. |
 | HDR vectorscope (F2) | Native BT.2020 Cb/Cr and B′/R′ signal plots implemented (`tests/test_hdr_vectorscope`, `tests/test_hdr_scope_channels`). Visual E2E on real HDR panels still required. |
 | Visual E2E on real HDR panels | Requires Win/mac hardware. |

@@ -110,12 +110,6 @@ void draw_graticule(std::vector<uint8_t>& rgb, const int width, const int height
   }
 }
 
-float hlg_scene_luminance_to_nits(const float y_scene) {
-  const float y_pos = std::max(y_scene, 0.0F);
-  const float gain = hdr_color::kHlgReferencePeakNits * std::pow(y_pos, hdr_color::kHlgSystemGamma - 1.0F);
-  return gain * y_scene;
-}
-
 void build_rel_x_to_plot_ox(const WaveformHorizon& horizon, const int plot_w, const int plot_x, std::vector<uint16_t>& rel_x_to_ox) {
   rel_x_to_ox.resize(static_cast<size_t>(std::max(0, horizon.w)));
   for (int rel = 0; rel < horizon.w; ++rel) {
@@ -142,7 +136,7 @@ struct PeakScanContext {
   int plot_w{0};
   AVColorTransferCharacteristic trc{AVCOL_TRC_UNSPECIFIED};
   const float* rgb_lut{nullptr};
-  float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
+  hdr_color::ReferenceLevels levels{};
   AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};
 };
 
@@ -173,7 +167,7 @@ void visit_row_luminance(const PeakScanContext& ctx, const int row_y, const Visi
       hlg_scene_luminance_batch(ctx.rgb_lut, row + x * 3, count, luminance);
       if (pass == LuminancePass::Trace) {
         for (int i = 0; i < count; ++i) {
-          luminance[i] = hlg_scene_luminance_to_nits(luminance[i]);
+          luminance[i] = ctx.levels.hlg.luminance_nits(luminance[i]);
         }
       }
       for (int i = 0; i < count; ++i) {
@@ -189,7 +183,7 @@ void visit_row_luminance(const PeakScanContext& ctx, const int row_y, const Visi
   } else {
     for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
       const uint16_t* pixel = row + x * 3;
-      const auto photometry = hdr_color::hdr_rgb48_pixel_photometry(pixel[0], pixel[1], pixel[2], ctx.trc, hdr_color::kHlgReferencePeakNits, ctx.sdr_white_nits, ctx.primaries);
+      const auto photometry = hdr_color::hdr_rgb48_pixel_photometry(pixel[0], pixel[1], pixel[2], ctx.trc, ctx.levels, ctx.primaries);
       visit(x, photometry.y_bt2020_nits);
     }
   }
@@ -269,12 +263,12 @@ int pq_spaced_plot_y_impl(const float nits, const int plot_y, const int plot_h, 
   return plot_y + static_cast<int>(std::lround((1.0F - pq) * static_cast<float>(plot_h - 1)));
 }
 
-float absolute_y_nits_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits) {
+float absolute_y_nits_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const hdr_color::ReferenceLevels levels) {
   if (const float* lut = hdr_color::hdr_rgb48_linearization_lut(trc)) {
     const float y = hdr_color::bt2020_photometric_luminance_nits(lut[r], lut[g], lut[b]);
-    return trc == AVCOL_TRC_ARIB_STD_B67 ? hlg_scene_luminance_to_nits(y) : y;
+    return trc == AVCOL_TRC_ARIB_STD_B67 ? levels.hlg.luminance_nits(y) : y;
   }
-  return hdr_color::hdr_rgb48_pixel_photometry(r, g, b, trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits).y_bt2020_nits;
+  return hdr_color::hdr_rgb48_pixel_photometry(r, g, b, trc, levels).y_bt2020_nits;
 }
 
 WaveformHorizon shared_waveform_horizon(const int frame_w, const int frame_h, const int roi_x, const int roi_y, const int roi_w, const int roi_h) {
@@ -349,7 +343,7 @@ int pq_plot_y_lut_max_graticule_error(const int plot_y, const int plot_h) {
 }
 
 void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, const ConversionFit fit, const int content_w, const int content_h, const int pane_width, const int pane_height,
-                          const AVColorTransferCharacteristic trc, std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out, const float sdr_white_nits, const hdr_scope::WaveformOptions& options) {
+                          const AVColorTransferCharacteristic trc, std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out, const hdr_color::ReferenceLevels levels, const hdr_scope::WaveformOptions& options) {
   rgb.assign(static_cast<size_t>(pane_width) * static_cast<size_t>(pane_height) * 3, 0);
   params_out = {0, 0, pane_width, pane_height};
   stats_out = {};
@@ -398,7 +392,7 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
   scan_ctx.plot_w = plot_w;
   scan_ctx.trc = trc;
   scan_ctx.rgb_lut = hdr_color::hdr_rgb48_linearization_lut(trc);
-  scan_ctx.sdr_white_nits = sdr_white_nits;
+  scan_ctx.levels = levels;
   scan_ctx.primaries = frame.color_primaries;
 
   const int slice_count = effective_waveform_row_slices(sample_h, bounds.x1 - bounds.x0);
@@ -428,7 +422,7 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
   // The HLG brightness curve is monotonic. Applying it only to the overall
   // and column maxima retains single-pixel peaks without a pow() per pixel.
   const bool hlg = trc == AVCOL_TRC_ARIB_STD_B67;
-  stats_out.peak_nits = hlg ? hlg_scene_luminance_to_nits(peaks.peak_luminance) : peaks.peak_luminance;
+  stats_out.peak_nits = hlg ? levels.hlg.luminance_nits(peaks.peak_luminance) : peaks.peak_luminance;
   stats_out.has_samples = true;
   stats_out.peak_rows.assign(plot_w, kNoPeak);
   const auto red = static_cast<uint8_t>(std::lround(255 * options.intensity));
@@ -436,7 +430,7 @@ void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, 
   const auto blue = static_cast<uint8_t>(std::lround(110 * options.intensity));
   for (int bin = 0; bin < plot_w; ++bin) {
     const float luminance = peaks.column_peak[static_cast<size_t>(bin)];
-    const float peak = hlg ? hlg_scene_luminance_to_nits(luminance) : luminance;
+    const float peak = hlg ? levels.hlg.luminance_nits(luminance) : luminance;
     if (peak <= 0.0F) {
       continue;
     }
@@ -465,7 +459,7 @@ HstackLayout hstack_layout(const int pane_width, const int pane_height) {
 
 bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w,
                                   const int right_content_h, const int roi_x, const int roi_y, const int roi_w, const int roi_h, const int pane_width, const int pane_height,
-                                  std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, const float sdr_white_nits,
+                                  std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, const hdr_color::ReferenceLevels levels,
                                   const hdr_scope::WaveformOptions& options) {
   if (left.format != AV_PIX_FMT_RGB48LE || right.format != AV_PIX_FMT_RGB48LE) {
     return false;
@@ -492,8 +486,8 @@ bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, con
   PanePlotParams left_params;
   PanePlotParams right_params;
 
-  raster_waveform_pane(left, horizon, fit, left_content_w, left_content_h, pane_width, pane_height, left_trc, left_pane, left_params, stats_out[0], sdr_white_nits, options);
-  raster_waveform_pane(right, horizon, fit, right_content_w, right_content_h, pane_width, pane_height, right_trc, right_pane, right_params, stats_out[1], sdr_white_nits, options);
+  raster_waveform_pane(left, horizon, fit, left_content_w, left_content_h, pane_width, pane_height, left_trc, left_pane, left_params, stats_out[0], levels, options);
+  raster_waveform_pane(right, horizon, fit, right_content_w, right_content_h, pane_width, pane_height, right_trc, right_pane, right_params, stats_out[1], levels, options);
 
   if (left_params.plot_w != right_params.plot_w || left_params.plot_h != right_params.plot_h) {
     return false;

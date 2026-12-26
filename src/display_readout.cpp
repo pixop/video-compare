@@ -38,13 +38,13 @@ std::array<int, 3> to_yuv(const AVFrame& frame, int r, int g, int b) {
   return {(y + 5000) / 10000, chroma(b, kb), chroma(r, kr)};
 }
 
-std::string pixel(const AVFrame& frame, int x, int y, float sdr_white_nits, hdr_color::HdrRgb48PixelPhotometry& photo) {
+std::string pixel(const AVFrame& frame, int x, int y, hdr_color::ReferenceLevels levels, hdr_color::HdrRgb48PixelPhotometry& photo) {
   if (frame.format != AV_PIX_FMT_RGB48LE) {
     return "n/a";
   }
   const auto* p = frame.data[0] + static_cast<ptrdiff_t>(y) * frame.linesize[0] + x * 6;
   const int r = AV_RL16(p), g = AV_RL16(p + 2), b = AV_RL16(p + 4);
-  photo = hdr_color::hdr_rgb48_pixel_photometry(r, g, b, frame.color_trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, frame.color_primaries);
+  photo = hdr_color::hdr_rgb48_pixel_photometry(r, g, b, frame.color_trc, levels, frame.color_primaries);
   if (!photo.valid) {
     return string_sprintf("RGB(%5d,%5d,%5d), YUV(n/a), n/a", r, g, b);
   }
@@ -54,15 +54,15 @@ std::string pixel(const AVFrame& frame, int x, int y, float sdr_white_nits, hdr_
 
 }  // namespace
 
-std::string hdr_pixels(const AVFrame* left, const AVFrame* right, int x, int y, const std::string& left_coord, const std::string& right_coord, float sdr_white_nits) {
+std::string hdr_pixels(const AVFrame* left, const AVFrame* right, int x, int y, const std::string& left_coord, const std::string& right_coord, hdr_color::ReferenceLevels levels) {
   hdr_color::HdrRgb48PixelPhotometry left_photo{}, right_photo{};
   std::string line = "Left:  " + left_coord;
   if (left) {
-    line += ", " + pixel(*left, x, y, sdr_white_nits, left_photo);
+    line += ", " + pixel(*left, x, y, levels, left_photo);
   }
   line += " - Right: " + right_coord;
   if (right) {
-    line += ", " + pixel(*right, x, y, sdr_white_nits, right_photo);
+    line += ", " + pixel(*right, x, y, levels, right_photo);
   }
   if (left_photo.valid && right_photo.valid) {
     line += string_sprintf("  ΔY(%+.2f nits)", left_photo.y_bt2020_nits - right_photo.y_bt2020_nits);

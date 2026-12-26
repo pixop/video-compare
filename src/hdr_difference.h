@@ -19,16 +19,16 @@ struct Settings {
   difference_view::Mode mode{difference_view::Mode::LegacyAbs};
   bool luminance_only{false};
   float white_delta_nits{kWhiteDeltaNits};
-  float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
+  hdr_color::ReferenceLevels levels{};
   AVColorPrimaries left_primaries{AVCOL_PRI_UNSPECIFIED};
   AVColorPrimaries right_primaries{AVCOL_PRI_UNSPECIFIED};
 };
 
 // Estimate P99 over a bounded sample of the whole frame, independent of split position.
 float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, AVColorTransferCharacteristic left_trc,
-                                AVColorTransferCharacteristic right_trc, bool luminance_only, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+                                AVColorTransferCharacteristic right_trc, bool luminance_only, hdr_color::ReferenceLevels levels = {});
 
-Settings settings_for_frames(const AVFrame& left, const AVFrame& right, difference_view::Mode mode, bool luma_only, float sdr_white_nits);
+Settings settings_for_frames(const AVFrame& left, const AVFrame& right, difference_view::Mode mode, bool luma_only, hdr_color::ReferenceLevels levels);
 
 // Convert full-range RGB48 pairs into a diagnostic RGBA16F scRGB row.
 // Output channels visualize BT.2020 component differences, not a reconstructed

@@ -78,8 +78,8 @@ float ssim_block(const float* left_plane, const float* right_plane, const int wi
 
 }  // namespace
 
-float pq_encoded_luminance_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits, const AVColorPrimaries primaries) {
-  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(r, g, b, trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, primaries);
+float pq_encoded_luminance_from_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const hdr_color::ReferenceLevels levels, const AVColorPrimaries primaries) {
+  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(r, g, b, trc, levels, primaries);
   if (!photo.valid) {
     return 0.0F;
   }
@@ -99,7 +99,7 @@ MetricSampleGrid choose_sample_grid(const int width, const int height) {
   return grid;
 }
 
-bool build_pq_luminance_plane(const AVFrame& frame, const int crop_width, const int crop_height, const MetricSampleGrid& grid, std::vector<float>& plane, const float sdr_white_nits) {
+bool build_pq_luminance_plane(const AVFrame& frame, const int crop_width, const int crop_height, const MetricSampleGrid& grid, std::vector<float>& plane, const hdr_color::ReferenceLevels levels) {
   if (frame.format != AV_PIX_FMT_RGB48LE || crop_width <= 0 || crop_height <= 0 || grid.out_width <= 0 || grid.out_height <= 0) {
     return false;
   }
@@ -120,7 +120,7 @@ bool build_pq_luminance_plane(const AVFrame& frame, const int crop_width, const 
       const int sx = std::min(crop_width - 1, ox * grid.stride_x);
       const uint16_t* px = row + sx * 3;
       plane[static_cast<size_t>(oy) * static_cast<size_t>(grid.out_width) + static_cast<size_t>(ox)] =
-          pq_encoded_luminance_from_rgb48(px[0], px[1], px[2], trc, sdr_white_nits, frame.color_primaries);
+          pq_encoded_luminance_from_rgb48(px[0], px[1], px[2], trc, levels, frame.color_primaries);
     }
   }
   return true;
@@ -171,7 +171,7 @@ std::string pq_luminance_ssim(const float* left, const float* right, const int w
   return std::string(buf);
 }
 
-PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame& right, const int crop_width, const int crop_height, const float sdr_white_nits) {
+PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame& right, const int crop_width, const int crop_height, const hdr_color::ReferenceLevels levels) {
   PqLuminanceCompareResult result;
 
   if (left.format != AV_PIX_FMT_RGB48LE || right.format != AV_PIX_FMT_RGB48LE) {
@@ -191,7 +191,7 @@ PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame&
 
   std::vector<float> left_plane;
   std::vector<float> right_plane;
-  if (!build_pq_luminance_plane(left, crop_width, crop_height, grid, left_plane, sdr_white_nits) || !build_pq_luminance_plane(right, crop_width, crop_height, grid, right_plane, sdr_white_nits)) {
+  if (!build_pq_luminance_plane(left, crop_width, crop_height, grid, left_plane, levels) || !build_pq_luminance_plane(right, crop_width, crop_height, grid, right_plane, levels)) {
     result.error = "could not build PQ luminance planes";
     return result;
   }

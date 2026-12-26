@@ -89,10 +89,10 @@ struct Input {
   const float* lut;
   const std::array<float, 9>* to_bt2020;
   bool hlg;
-  float white_nits;
+  hdr_color::ReferenceLevels levels;
 
-  Input(const AVFrame& frame, float sdr_white)
-      : lut(hdr_color::hdr_rgb48_linearization_lut(frame.color_trc)), to_bt2020(nullptr), hlg(frame.color_trc == AVCOL_TRC_ARIB_STD_B67), white_nits(sdr_white) {
+  Input(const AVFrame& frame, hdr_color::ReferenceLevels levels)
+      : lut(hdr_color::hdr_rgb48_linearization_lut(frame.color_trc)), to_bt2020(nullptr), hlg(frame.color_trc == AVCOL_TRC_ARIB_STD_B67), levels(levels) {
     if (!lut) {
       if (!hdr_color::is_sdr_comparison_transfer(frame.color_trc)) {
         throw std::invalid_argument("Unsupported transfer for HDR preview");
@@ -117,15 +117,14 @@ void video_row(const uint16_t* src, uint32_t* dst, int width, const Input& input
     }
     if (input.to_bt2020) {
       for (int i = 0; i < count; ++i) {
-        const auto nits = hdr_color::mat3_mul(*input.to_bt2020, {r[i] * input.white_nits, g[i] * input.white_nits, b[i] * input.white_nits});
+        const auto nits = hdr_color::mat3_mul(*input.to_bt2020, {r[i] * input.levels.sdr_white_nits, g[i] * input.levels.sdr_white_nits, b[i] * input.levels.sdr_white_nits});
         r[i] = nits[0];
         g[i] = nits[1];
         b[i] = nits[2];
       }
     } else if (input.hlg) {
       for (int i = 0; i < count; ++i) {
-        const float scene_y = hdr_color::kBt2020LumaCoeffR * r[i] + hdr_color::kBt2020LumaCoeffG * g[i] + hdr_color::kBt2020LumaCoeffB * b[i];
-        const float gain = hdr_color::kHlgReferencePeakNits * std::pow(scene_y, hdr_color::kHlgSystemGamma - 1.0F);
+        const float gain = input.levels.hlg.rgb_gain(r[i], g[i], b[i]);
         r[i] *= gain;
         g[i] *= gain;
         b[i] *= gain;
@@ -185,10 +184,10 @@ void convert(const AVFrame& left, const AVFrame& right, const SDL_Rect& roi, int
   const auto output = packer(settings.format);
   // Fold exposure into the fixed 100-nit midpoint once per upload.
   const float white = 100.0F * std::exp2(-settings.exposure_ev);
-  const Input read_left(left, settings.sdr_white_nits), read_right(right, settings.sdr_white_nits);
+  const Input read_left(left, settings.levels), read_right(right, settings.levels);
   const int right_width = roi.w - left_width;
   const bool difference = settings.difference && right_width > 0;
-  const auto diff = difference ? hdr_difference::settings_for_frames(left, right, settings.diff_mode, settings.luma_only, settings.sdr_white_nits) : hdr_difference::Settings{};
+  const auto diff = difference ? hdr_difference::settings_for_frames(left, right, settings.diff_mode, settings.luma_only, settings.levels) : hdr_difference::Settings{};
   workers.run_dynamic(
       roi.h,
       [&](int start, int end) {

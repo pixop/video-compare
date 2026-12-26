@@ -53,6 +53,11 @@ void test_hlg() {
   const float expected = 10.0F * std::pow(1.0F / 12.0F, 1.2F);
   check(std::abs(int(output[0]) - int(hdr_color::float_to_fp16(expected))) <= 2 && output[0] == output[1] && output[1] == output[2] && output[3] == 0x3c00,
         "HLG reference-display luminance difference");
+
+  const hdr_color::ReferenceLevels levels{100, hdr_color::HlgReference(600)};
+  hdr_difference::write_row(left.data(), right.data(), output.data(), 1, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_SMPTE2084, {Mode::LegacyAbs, true, 100, levels});
+  const float at_600 = 6.0F * std::pow(1.0F / 12.0F, 1.106824F);
+  check(std::abs(int(output[0]) - int(hdr_color::float_to_fp16(at_600))) <= 2, "HLG peak in fixed-gain subtraction");
 }
 void test_cycle_and_mapping() {
   const auto pq = AVCOL_TRC_SMPTE2084;
@@ -103,7 +108,7 @@ void test_sdr_against_pq() {
   std::array<uint16_t, 4> result{};
   const auto check_at = [&](float white) {
     hdr_difference::write_row(sdr.data(), pq.data(), result.data(), 1, AVCOL_TRC_BT709, AVCOL_TRC_SMPTE2084,
-                              {Mode::LegacyAbs, true, 100.0F, white});
+                              {Mode::LegacyAbs, true, 100.0F, {white}});
     return result[0];
   };
   check(check_at(203.0F) < hdr_color::float_to_fp16(0.001F), "203-nit SDR midgray matches PQ 38.46 nits");
@@ -115,7 +120,7 @@ void test_sd_different_primaries() {
   const std::array<uint16_t, 3> red{{65535, 0, 0}};
   std::array<uint16_t, 4> out{};
   hdr_difference::write_row(red.data(), red.data(), out.data(), 1, AVCOL_TRC_SMPTE170M, AVCOL_TRC_SMPTE170M,
-                            {Mode::LegacyAbs, false, 100.0F, 100.0F, AVCOL_PRI_BT470BG, AVCOL_PRI_SMPTE170M});
+                            {Mode::LegacyAbs, false, 100.0F, {}, AVCOL_PRI_BT470BG, AVCOL_PRI_SMPTE170M});
   check(out[0] > hdr_color::float_to_fp16(.05F) && out[0] < hdr_color::float_to_fp16(.07F), "same SD code values in different gamuts must not be shortcut to black");
 }
 
@@ -133,6 +138,11 @@ void test_adaptive_scale() {
   const auto pq = AVCOL_TRC_SMPTE2084;
   check(std::fabs(hdr_difference::estimate_white_delta_nits(l, r, pq, pq, true) - 8.0F) < 0.1F, "P99 should ignore one bright outlier");
   check(hdr_difference::estimate_white_delta_nits(r, r, pq, pq, false) == 1.0F, "adaptive gain has a stable floor");
+  left.fill(49151);
+  l.color_trc = AVCOL_TRC_ARIB_STD_B67;
+  r.color_trc = pq;
+  const auto settings = hdr_difference::settings_for_frames(l, r, Mode::AbsLinear, true, {100, hdr_color::HlgReference(600)});
+  check(std::fabs(settings.white_delta_nits - 137.946F) < 0.01F, "HLG peak in adaptive subtraction");
 }
 }  // namespace
 

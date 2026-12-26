@@ -67,7 +67,7 @@ void PngSaver::save_native_color(const AVFrame* frame, const std::string& filena
   save_with_ffmpeg(frame, filename, true);
 }
 
-AVFrame* PngSaver::concatenate_as_pq(const AVFrame& left, const AVFrame& right, const float sdr_white_nits) {
+AVFrame* PngSaver::concatenate_as_pq(const AVFrame& left, const AVFrame& right, const hdr_color::ReferenceLevels levels) {
   if (!is_supported_native_color(left) || !is_supported_native_color(right) ||
       !left.data[0] || !right.data[0] || left.width <= 0 || right.width <= 0 ||
       left.height <= 0 || left.height != right.height || left.width > std::numeric_limits<int>::max() - right.width) {
@@ -101,8 +101,7 @@ AVFrame* PngSaver::concatenate_as_pq(const AVFrame& left, const AVFrame& right, 
         continue;
       }
       for (int x = 0; x < pane.width; ++x, in += bytes_per_pixel, out += bytes_per_pixel) {
-        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(AV_RL16(in), AV_RL16(in + 2), AV_RL16(in + 4), pane.color_trc,
-                                                                          hdr_color::kHlgReferencePeakNits, sdr_white_nits, pane.color_primaries);
+        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(AV_RL16(in), AV_RL16(in + 2), AV_RL16(in + 4), pane.color_trc, levels, pane.color_primaries);
         const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
         AV_WL16(out, pq[0]);
         AV_WL16(out + 2, pq[1]);

@@ -253,7 +253,7 @@ int test_waveform_range() {
   PanePlotParams plot;
   for (const float intensity : {1.0F, 0.5F, 0.0F}) {
     options.intensity = intensity;
-    raster_waveform_pane(*frame.frame, horizon, ConversionFit::Stretch, 16, 600, 16, 240, AVCOL_TRC_SMPTE2084, rgb, plot, stats, 100, options);
+    raster_waveform_pane(*frame.frame, horizon, ConversionFit::Stretch, 16, 600, 16, 240, AVCOL_TRC_SMPTE2084, rgb, plot, stats, {}, options);
     const int y = pq_spaced_plot_y(203, 0, 240, 1000);
     const auto pixel = [&](int x, int row, int channel) { return rgb[(row * 16 + x) * 3 + channel]; };
     if (stats.peak_nits < 1099 || stats.peak_rows[7] != kPeakAboveRange || pixel(7, 0, 0) != 255 || pixel(7, 0, 1) != 115 || pixel(0, 0, 0) != 0) {
@@ -477,7 +477,7 @@ int test_sdr_pane_nits() {
   std::array<hdr_luminance_waveform::PaneStats, 2> stats;
   const auto render = [&](const float white) {
     return hdr_luminance_waveform::build_hstack_waveform_bitmap(*sdr.frame, *pq.frame, ConversionFit::Stretch, 32, 32, 32, 32,
-                                                                0, 0, 32, 32, 128, 256, rgb, layout, stats, white);
+                                                                0, 0, 32, 32, 128, 256, rgb, layout, stats, {white});
   };
   if (!render(203.0F) || std::lround(stats[0].peak_nits) != 38 || std::lround(stats[1].peak_nits) != 38) {
     return fail("SDR/PQ waveform must share the selected 203-nit reference");

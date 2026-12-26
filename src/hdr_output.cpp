@@ -130,7 +130,7 @@ std::string format_hdr_headroom(float headroom) {
   return headroom > 0.0F ? string_sprintf("%.1f× SDR white", headroom) : "unavailable";
 }
 
-std::string format_display_state(const NativeHdrStatus& status, const Options& options, float left_gain, float right_gain, float sdr_white_nits) {
+std::string format_display_state(const NativeHdrStatus& status, const Options& options, float left_gain, float right_gain, hdr_color::ReferenceLevels levels) {
   std::string state;
   if (status.use_native_texture(options.mode)) {
     state = "hdr_output=native headroom=";
@@ -142,7 +142,7 @@ std::string format_display_state(const NativeHdrStatus& status, const Options& o
   } else {
     state = string_sprintf("hdr_output=sdr exposure=%.7gEV", options.exposure_ev);
   }
-  return state + string_sprintf(" gain_left=%.7g gain_right=%.7g sdr_white=%.0f", left_gain, right_gain, sdr_white_nits);
+  return state + string_sprintf(" gain_left=%.7g gain_right=%.7g sdr_white=%.0f hlg_peak=%.0f hlg_gamma=%.6g", left_gain, right_gain, levels.sdr_white_nits, levels.hlg.peak_nits(), levels.hlg.system_gamma());
 }
 
 }  // namespace hdr_output
