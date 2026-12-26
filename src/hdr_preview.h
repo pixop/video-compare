@@ -13,7 +13,7 @@ SDL_PixelFormat texture_format(const SDL_PixelFormat* supported, bool linear_ren
 struct Settings {
   SDL_PixelFormat format{SDL_PIXELFORMAT_ARGB8888};
   float exposure_ev{0.0F};
-  hdr_color::ReferenceLevels levels{};
+  hdr_color::ReferencePair levels{};
   bool difference{false};
   difference_view::Mode diff_mode{difference_view::Mode::LegacyAbs};
   bool luma_only{false};

@@ -171,7 +171,7 @@ std::string pq_luminance_ssim(const float* left, const float* right, const int w
   return std::string(buf);
 }
 
-PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame& right, const int crop_width, const int crop_height, const hdr_color::ReferenceLevels levels) {
+PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame& right, const int crop_width, const int crop_height, const hdr_color::ReferencePair levels) {
   PqLuminanceCompareResult result;
 
   if (left.format != AV_PIX_FMT_RGB48LE || right.format != AV_PIX_FMT_RGB48LE) {
@@ -191,7 +191,7 @@ PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame&
 
   std::vector<float> left_plane;
   std::vector<float> right_plane;
-  if (!build_pq_luminance_plane(left, crop_width, crop_height, grid, left_plane, levels) || !build_pq_luminance_plane(right, crop_width, crop_height, grid, right_plane, levels)) {
+  if (!build_pq_luminance_plane(left, crop_width, crop_height, grid, left_plane, levels.left) || !build_pq_luminance_plane(right, crop_width, crop_height, grid, right_plane, levels.right)) {
     result.error = "could not build PQ luminance planes";
     return result;
   }

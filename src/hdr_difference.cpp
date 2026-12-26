@@ -13,8 +13,8 @@ namespace hdr_difference {
 namespace {
 using difference_view::Mode;
 
-bool same_pixel(const uint16_t* left, const uint16_t* right, const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc) {
-  return left_trc == right_trc && left[0] == right[0] && left[1] == right[1] && left[2] == right[2];
+bool same_pixel(const uint16_t* left, const uint16_t* right) {
+  return left[0] == right[0] && left[1] == right[1] && left[2] == right[2];
 }
 
 // Resolve the transfer tables before walking a row or the P99 sampling grid.
@@ -61,11 +61,12 @@ void write_mapped_row(const uint16_t* left, const uint16_t* right, uint16_t* out
     return hdr_color::float_to_fp16(mode == Mode::AbsSqrt ? std::sqrt(magnitude) : magnitude);
   };
 
-  const LinearReader read_left{left_trc, settings.left_primaries, settings.levels};
-  const LinearReader read_right{right_trc, settings.right_primaries, settings.levels};
+  const LinearReader read_left{left_trc, settings.left_primaries, settings.levels.left};
+  const LinearReader read_right{right_trc, settings.right_primaries, settings.levels.right};
+  const bool same_encoding = left_trc == right_trc && settings.left_primaries == settings.right_primaries && settings.levels.match_for(left_trc);
   for (int x = 0; x < pixels; ++x, left += 3, right += 3, output += 4) {
     output[3] = opaque;
-    if (settings.left_primaries == settings.right_primaries && same_pixel(left, right, left_trc, right_trc)) {
+    if (same_encoding && same_pixel(left, right)) {
       output[0] = output[1] = output[2] = zero_delta;
       continue;
     }
@@ -82,7 +83,7 @@ void write_mapped_row(const uint16_t* left, const uint16_t* right, uint16_t* out
 }  // namespace
 
 float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const AVColorTransferCharacteristic left_trc,
-                                const AVColorTransferCharacteristic right_trc, const bool luminance_only, const hdr_color::ReferenceLevels levels) {
+                                const AVColorTransferCharacteristic right_trc, const bool luminance_only, const hdr_color::ReferencePair levels) {
   constexpr float min_delta_nits = 1.0F;
   constexpr int sample_cols = 256;
   constexpr int sample_rows = 144;
@@ -96,8 +97,9 @@ float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const
   for (int i = 0; i < cols; ++i) {
     x_offsets[i] = static_cast<int>((static_cast<int64_t>(2 * i + 1) * left.width) / (2 * cols)) * 3;
   }
-  const LinearReader read_left{left_trc, left.color_primaries, levels};
-  const LinearReader read_right{right_trc, right.color_primaries, levels};
+  const LinearReader read_left{left_trc, left.color_primaries, levels.left};
+  const LinearReader read_right{right_trc, right.color_primaries, levels.right};
+  const bool same_encoding = left_trc == right_trc && left.color_primaries == right.color_primaries && levels.match_for(left_trc);
   std::vector<float> magnitudes;
   magnitudes.reserve(static_cast<size_t>(cols) * rows);
   for (int j = 0; j < rows; ++j) {
@@ -107,7 +109,7 @@ float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const
     for (int i = 0; i < cols; ++i) {
       const auto* lp = l + x_offsets[i];
       const auto* rp = r + x_offsets[i];
-      if (left.color_primaries == right.color_primaries && same_pixel(lp, rp, left_trc, right_trc)) {
+      if (same_encoding && same_pixel(lp, rp)) {
         magnitudes.push_back(0.0F);
         continue;
       }
@@ -120,7 +122,7 @@ float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const
   return std::max(min_delta_nits, *p99);
 }
 
-Settings settings_for_frames(const AVFrame& left, const AVFrame& right, difference_view::Mode mode, bool luma_only, hdr_color::ReferenceLevels levels) {
+Settings settings_for_frames(const AVFrame& left, const AVFrame& right, difference_view::Mode mode, bool luma_only, hdr_color::ReferencePair levels) {
   return {
       mode,
       luma_only,

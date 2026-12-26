@@ -54,15 +54,15 @@ std::string pixel(const AVFrame& frame, int x, int y, hdr_color::ReferenceLevels
 
 }  // namespace
 
-std::string hdr_pixels(const AVFrame* left, const AVFrame* right, int x, int y, const std::string& left_coord, const std::string& right_coord, hdr_color::ReferenceLevels levels) {
+std::string hdr_pixels(const AVFrame* left, const AVFrame* right, int x, int y, const std::string& left_coord, const std::string& right_coord, hdr_color::ReferencePair levels) {
   hdr_color::HdrRgb48PixelPhotometry left_photo{}, right_photo{};
   std::string line = "Left:  " + left_coord;
   if (left) {
-    line += ", " + pixel(*left, x, y, levels, left_photo);
+    line += ", " + pixel(*left, x, y, levels.left, left_photo);
   }
   line += " - Right: " + right_coord;
   if (right) {
-    line += ", " + pixel(*right, x, y, levels, right_photo);
+    line += ", " + pixel(*right, x, y, levels.right, right_photo);
   }
   if (left_photo.valid && right_photo.valid) {
     line += string_sprintf("  ΔY(%+.2f nits)", left_photo.y_bt2020_nits - right_photo.y_bt2020_nits);

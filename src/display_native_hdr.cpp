@@ -61,7 +61,7 @@ AVFrame* Display::capture_native_hdr_screenshot() {
 }
 
 void Display::upload_hdr_preview(const AVFrame& left, const AVFrame& right, const SDL_Rect& left_roi, const SDL_Rect& right_roi, const SDL_Rect& right_destination) {
-  const hdr_preview::Settings settings{video_texture_->format, hdr_options_.exposure_ev, hdr_levels_, subtraction_mode_, diff_mode_, diff_luma_only_};
+  const hdr_preview::Settings settings{video_texture_->format, hdr_options_.exposure_ev, displayed_hdr_levels(), subtraction_mode_, diff_mode_, diff_luma_only_};
   const bool staged = hdr_native_upload_staging::roi_tight_staging_enabled();
   const auto upload = [&](const SDL_Rect& roi, const SDL_Rect& destination, int left_width) {
     const auto write = [&](uint32_t* pixels, int pitch) { hdr_preview::convert(left, right, roi, left_width, pixels, pitch, settings, row_workers_); };
@@ -93,7 +93,7 @@ void Display::upload_native_hdr_video(const AVFrame& left, const AVFrame& right,
   const bool tight_roi = hdr_native_upload_staging::roi_tight_staging_enabled();
   hdr_native_fp16_upload::UploadContext ctx;
   ctx.scrgb_content_white_nits = scrgb_content_white_nits_;
-  ctx.levels = hdr_levels_;
+  ctx.levels = displayed_hdr_levels();
   ctx.diff_mode = diff_mode_;
   ctx.diff_luma_only = diff_luma_only_;
   ctx.sdr_lut = &sdr_hdr_upload_lut_;
@@ -113,19 +113,19 @@ void Display::upload_native_hdr_video(const AVFrame& left, const AVFrame& right,
     return;
   }
 
-  const auto upload_region = [&](const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& destination, const AVFrame* subtract_from) {
-    const auto write = [&](uint16_t* pixels, int pitch) { hdr_native_fp16_upload::convert_hdr_region(frame, pixels, pitch, roi, true, ctx, subtract_from); };
+  const auto upload_region = [&](const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& destination, const AVFrame* subtract_from, hdr_native_fp16_upload::Pane pane) {
+    const auto write = [&](uint16_t* pixels, int pitch) { hdr_native_fp16_upload::convert_hdr_region(frame, pixels, pitch, roi, true, ctx, subtract_from, pane); };
     if (!tight_roi && hdr_output::try_write_texture<uint16_t>(video_texture_, destination, write)) {
       return;
     }
-    const auto prepared = hdr_native_fp16_upload::prepare_texture_upload(hdr_staging_, video_width_, video_height_, frame, roi, destination, tight_roi, ctx, subtract_from);
+    const auto prepared = hdr_native_fp16_upload::prepare_texture_upload(hdr_staging_, video_width_, video_height_, frame, roi, destination, tight_roi, ctx, subtract_from, pane);
     update_texture(&prepared.sdl.destination, prepared.sdl.pixels, prepared.sdl.pitch_bytes, subtract_from ? "update (native HDR difference)" : "update (native HDR scRGB)");
   };
   if (left_roi.w > 0) {
-    upload_region(left, left_roi, left_roi, nullptr);
+    upload_region(left, left_roi, left_roi, nullptr, hdr_native_fp16_upload::Pane::Left);
   }
   if (right_roi.w > 0) {
-    upload_region(right, right_roi, right_destination, subtraction_mode_ ? &left : nullptr);
+    upload_region(right, right_roi, right_destination, subtraction_mode_ ? &left : nullptr, hdr_native_fp16_upload::Pane::Right);
   }
 }
 
@@ -160,7 +160,7 @@ void Display::print_native_hdr_metrics(const AVFrame* left_frame, const AVFrame*
     } else {
       const int crop_width = effective_roi_left.w;
       const int crop_height = effective_roi_left.h;
-      const hdr_luminance_metrics::PqLuminanceCompareResult metrics = hdr_luminance_metrics::compare_rgb48_crops(*left_crop, *right_crop, crop_width, crop_height, hdr_levels_);
+      const hdr_luminance_metrics::PqLuminanceCompareResult metrics = hdr_luminance_metrics::compare_rgb48_crops(*left_crop, *right_crop, crop_width, crop_height, displayed_hdr_levels());
 
       if (!metrics.ok) {
         std::cerr << "PQ luminance metrics: " << metrics.error << std::endl;

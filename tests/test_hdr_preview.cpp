@@ -53,8 +53,8 @@ int encode(double v, int peak) {
 
 // Scalar reference: apply exposure first, then fit each channel into
 // the display gamut by finding the shortest distance to a boundary.
-std::array<double, 3> reference(const uint16_t* p, const AVFrame& frame, const hdr_preview::Settings& settings) {
-  const auto photo = hdr_color::hdr_rgb48_pixel_photometry(p[0], p[1], p[2], frame.color_trc, settings.levels, frame.color_primaries);
+std::array<double, 3> reference(const uint16_t* p, const AVFrame& frame, const hdr_preview::Settings& settings, hdr_color::ReferenceLevels levels) {
+  const auto photo = hdr_color::hdr_rgb48_pixel_photometry(p[0], p[1], p[2], frame.color_trc, levels, frame.color_primaries);
   const double ev = std::exp2(static_cast<double>(settings.exposure_ev));
   const double y = ev * photo.y_bt2020_nits;
   const double gray = y / (100 + y);
@@ -87,7 +87,7 @@ void check_video(RowWorkers& workers, hdr_color::HlgReference hlg) {
   const auto original_left = left.data, original_right = right.data;
   std::vector<uint32_t> pixels(pitch * roi.h, 123);
   hdr_preview::Settings settings;
-  settings.levels = {203, hlg};
+  settings.levels.right = {203, hlg};
   const std::pair<AVColorTransferCharacteristic, AVColorPrimaries> tags[] = {
       {AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020}, {AVCOL_TRC_BT709, AVCOL_PRI_BT709}, {AVCOL_TRC_SMPTE170M, AVCOL_PRI_SMPTE170M},
       {AVCOL_TRC_GAMMA28, AVCOL_PRI_BT470BG}, {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_BT709}};
@@ -109,7 +109,7 @@ void check_video(RowWorkers& workers, hdr_color::HlgReference hlg) {
               continue;
             }
             auto& src = i < split ? left : right;
-            const auto ref = reference(src.at(roi.x + i, roi.y + row), src.frame, settings);
+            const auto ref = reference(src.at(roi.x + i, roi.y + row), src.frame, settings, i < split ? settings.levels.left : settings.levels.right);
             const int actual[] = {int((v & fmt->Rmask) >> fmt->Rshift), int((v & fmt->Gmask) >> fmt->Gshift), int((v & fmt->Bmask) >> fmt->Bshift)};
             check((v & fmt->Amask) == fmt->Amask, "preview alpha");
             for (int c = 0; c < 3; ++c) {

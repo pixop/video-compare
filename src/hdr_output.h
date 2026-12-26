@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace hdr_output {
 
@@ -15,6 +16,11 @@ constexpr const char* kPreviewMessage = "[OUTPUT] HDR analysis active (tone-mapp
 struct Options {
   Mode mode{Mode::Auto};
   float exposure_ev{0.0F};
+};
+
+struct Inputs {
+  hdr_color::InputSettings left;
+  std::vector<hdr_color::InputSettings> right;
 };
 
 struct NativeHdrStatus {
@@ -84,6 +90,6 @@ NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Wind
 void require_viable_native_hdr_output(const NativeHdrStatus& status);
 std::string format_native_hdr_output(const NativeHdrStatus& status, const NativeHdrStatus* previous = nullptr);
 std::string format_hdr_headroom(float headroom);
-std::string format_display_state(const NativeHdrStatus& status, const Options& options, float left_gain, float right_gain, hdr_color::ReferenceLevels levels);
+std::string format_display_state(const NativeHdrStatus& status, const Options& options, const hdr_color::InputSettings& left, const hdr_color::InputSettings& right);
 
 }  // namespace hdr_output

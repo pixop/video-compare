@@ -94,7 +94,7 @@ bool check_readback(SDL_Renderer* renderer) {
   return SDL_SetRenderTarget(renderer, nullptr);
 }
 
-bool check_hlg_split() {
+bool check_reference_levels() {
   // Measure both sides of the actual upload path in scRGB at 75% HLG.
   std::array<uint16_t, 6> input{};
   input.fill(49151);
@@ -109,13 +109,34 @@ bool check_hlg_split() {
   RowWorkers workers(1);
   hdr_native_fp16_upload::UploadContext ctx;
   ctx.row_workers = &workers;
-  ctx.levels.hlg = hdr_color::HlgReference(600);
-  std::array<uint16_t, 8> output{};
-  hdr_native_fp16_upload::convert_split(frame, frame, 1, output.data(), sizeof(output), ctx, false);
-  for (int i : {0, 1, 2, 4, 5, 6}) {
-    const float nits = hdr_color::scrgb_half_to_float(output[i]) * ctx.scrgb_content_white_nits;
-    if (std::abs(nits - 137.946F) > 0.15F) {
-      std::fprintf(stderr, "FAIL HLG split at 600 nits, got %g nits\n", nits);
+  ctx.levels = {{100, hdr_color::HlgReference(600)}, {203}};
+  hdr_color::SdrUploadLut lut;
+  ctx.sdr_lut = &lut;
+  const auto check_split = [&](float left, float right) {
+    std::array<uint16_t, 8> output{};
+    hdr_native_fp16_upload::convert_split(frame, frame, 1, output.data(), sizeof(output), ctx, false);
+    for (int i : {0, 1, 2, 4, 5, 6}) {
+      const float nits = hdr_color::scrgb_half_to_float(output[i]) * ctx.scrgb_content_white_nits;
+      if (std::abs(nits - (i < 4 ? left : right)) > 0.15F) {
+        std::fprintf(stderr, "FAIL split reference at channel %d, got %g nits\n", i, nits);
+        return false;
+      }
+    }
+    // A one-sided texture update must agree with the full split, including tight staging.
+    hdr_native_fp16_upload::StagingBuffer staging;
+    const auto region = hdr_native_fp16_upload::stage_region(staging, 2, 1, frame, {1, 0, 1, 1}, true, ctx, nullptr, hdr_native_fp16_upload::Pane::Right);
+    return std::equal(output.begin() + 4, output.end(), region.upload_pixels);
+  };
+  if (!check_split(137.946F, 203.147F)) {
+    return false;
+  }
+  input.fill(65535);
+  frame.color_trc = AVCOL_TRC_BT709;
+  frame.color_primaries = AVCOL_PRI_BT709;
+  // Both converters retain pointers into the same cache until the rows finish.
+  for (float white : {203.0F, 100.0F, 80.0F, 203.0F}) {
+    ctx.levels.right.sdr_white_nits = white;
+    if (!check_split(100, white)) {
       return false;
     }
   }
@@ -222,7 +243,7 @@ int main() {
       return EXIT_FAILURE;
     }
   }
-  if (hdr_output::native_video_color_scale(0.0F) != 1.0F || !check_hlg_split()) {
+  if (hdr_output::native_video_color_scale(0.0F) != 1.0F || !check_reference_levels()) {
     return EXIT_FAILURE;
   }
   const bool timed = std::getenv("HDR_UPLOAD_BENCH") != nullptr;

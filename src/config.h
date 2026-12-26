@@ -65,7 +65,7 @@ struct InputVideo {
   ToneMapAlgorithm tone_map_algorithm{ToneMapAlgorithm::Clip};
   unsigned peak_luminance_nits{UNSET_PEAK_LUMINANCE};  // [cd / m^2]
   float boost_tone{1};
-  float hdr_gain{1.0F};
+  hdr_color::InputSettings hdr;
 };
 
 struct VideoCompareConfig {
@@ -78,7 +78,6 @@ struct VideoCompareConfig {
   bool native_hdr{false};  // --hdr input processing and analysis, independent of presentation.
   hdr_output::Options hdr_output;
   float hdr_text_boost{overlay::kDefaultHdrTextBoost};
-  hdr_color::ReferenceLevels hdr_levels;
   bool fast_input_alignment{false};
   bool bilinear_texture_filtering{false};
   bool disable_auto_filters{false};

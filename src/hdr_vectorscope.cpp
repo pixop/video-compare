@@ -411,16 +411,16 @@ void release_vectorscope_row_workers() {
 }
 
 void compute_vectorscope_data(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w, const int right_content_h,
-                              const int roi_x, const int roi_y, const int roi_w, const int roi_h, VectorscopeData& out, const float sdr_white_nits, ScopeColorMode mode) {
+                              const int roi_x, const int roi_y, const int roi_w, const int roi_h, VectorscopeData& out, const hdr_color::ReferencePair levels, ScopeColorMode mode) {
   out.rgb_axes = mode == ScopeColorMode::Rgb;
-  const auto scan = [&](const AVFrame& frame, int content_w, int content_h, PaneVectorscope& pane) {
+  const auto scan = [&](const AVFrame& frame, int content_w, int content_h, PaneVectorscope& pane, float sdr_white_nits) {
     qualify_pane(frame, pane);
     const auto horizon = shared_waveform_horizon(frame.width, frame.height, roi_x, roi_y, roi_w, roi_h);
     const auto bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
     accumulate_bounds_row_scan(frame, sdr_white_nits, bounds, pane, 0, out.rgb_axes);
   };
-  scan(left, left_content_w, left_content_h, out.left);
-  scan(right, right_content_w, right_content_h, out.right);
+  scan(left, left_content_w, left_content_h, out.left, levels.left.sdr_white_nits);
+  scan(right, right_content_w, right_content_h, out.right, levels.right.sdr_white_nits);
 }
 
 }  // namespace hdr_vectorscope

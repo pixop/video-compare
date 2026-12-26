@@ -67,7 +67,7 @@ void PngSaver::save_native_color(const AVFrame* frame, const std::string& filena
   save_with_ffmpeg(frame, filename, true);
 }
 
-AVFrame* PngSaver::concatenate_as_pq(const AVFrame& left, const AVFrame& right, const hdr_color::ReferenceLevels levels) {
+AVFrame* PngSaver::concatenate_as_pq(const AVFrame& left, const AVFrame& right, const hdr_color::ReferencePair levels) {
   if (!is_supported_native_color(left) || !is_supported_native_color(right) ||
       !left.data[0] || !right.data[0] || left.width <= 0 || right.width <= 0 ||
       left.height <= 0 || left.height != right.height || left.width > std::numeric_limits<int>::max() - right.width) {
@@ -90,7 +90,7 @@ AVFrame* PngSaver::concatenate_as_pq(const AVFrame& left, const AVFrame& right, 
     throw EncodingException("Could not allocate pixels for the combined HDR cutout");
   }
 
-  const auto copy_pane = [&](const AVFrame& pane, const int x_offset) {
+  const auto copy_pane = [&](const AVFrame& pane, const int x_offset, hdr_color::ReferenceLevels reference) {
     constexpr int bytes_per_pixel = 6;
     for (int y = 0; y < pane.height; ++y) {
       const auto* in = pane.data[0] + static_cast<ptrdiff_t>(y) * pane.linesize[0];
@@ -101,7 +101,7 @@ AVFrame* PngSaver::concatenate_as_pq(const AVFrame& left, const AVFrame& right, 
         continue;
       }
       for (int x = 0; x < pane.width; ++x, in += bytes_per_pixel, out += bytes_per_pixel) {
-        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(AV_RL16(in), AV_RL16(in + 2), AV_RL16(in + 4), pane.color_trc, levels, pane.color_primaries);
+        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(AV_RL16(in), AV_RL16(in + 2), AV_RL16(in + 4), pane.color_trc, reference, pane.color_primaries);
         const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
         AV_WL16(out, pq[0]);
         AV_WL16(out + 2, pq[1]);
@@ -109,8 +109,8 @@ AVFrame* PngSaver::concatenate_as_pq(const AVFrame& left, const AVFrame& right, 
       }
     }
   };
-  copy_pane(left, 0);
-  copy_pane(right, left.width);
+  copy_pane(left, 0, levels.left);
+  copy_pane(right, left.width, levels.right);
   return result.release();
 }
 

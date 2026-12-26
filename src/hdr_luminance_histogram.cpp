@@ -377,15 +377,15 @@ void accumulate_pane_histogram(const AVFrame& frame, const WaveformHorizon& hori
 }
 
 void compute_histogram_data(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w, const int right_content_h,
-                            const int roi_x, const int roi_y, const int roi_w, const int roi_h, HistogramData& out, const hdr_color::ReferenceLevels levels, const int max_nits) {
+                            const int roi_x, const int roi_y, const int roi_w, const int roi_h, HistogramData& out, const hdr_color::ReferencePair levels, const int max_nits) {
   out = {};
-  const auto scan = [&](const AVFrame& frame, int content_w, int content_h, PaneHistogram& pane) {
+  const auto scan = [&](const AVFrame& frame, int content_w, int content_h, PaneHistogram& pane, hdr_color::ReferenceLevels reference) {
     const auto horizon = shared_waveform_horizon(frame.width, frame.height, roi_x, roi_y, roi_w, roi_h);
     const auto bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, fit, frame.width, frame.height, content_w, content_h);
-    accumulate_bounds_row_scan(frame, frame.color_trc, levels, bounds, pane, 0, max_nits);
+    accumulate_bounds_row_scan(frame, frame.color_trc, reference, bounds, pane, 0, max_nits);
   };
-  scan(left, left_content_w, left_content_h, out.left);
-  scan(right, right_content_w, right_content_h, out.right);
+  scan(left, left_content_w, left_content_h, out.left, levels.left);
+  scan(right, right_content_w, right_content_h, out.right, levels.right);
 }
 
 }  // namespace hdr_luminance_histogram

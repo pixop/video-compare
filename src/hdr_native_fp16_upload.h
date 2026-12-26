@@ -22,9 +22,11 @@ struct StagingBuffer {
   size_t capacity() const { return capacity_elems; }
 };
 
+enum class Pane { Left, Right };
+
 struct UploadContext {
   float scrgb_content_white_nits{hdr_color::platform_scrgb_content_white_nits()};
-  hdr_color::ReferenceLevels levels{};
+  hdr_color::ReferencePair levels{};
   difference_view::Mode diff_mode{difference_view::Mode::AbsLinear};
   bool diff_luma_only{false};
   hdr_color::SdrUploadLut* sdr_lut{nullptr};
@@ -55,13 +57,13 @@ struct PreparedTextureUpload {
 
 // Staging conversion plus SDL upload arguments (Display::upload_native_hdr_video uses this).
 PreparedTextureUpload prepare_texture_upload(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect, bool tight_roi,
-                                             const UploadContext& ctx, const AVFrame* subtract_from = nullptr);
+                                             const UploadContext& ctx, const AVFrame* subtract_from = nullptr, Pane pane = Pane::Left);
 
 // A locked rectangle starts at its first pixel, even if its pitch includes padding.
-void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx, const AVFrame* subtract_from = nullptr);
+void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx, const AVFrame* subtract_from = nullptr, Pane pane = Pane::Left);
 
 // Production upload staging: grow-only buffer, conversion, SDL upload pointer/pitch.
 UploadView stage_region(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, bool tight_roi, const UploadContext& ctx,
-                        const AVFrame* subtract_from = nullptr);
+                        const AVFrame* subtract_from = nullptr, Pane pane = Pane::Left);
 
 }  // namespace hdr_native_fp16_upload

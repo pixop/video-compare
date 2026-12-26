@@ -21,12 +21,13 @@ void VideoCompare::service_native_hdr_scope(const AVFrame* left_display_frame, c
   }
   service_native_hdr_scope_for_playback(*scope_manager_, config_, scope_update_state_, native_hdr_scope_playback_, left_display_frame, right_display_frame, scope_window_roi,
                                         display_->get_play(), display_->get_buffer_play_loop_mode() != Display::Loop::Off, display_->get_swap_left_right(), forward_navigate_frames,
-                                        allow_new_submit);
+                                        allow_new_submit, display_->displayed_hdr_levels());
 }
 
 void VideoCompare::service_native_hdr_scope_for_playback(ScopeManager& manager, const VideoCompareConfig& config, ScopeUpdateState& update, NativeHdrScopePlaybackState& playback,
                                                          const AVFrame* left_display_frame, const AVFrame* right_display_frame, const ScopeWindow::Roi& scope_window_roi,
-                                                         const bool decoder_playing, const bool buffer_playing, const bool swapped, const int forward_navigate_frames, const bool allow_new_submit) {
+                                                         const bool decoder_playing, const bool buffer_playing, const bool swapped, const int forward_navigate_frames, const bool allow_new_submit,
+                                                         const hdr_color::ReferencePair levels) {
   const auto scope_sample = ScopeUpdateState::capture(left_display_frame, right_display_frame, scope_window_roi, swapped);
   const auto& left_key = scope_sample.left_frame_key;
   const auto& right_key = scope_sample.right_frame_key;
@@ -55,7 +56,7 @@ void VideoCompare::service_native_hdr_scope_for_playback(ScopeManager& manager, 
     const int right_cw = FrameMetadata::get_original_width(right_display_frame, right_display_frame->width);
     const int right_ch = FrameMetadata::get_original_height(right_display_frame, right_display_frame->height);
     if (manager.submit_native_hdr_waveform_async(left_display_frame, right_display_frame, config.conversion_fit, left_cw, left_ch, right_cw, right_ch, scope_window_roi, config.scopes.width / 2,
-                                                 config.scopes.height, left_key, right_key, config.hdr_levels)) {
+                                                 config.scopes.height, left_key, right_key, levels)) {
       update.update(scope_sample);
       playback.last_submit_us = now_us;
       manager.clear_native_hdr_scope_resubmit_due();

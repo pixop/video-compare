@@ -184,7 +184,7 @@ void convert(const AVFrame& left, const AVFrame& right, const SDL_Rect& roi, int
   const auto output = packer(settings.format);
   // Fold exposure into the fixed 100-nit midpoint once per upload.
   const float white = 100.0F * std::exp2(-settings.exposure_ev);
-  const Input read_left(left, settings.levels), read_right(right, settings.levels);
+  const Input read_left(left, settings.levels.left), read_right(right, settings.levels.right);
   const int right_width = roi.w - left_width;
   const bool difference = settings.difference && right_width > 0;
   const auto diff = difference ? hdr_difference::settings_for_frames(left, right, settings.diff_mode, settings.luma_only, settings.levels) : hdr_difference::Settings{};

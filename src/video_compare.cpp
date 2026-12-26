@@ -331,8 +331,8 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
     );
     // clang-format on
 
-    if (input.hdr_gain != 1.0F) {
-      info += string_sprintf(", HDR gain %.7g×", input.hdr_gain);
+    if (input.hdr.gain != 1.0F) {
+      info += string_sprintf(", HDR gain %.7g×", input.hdr.gain);
     }
     sa_log_info(side, info);
   };
@@ -391,18 +391,18 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
   const auto right_it = right_video_info_.find(active_right);
   const std::string right_file_name = (right_it != right_video_info_.end()) ? right_it->second.file_name : right_video_info_.begin()->second.file_name;
 
+  hdr_output::Inputs hdr_inputs;
+  if (config_.native_hdr) {
+    hdr_inputs.left = config_.left.hdr;
+    for (const auto& right : config_.right_videos) {
+      hdr_inputs.right.push_back(right.hdr);
+    }
+  }
   display_ = std::make_unique<Display>(config_.display_number, config_.display_mode, config_.verbose, config_.fit_window_to_usable_bounds, config_.high_dpi_allowed, config_.ui_scale, config_.font_selection, config_.aspect_lock_mode,
                                        config_.aspect_view_mode, config_.use_10_bpc, config_.native_hdr, use_fast_input_alignment(config_), config_.bilinear_texture_filtering, config_.conversion_fit, config_.window_size, canvas_width_,
-                                       canvas_height_, shortest_duration_, config_.wheel_sensitivity, config_.start_in_subtraction_mode, config_.start_in_fullscreen, config_.left.file_name, right_file_name, config_.hdr_levels,
+                                       canvas_height_, shortest_duration_, config_.wheel_sensitivity, config_.start_in_subtraction_mode, config_.start_in_fullscreen, config_.left.file_name, right_file_name, std::move(hdr_inputs),
                                        config_.hdr_text_boost, config_.hdr_output);
   display_->set_num_right_videos(right_video_info_.size());
-  if (config_.native_hdr) {
-    std::vector<float> right_gains;
-    for (const auto& right : config_.right_videos) {
-      right_gains.push_back(right.hdr_gain);
-    }
-    display_->set_hdr_input_gains(config_.left.hdr_gain, std::move(right_gains));
-  }
   display_->set_active_right_index(active_right_index_);
   display_->update_metadata(left_video_metadata_, right_video_info_[active_right].metadata);
 
@@ -426,7 +426,7 @@ void VideoCompare::recreate_format_converter_for_side(const Side& side, const in
   const auto& input = side.is_left() ? config_.left : config_.right_videos.at(side.right_index());
   ready_to_seek_.init(ReadyToSeek::ProcessorThread::Converter, side);
   format_converters_[side] = std::make_unique<FormatConverter>(filterer->dest_width(), filterer->dest_height(), canvas_width_, canvas_height_, filterer->dest_pixel_format(), output_pixel_format, video_decoders_[side]->color_space(),
-                                                               video_decoders_[side]->color_range(), config_.conversion_fit, side, sws_flags, config_.native_hdr, input.hdr_gain, config_.hdr_levels.hlg);
+                                                               video_decoders_[side]->color_range(), config_.conversion_fit, side, sws_flags, config_.native_hdr, input.hdr.gain, input.hdr.levels.hlg);
 }
 
 void VideoCompare::recreate_format_converters(const int sws_flags) {

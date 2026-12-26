@@ -210,7 +210,7 @@ class VideoCompare {
 
   static void service_native_hdr_scope_for_playback(ScopeManager& manager, const VideoCompareConfig& config, ScopeUpdateState& update, NativeHdrScopePlaybackState& playback,
                                                      const AVFrame* left, const AVFrame* right, const ScopeWindow::Roi& roi, bool decoder_playing, bool buffer_playing, bool swapped,
-                                                     int forward_navigate_frames, bool allow_new_submit);
+                                                     int forward_navigate_frames, bool allow_new_submit, hdr_color::ReferencePair levels);
 
   const VideoCompareConfig& config_;
   const bool same_decoded_video_both_sides_;

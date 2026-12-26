@@ -426,7 +426,7 @@ void ScopeManagerLifecycleTestAccess::test_pause_between_display_repaints() {
   VideoCompare::ScopeUpdateState update;
   VideoCompare::NativeHdrScopePlaybackState playback;
   const auto service = [&](const bool playing, const bool repaint) {
-    VideoCompare::service_native_hdr_scope_for_playback(manager, config, update, playback, frames.left.get(), frames.right.get(), kFullRoi, playing, false, false, 0, repaint);
+    VideoCompare::service_native_hdr_scope_for_playback(manager, config, update, playback, frames.left.get(), frames.right.get(), kFullRoi, playing, false, false, 0, repaint, {});
   };
   const auto submit_count = [&] { return manager.native_hdr_submit_seq_.load(std::memory_order_relaxed); };
   const auto await_preview = [&](const bool playing) {

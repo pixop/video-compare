@@ -459,7 +459,7 @@ HstackLayout hstack_layout(const int pane_width, const int pane_height) {
 
 bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w,
                                   const int right_content_h, const int roi_x, const int roi_y, const int roi_w, const int roi_h, const int pane_width, const int pane_height,
-                                  std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, const hdr_color::ReferenceLevels levels,
+                                  std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, const hdr_color::ReferencePair levels,
                                   const hdr_scope::WaveformOptions& options) {
   if (left.format != AV_PIX_FMT_RGB48LE || right.format != AV_PIX_FMT_RGB48LE) {
     return false;
@@ -486,8 +486,8 @@ bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, con
   PanePlotParams left_params;
   PanePlotParams right_params;
 
-  raster_waveform_pane(left, horizon, fit, left_content_w, left_content_h, pane_width, pane_height, left_trc, left_pane, left_params, stats_out[0], levels, options);
-  raster_waveform_pane(right, horizon, fit, right_content_w, right_content_h, pane_width, pane_height, right_trc, right_pane, right_params, stats_out[1], levels, options);
+  raster_waveform_pane(left, horizon, fit, left_content_w, left_content_h, pane_width, pane_height, left_trc, left_pane, left_params, stats_out[0], levels.left, options);
+  raster_waveform_pane(right, horizon, fit, right_content_w, right_content_h, pane_width, pane_height, right_trc, right_pane, right_params, stats_out[1], levels.right, options);
 
   if (left_params.plot_w != right_params.plot_w || left_params.plot_h != right_params.plot_h) {
     return false;

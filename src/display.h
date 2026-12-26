@@ -181,11 +181,10 @@ class Display {
   const bool use_10_bpc_;
   const bool hdr_analysis_;
   hdr_output::Options hdr_options_;
-  float hdr_left_gain_{1.0F};
-  std::vector<float> hdr_right_gains_;
+  const hdr_output::Inputs hdr_inputs_;
   const float hdr_text_boost_;
   overlay::Colors overlay_colors_;
-  const hdr_color::ReferenceLevels hdr_levels_;
+  const hdr_color::InputSettings& active_right_hdr_input() const;
   float scrgb_content_white_nits_{hdr_color::platform_scrgb_content_white_nits()};
   hdr_output::NativeHdrStatus native_hdr_status_;
   bool native_output() const { return native_hdr_status_.use_native_texture(hdr_options_.mode); }
@@ -531,7 +530,7 @@ class Display {
           const bool start_in_fullscreen,
           const std::string& left_file_name,
           const std::string& right_file_name,
-          hdr_color::ReferenceLevels levels = {}, float hdr_text_boost = overlay::kDefaultHdrTextBoost, hdr_output::Options hdr_options = {});
+          hdr_output::Inputs hdr_inputs = {}, float hdr_text_boost = overlay::kDefaultHdrTextBoost, hdr_output::Options hdr_options = {});
   ~Display();
 
   // Reinitialize size-dependent rendering resources while preserving the SDL window.
@@ -596,7 +595,7 @@ class Display {
 
   // Multiple right video support
   void set_num_right_videos(const size_t num_right_videos);
-  void set_hdr_input_gains(float left_gain, std::vector<float> right_gains);
+  hdr_color::ReferencePair displayed_hdr_levels() const;
   size_t get_num_right_videos() const;
   size_t get_active_right_index() const;
   void set_active_right_index(size_t index);

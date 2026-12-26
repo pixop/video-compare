@@ -55,7 +55,7 @@ void test_hlg() {
         "HLG reference-display luminance difference");
 
   const hdr_color::ReferenceLevels levels{100, hdr_color::HlgReference(600)};
-  hdr_difference::write_row(left.data(), right.data(), output.data(), 1, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_SMPTE2084, {Mode::LegacyAbs, true, 100, levels});
+  hdr_difference::write_row(left.data(), right.data(), output.data(), 1, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_SMPTE2084, {Mode::LegacyAbs, true, 100, {levels, {}}});
   const float at_600 = 6.0F * std::pow(1.0F / 12.0F, 1.106824F);
   check(std::abs(int(output[0]) - int(hdr_color::float_to_fp16(at_600))) <= 2, "HLG peak in fixed-gain subtraction");
 }
@@ -141,8 +141,21 @@ void test_adaptive_scale() {
   left.fill(49151);
   l.color_trc = AVCOL_TRC_ARIB_STD_B67;
   r.color_trc = pq;
-  const auto settings = hdr_difference::settings_for_frames(l, r, Mode::AbsLinear, true, {100, hdr_color::HlgReference(600)});
+  const auto settings = hdr_difference::settings_for_frames(l, r, Mode::AbsLinear, true, {{100, hdr_color::HlgReference(600)}, {}});
   check(std::fabs(settings.white_delta_nits - 137.946F) < 0.01F, "HLG peak in adaptive subtraction");
+
+  // Identical signal codes can represent different absolute light levels.
+  const hdr_color::ReferencePair levels{{100, hdr_color::HlgReference(600)}, {203}};
+  for (auto transfer : {AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_BT709}) {
+    const bool hlg = transfer == AVCOL_TRC_ARIB_STD_B67;
+    left.fill(hlg ? 49151 : 65535);
+    l.color_trc = transfer;
+    const auto diff = hdr_difference::settings_for_frames(l, l, Mode::AbsLinear, true, levels);
+    check(std::fabs(diff.white_delta_nits - (hlg ? 65.201F : 103.0F)) < 0.02F, "different reference levels in adaptive scale");
+    std::array<uint16_t, 4> out{};
+    hdr_difference::write_row(left.data(), left.data(), out.data(), 1, transfer, transfer, diff);
+    check(std::abs(hdr_color::scrgb_half_to_float(out[0]) - 1.0F) < 0.001F, "identical codes shortcut ignored the reference levels");
+  }
 }
 }  // namespace
 

@@ -148,9 +148,14 @@ int test_mixed_transfer_compare() {
     return fail("matched PQ and HLG patches must agree in the shared luminance domain");
   }
   pq.fill_neutral_pq(137.946F);
-  const auto at_600 = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *hlg.frame, 32, 32, {100, hdr_color::HlgReference(600)});
+  const auto at_600 = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *hlg.frame, 32, 32, {{}, {100, hdr_color::HlgReference(600)}});
   if (!at_600.ok || (at_600.psnr != "inf" && std::atof(at_600.psnr.c_str()) < 80.0) || std::atof(at_600.ssim.c_str()) < 0.9999) {
     return fail("75% HLG at a 600-nit peak should match 138-nit PQ");
+  }
+  const auto different_peaks = hdr_luminance_metrics::compare_rgb48_crops(*hlg.frame, *hlg.frame, 32, 32, {{}, {100, hdr_color::HlgReference(600)}});
+  const float expected = -20.0F * std::log10(hdr_color::linear_nits_to_pq_signal(203.147F) - hdr_color::linear_nits_to_pq_signal(137.946F));
+  if (!different_peaks.ok || !near(std::atof(different_peaks.psnr.c_str()), expected, 0.01F)) {
+    return fail("identical HLG signal at different peaks");
   }
   pq.fill_neutral_pq(228.0F);
   const auto offset = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *hlg.frame, 32, 32);
@@ -167,14 +172,14 @@ int test_sdr_midgray_reference_white() {
   FrameHolder pq(32, 32, AVCOL_TRC_SMPTE2084);
   sdr.fill_neutral(32768);
   pq.fill_neutral_pq(38.46F);
-  const auto match = hdr_luminance_metrics::compare_rgb48_crops(*sdr.frame, *pq.frame, 32, 32, {203.0F});
-  const auto swap = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *sdr.frame, 32, 32, {203.0F});
+  const auto match = hdr_luminance_metrics::compare_rgb48_crops(*sdr.frame, *pq.frame, 32, 32, {{203}, {203}});
+  const auto swap = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *sdr.frame, 32, 32, {{203}, {203}});
   const auto darker = hdr_luminance_metrics::compare_rgb48_crops(*sdr.frame, *pq.frame, 32, 32);
   if (!match.ok || !swap.ok || !darker.ok || match.psnr != swap.psnr || match.ssim != swap.ssim ||
       (match.psnr != "inf" && std::atof(match.psnr.c_str()) < 75.0) || std::atof(darker.psnr.c_str()) > 40.0) {
     return fail("SDR midgray must match 38.46 nits at 203-nit white, but not at 100-nit white");
   }
-  const auto hdr_only = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *pq.frame, 32, 32, {203.0F});
+  const auto hdr_only = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *pq.frame, 32, 32, {{203, hdr_color::HlgReference(400)}, {}});
   if (!hdr_only.ok || hdr_only.psnr != "inf") {
     return fail("SDR white must not change HDR-only comparisons");
   }

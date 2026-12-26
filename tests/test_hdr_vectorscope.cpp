@@ -454,7 +454,7 @@ void check_sdr_grid(const AVColorTransferCharacteristic trc, const AVColorPrimar
     }
     hdr_vectorscope::VectorscopeData data;
     for (const auto mode : {ScopeColorMode::Yuv, ScopeColorMode::Rgb}) {
-      hdr_vectorscope::compute_vectorscope_data(*frame.frame, *frame.frame, ConversionFit::Stretch, w, h, w, h, 1, 1, w - 2, h - 2, data, white, mode);
+      hdr_vectorscope::compute_vectorscope_data(*frame.frame, *frame.frame, ConversionFit::Stretch, w, h, w, h, 1, 1, w - 2, h - 2, data, {{white}, {white}}, mode);
       const auto& expected = mode == ScopeColorMode::Rgb ? rgb : chroma;
       check(pane_vectorscopes_equal(data.left, expected) && pane_vectorscopes_equal(data.right, expected), "SDR lookup matches exact PQ RGB48 bins");
     }
@@ -507,7 +507,7 @@ void test_sdr_mixed_panes_and_unavailable_peer() {
   hlg.fill_rgb(49151, 0, 0);  // Main HLG red: bin (101, 224).
   hdr_vectorscope::VectorscopeData data;
   const auto compute = [&](const AVFrame& left, const AVFrame& right, const float white) {
-    hdr_vectorscope::compute_vectorscope_data(left, right, ConversionFit::Stretch, 8, 8, 8, 8, 0, 0, 8, 8, data, white);
+    hdr_vectorscope::compute_vectorscope_data(left, right, ConversionFit::Stretch, 8, 8, 8, 8, 0, 0, 8, 8, data, {{white}, {white}});
   };
   compute(*sdr.frame, *hlg.frame, 100.0F);
   check_solid_pane(data.left, 109, 137, 64, "BT.601 paired with native HLG");

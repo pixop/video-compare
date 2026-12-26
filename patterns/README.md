@@ -75,14 +75,15 @@ Press `P` inside a step to read luminance after conversion to RGB48. The
 represents about 99.91 nits. With libswscale 7.5.100 on Linux, `P` reported
 97.98 nits for that step. Preview exposure does not affect the reading.
 
-To test HLG interpretation, compare the 203-nit step at (592, 192) with the
-default peak and then with a 600-nit peak.
+To compare two interpretations of the same signal, use `__` to repeat the left input.
 
-    video-compare --hdr patterns/luminance-hlg.mkv patterns/luminance-pq.mkv
-    video-compare --hdr --hlg-peak-nits 600 patterns/luminance-hlg.mkv patterns/luminance-pq.mkv
+    video-compare --hdr --hlg-peak-nits 600:1000 patterns/luminance-hlg.mkv __
+    video-compare --hdr --sdr-white-nits 100:203 patterns/luminance-sdr.mkv __
 
-The HLG reading should drop from roughly 203 to 138 nits. The PQ reading
-and both sets of RGB and YUV codes should stay the same.
+Press `P` at (592, 192). The HLG step should read roughly 138 nits on the left and
+203 on the right. For SDR, the right side should measure 2.03 times the left.
+In both comparisons the RGB and YUV codes should match. Press `S` to swap the
+readings or `0` to see the luminance difference.
 
 ## Regeneration
 

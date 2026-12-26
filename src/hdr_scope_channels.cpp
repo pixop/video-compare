@@ -148,6 +148,7 @@ using Counts = std::array<PaneHistogram, 3>;
 template <bool rgb>
 void scan_pane(const NativeHdrWaveformJob& job, int side, NativeHdrHistogramResult* hist, NativeHdrWaveformResult* wave) {
   const AVFrame& frame = *(side ? job.right.frame : job.left.frame);
+  const auto levels = side ? job.levels.right : job.levels.left;
   const auto horizon = shared_waveform_horizon(frame.width, frame.height, job.roi_x, job.roi_y, job.roi_w, job.roi_h);
   const auto bounds = hdr_luminance_scope_row::sample_bounds_for_horizon(horizon, job.fit, frame.width, frame.height, side ? job.right_content_w : job.left_content_w,
                                                                        side ? job.right_content_h : job.left_content_h);
@@ -203,7 +204,7 @@ void scan_pane(const NativeHdrWaveformJob& job, int side, NativeHdrHistogramResu
     const int end = boundary(stop);
     for (int y = bounds.y0; y < bounds.y1; ++y) {
       const bool trace = !masks.empty() && (y - bounds.y0) % stride == 0;
-      visit_row<rgb>(frame, lut, job.levels, y, first, end, [&](int x, const auto& values, const uint16_t* pq) {
+      visit_row<rgb>(frame, lut, levels, y, first, end, [&](int x, const auto& values, const uint16_t* pq) {
         if (hist) {
           for (int c = 0; c < hist->channels.count(); ++c) {
             auto& pane = partials[worker][c];

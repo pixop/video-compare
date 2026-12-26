@@ -443,7 +443,7 @@ ToneMapping parse_tone_mapping_mode(const std::string& mode) {
 }
 
 unsigned parse_peak_nits(const std::string& nits_str, const std::string& option = {}) {
-  // Only the per-input tone mapping options allow an omitted side.
+  // Tone mapping passes omitted sides as empty strings. HDR references skip them before parsing.
   if (nits_str.empty() && option.empty()) {
     return 0;
   }
@@ -463,6 +463,39 @@ float parse_hdr_multiplier(const std::string& value, const std::string& option, 
     throw std::logic_error{option + " requires a positive number"};
   }
   return static_cast<float>(multiplier);
+}
+
+constexpr const char* hdr_input_options[] = {"hdr-gain", "sdr-white-nits", "hlg-peak-nits"};
+
+void set_hdr_input_option(hdr_color::InputSettings& input, const std::string& key, const std::string& value, bool native_hdr) {
+  const std::string option = "--" + key;
+  if (key == "hdr-gain") {
+    input.gain = parse_hdr_multiplier(value, option, native_hdr);
+  } else if (!native_hdr) {
+    throw std::logic_error{option + " requires --hdr"};
+  } else if (key == "sdr-white-nits") {
+    input.levels.sdr_white_nits = parse_peak_nits(value, option);
+  } else if (key == "hlg-peak-nits") {
+    input.levels.hlg = hdr_color::HlgReference(parse_peak_nits(value, option));
+  }
+}
+
+void parse_hdr_input_pair(const std::string& key, const std::string& spec, bool native_hdr, hdr_color::InputSettings& left, hdr_color::InputSettings& right) {
+  const auto colon = spec.find(':');
+  if (colon == std::string::npos) {
+    set_hdr_input_option(left, key, spec, native_hdr);
+    set_hdr_input_option(right, key, spec, native_hdr);
+    return;
+  }
+  if (spec == ":" || spec.find(':', colon + 1) != std::string::npos) {
+    throw std::logic_error{"--" + key + " expects one value or left:right with at least one side specified"};
+  }
+  if (colon > 0) {
+    set_hdr_input_option(left, key, spec.substr(0, colon), native_hdr);
+  }
+  if (colon + 1 < spec.size()) {
+    set_hdr_input_option(right, key, spec.substr(colon + 1), native_hdr);
+  }
 }
 
 float parse_boost_tone(const std::string& boost_str) {
@@ -568,11 +601,10 @@ void apply_right_video_spec(InputVideo& video, const RightVideoSpec& spec, const
   if (const std::string* val = get_param("peak-nits")) {
     video.peak_luminance_nits = parse_peak_nits(*val);
   }
-  if (get_param("hlg-peak-nits")) {
-    throw std::logic_error{"--hlg-peak-nits applies to all HLG inputs. Set it before the filenames with --hdr"};
-  }
-  if (const std::string* val = get_param("hdr-gain")) {
-    video.hdr_gain = parse_hdr_multiplier(*val, "--hdr-gain", native_hdr);
+  for (const auto* key : hdr_input_options) {
+    if (const auto* value = get_param(key)) {
+      set_hdr_input_option(video.hdr, key, *value, native_hdr);
+    }
   }
   if (const std::string* val = get_param("boost-tone")) {
     video.boost_tone = parse_boost_tone(*val);
@@ -636,8 +668,8 @@ int main(int argc, char** argv) {
          {"hdr-exposure", {"--hdr-exposure"}, "initial exposure of the tone-mapped SDR preview with --hdr, in stops (-16 to 16, default 0). See --show-controls for keyboard shortcuts", 1},
          {"hdr-gain", {"--hdr-gain"}, "adjust input brightness in linear light with --hdr, including analysis and PNG exports. Use one positive factor or left:right (e.g. '2', '2.03:1' or ':0.5', default 1)", 1},
          {"hdr-text-boost", {"--hdr-text-boost"}, "overlay text luminance multiplier with --hdr (default 2, compressed to fit the SDR preview)", 1},
-         {"sdr-white-nits", {"--sdr-white-nits"}, "SDR input reference white with --hdr (default 100 nits)", 1},
-         {"hlg-peak-nits", {"--hlg-peak-nits"}, "HLG reference display peak with --hdr (1 to 10000 nits, default 1000). System gamma adjusts automatically", 1},
+         {"sdr-white-nits", {"--sdr-white-nits"}, "SDR reference white with --hdr. Use one value or left:right (e.g. '100:203' or ':203', 1 to 10000 nits, default 100)", 1},
+         {"hlg-peak-nits", {"--hlg-peak-nits"}, "HLG reference peak with --hdr. Use one value or left:right (e.g. '600:1000' or '600:', 1 to 10000 nits, default 1000). System gamma adjusts automatically", 1},
          {"find-filters", {"--find-filters"}, "find FFmpeg video filters that match the provided search term (e.g. 'scale', 'libvmaf' or 'dnn'; use \"\" to list all)", 1},
          {"conversion-size", {"--conversion-size"}, "shared conversion canvas size: 'max' (default, axis-wise maximum of filtered destinations) or an explicit [width]x[height] (e.g. 1920x1440)", 1},
          {"conversion-fit", {"--conversion-fit"}, "how filtered frames are placed on the conversion canvas: 'stretch' (default, scale to fill) or 'native' (1:1 centered samples with black padding)", 1},
@@ -802,38 +834,13 @@ int main(int argc, char** argv) {
       if (config.native_hdr) {
         config.use_10_bpc = true;
       }
-      if (args["hdr-gain"]) {
-        const auto& spec = static_cast<const std::string&>(args["hdr-gain"]);
-        const auto colon = spec.find(':');
-        const auto parse_gain = [&](const std::string& value) { return parse_hdr_multiplier(value, "--hdr-gain", config.native_hdr); };
-        if (colon == std::string::npos) {
-          config.left.hdr_gain = right_template.hdr_gain = parse_gain(spec);
-        } else {
-          if (spec == ":" || spec.find(':', colon + 1) != std::string::npos) {
-            throw std::logic_error{"--hdr-gain expects a positive factor or left:right (e.g. 2, 0.5: or :2)"};
-          }
-          if (colon > 0) {
-            config.left.hdr_gain = parse_gain(spec.substr(0, colon));
-          }
-          if (colon + 1 < spec.size()) {
-            right_template.hdr_gain = parse_gain(spec.substr(colon + 1));
-          }
+      for (const auto* key : hdr_input_options) {
+        if (args[key]) {
+          parse_hdr_input_pair(key, static_cast<const std::string&>(args[key]), config.native_hdr, config.left.hdr, right_template.hdr);
         }
       }
       if (args["hdr-text-boost"]) {
         config.hdr_text_boost = parse_hdr_multiplier(static_cast<const std::string&>(args["hdr-text-boost"]), "--hdr-text-boost", config.native_hdr);
-      }
-      const auto reference_nits = [&](const std::string& key) {
-        if (!config.native_hdr) {
-          throw std::logic_error{"--" + key + " requires --hdr"};
-        }
-        return static_cast<float>(parse_peak_nits(static_cast<const std::string&>(args[key]), "--" + key));
-      };
-      if (args["sdr-white-nits"]) {
-        config.hdr_levels.sdr_white_nits = reference_nits("sdr-white-nits");
-      }
-      if (args["hlg-peak-nits"]) {
-        config.hdr_levels.hlg = hdr_color::HlgReference(reference_nits("hlg-peak-nits"));
       }
       config.fast_input_alignment = args["fast-alignment"];
       config.bilinear_texture_filtering = args["bilinear-texture"];

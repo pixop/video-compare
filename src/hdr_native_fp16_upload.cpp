@@ -17,24 +17,23 @@ RowWorkers& require_workers(const UploadContext& ctx) {
   return *ctx.row_workers;
 }
 
-// Select the transfer and any SDR table on the display thread. Both sides
-// of a split use the same white levels, so selecting the second table cannot
-// invalidate the first one.
+// Select both transfer tables on the display thread before starting row workers.
 struct RowConverter {
   const AVFrame& frame;
   const UploadContext& ctx;
+  hdr_color::ReferenceLevels levels;
   hdr_color::HdrUploadRow convert = hdr_color::select_hdr_upload_row(frame.color_trc);
-  const hdr_color::SdrUploadLut::Table* sdr_lut = convert || !ctx.sdr_lut ? nullptr : ctx.sdr_lut->select(frame.color_trc, frame.color_primaries, ctx.scrgb_content_white_nits, ctx.levels.sdr_white_nits);
+  const hdr_color::SdrUploadLut::Table* sdr_lut = convert || !ctx.sdr_lut ? nullptr : ctx.sdr_lut->select(frame.color_trc, frame.color_primaries, ctx.scrgb_content_white_nits, levels.sdr_white_nits);
 
   void write(int x, int y, int width, uint16_t* output) const {
     const auto* input = reinterpret_cast<const uint16_t*>(frame.data[0] + static_cast<ptrdiff_t>(y) * frame.linesize[0]) + x * 3;
     if (convert) {
-      convert(input, output, width, ctx.scrgb_content_white_nits, ctx.levels.hlg);
+      convert(input, output, width, ctx.scrgb_content_white_nits, levels.hlg);
     } else if (sdr_lut) {
       hdr_color::SdrUploadLut::convert_row(input, output, width, *sdr_lut);
     } else {
       for (int i = 0; i < width; ++i, input += 3, output += 4) {
-        const auto scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(input[0], input[1], input[2], frame.color_trc, ctx.scrgb_content_white_nits, ctx.levels, frame.color_primaries);
+        const auto scrgb = hdr_color::hdr_rgb48_full_range_pixel_to_scrgb_linear(input[0], input[1], input[2], frame.color_trc, ctx.scrgb_content_white_nits, levels, frame.color_primaries);
         output[0] = hdr_color::float_to_fp16(scrgb[0]);
         output[1] = hdr_color::float_to_fp16(scrgb[1]);
         output[2] = hdr_color::float_to_fp16(scrgb[2]);
@@ -78,12 +77,12 @@ void StagingBuffer::reset_dimensions() {
   capacity_elems = 0;
 }
 
-void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer, const UploadContext& ctx, const AVFrame* subtract_from) {
+void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer, const UploadContext& ctx, const AVFrame* subtract_from, const Pane pane) {
   if (subtract_from) {
     render_hdr_difference_region(*subtract_from, frame, out_pixels, out_pitch_bytes, roi, tight_roi_buffer, ctx);
     return;
   }
-  const RowConverter converter{frame, ctx};
+  const RowConverter converter{frame, ctx, pane == Pane::Left ? ctx.levels.left : ctx.levels.right};
   const int dst_x = tight_roi_buffer ? 0 : roi.x;
   const int dst_y = tight_roi_buffer ? 0 : roi.y;
   require_workers(ctx).run_dynamic(
@@ -111,7 +110,7 @@ void convert_split(const AVFrame& left, const AVFrame& right, int split_x, uint1
     render_hdr_difference_region(left, right, output, pitch_bytes, {split_x, 0, width - split_x, height}, false, ctx);
     return;
   }
-  const RowConverter prefix{left, ctx}, suffix{right, ctx};
+  const RowConverter prefix{left, ctx, ctx.levels.left}, suffix{right, ctx, ctx.levels.right};
   require_workers(ctx).run_dynamic(
       height,
       [&](int start_row, int end_row) {
@@ -125,9 +124,9 @@ void convert_split(const AVFrame& left, const AVFrame& right, int split_x, uint1
 }
 
 PreparedTextureUpload prepare_texture_upload(StagingBuffer& staging, const int canvas_w, const int canvas_h, const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect,
-                                             const bool tight_roi, const UploadContext& ctx, const AVFrame* subtract_from) {
+                                             const bool tight_roi, const UploadContext& ctx, const AVFrame* subtract_from, const Pane pane) {
   PreparedTextureUpload prepared;
-  prepared.staged = stage_region(staging, canvas_w, canvas_h, frame, roi, tight_roi, ctx, subtract_from);
+  prepared.staged = stage_region(staging, canvas_w, canvas_h, frame, roi, tight_roi, ctx, subtract_from, pane);
   prepared.sdl.destination = texture_rect;
   prepared.sdl.pixels = prepared.staged.upload_pixels;
   prepared.sdl.pitch_bytes = prepared.staged.pitch_bytes;
@@ -135,14 +134,14 @@ PreparedTextureUpload prepare_texture_upload(StagingBuffer& staging, const int c
 }
 
 UploadView stage_region(StagingBuffer& staging, const int canvas_w, const int canvas_h, const AVFrame& frame, const SDL_Rect& roi, const bool tight_roi, const UploadContext& ctx,
-                        const AVFrame* subtract_from) {
+                        const AVFrame* subtract_from, const Pane pane) {
   using hdr_native_upload_staging::fp16_staging_element_count;
   using hdr_native_upload_staging::fp16_staging_pitch_bytes;
   using hdr_native_upload_staging::fp16_texture_element_offset;
   const size_t staging_elements = fp16_staging_element_count(canvas_w, canvas_h, roi, tight_roi);
   auto* buffer = staging.ensure(staging_elements);
   const int pitch = fp16_staging_pitch_bytes(canvas_w, roi, tight_roi);
-  convert_hdr_region(frame, buffer, pitch, roi, tight_roi, ctx, subtract_from);
+  convert_hdr_region(frame, buffer, pitch, roi, tight_roi, ctx, subtract_from, pane);
   const size_t element_offset = fp16_texture_element_offset(canvas_w, roi, tight_roi);
   UploadView view;
   view.buffer_base = buffer;

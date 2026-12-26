@@ -90,7 +90,7 @@ struct HstackLayout {
 HstackLayout hstack_layout(int pane_width, int pane_height);
 
 bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y,
-                                  int roi_w, int roi_h, int pane_width, int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, hdr_color::ReferenceLevels levels = {},
+                                  int roi_w, int roi_h, int pane_width, int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, hdr_color::ReferencePair levels = {},
                                   const hdr_scope::WaveformOptions& options = {});
 
 // Exposed for unit tests (PQ-spaced Y from nits).

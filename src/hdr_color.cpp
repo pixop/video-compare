@@ -402,22 +402,23 @@ const SdrUploadLut::Table* SdrUploadLut::select(const AVColorTransferCharacteris
   }
 
   const float scale = sdr_white_nits / std::max(scrgb_white_nits, 1.0F);
-  if (scale != scale_) {
-    for (auto& table : tables_) {
-      table.reset();
-    }
-    scale_ = scale;
+  auto& entries = tables_[transfer == AVCOL_TRC_IEC61966_2_1 ? 1 : (transfer == AVCOL_TRC_GAMMA28 ? 2 : 0)];
+  // Keep the most recent table alive while selecting the other pane.
+  if (entries[0].scale != scale) {
+    std::swap(entries[0], entries[1]);
   }
-
-  auto& table = tables_[transfer == AVCOL_TRC_IEC61966_2_1 ? 1 : (transfer == AVCOL_TRC_GAMMA28 ? 2 : 0)];
-  if (!table) {
-    table = std::make_unique<Table>();
+  auto& entry = entries[0];
+  if (!entry.table || entry.scale != scale) {
+    if (!entry.table) {
+      entry.table = std::make_unique<Table>();
+    }
+    entry.scale = scale;
     const auto* lut = sdr_linearization_lut(transfer);
-    for (size_t code = 0; code < table->size(); ++code) {
-      (*table)[code] = float_to_fp16(lut[code] * scale);
+    for (size_t code = 0; code < entry.table->size(); ++code) {
+      (*entry.table)[code] = float_to_fp16(lut[code] * scale);
     }
   }
-  return table.get();
+  return entry.table.get();
 }
 
 void SdrUploadLut::convert_row(const uint16_t* input, uint16_t* output, const int width, const Table& table) {

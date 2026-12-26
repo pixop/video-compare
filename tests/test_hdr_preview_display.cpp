@@ -62,8 +62,11 @@ void exercise_preview(hdr_output::Mode mode) {
   const std::string l = "preview-pq-" + std::to_string(std::random_device{}());
   const std::string r = "preview-hlg-" + std::to_string(std::random_device{}());
   constexpr int width = 320, height = 180;
+  const hdr_color::ReferenceLevels first{100, hdr_color::HlgReference(600)};
+  const hdr_color::ReferenceLevels second{203, hdr_color::HlgReference(1000)};
+  const hdr_output::Inputs inputs{{1.5F, first}, {{2, first}, {0.75F, second}}};
   Display display(0, Display::Mode::Split, false, false, false, 1, {}, Display::AspectLockMode::Off, Display::AspectViewMode::Stretch, true, true, false, false, ConversionFit::Stretch,
-                  {width, height}, width, height, 1, 1, false, false, l + ".mkv", r + ".mkv", {100, hdr_color::HlgReference(600)}, 2, {mode, -0.5F});
+                  {width, height}, width, height, 1, 1, false, false, l + ".mkv", r + ".mkv", inputs, 2, {mode, -0.5F});
   if (mode == hdr_output::Mode::Auto) {
     // The same SDR-only backend must fail when the user explicitly requires HDR.
     const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(SDL_CreateWindow("Strict HDR", 64, 64, SDL_WINDOW_HIDDEN), SDL_DestroyWindow);
@@ -101,7 +104,7 @@ void exercise_preview(hdr_output::Mode mode) {
   display.handle_event(move);
   key(display, SDLK_SPACE);
   key(display, SDLK_3);
-  check(display_state(display).find("hdr_output=sdr exposure=-0.5EV gain_left=1 gain_right=1 sdr_white=100 hlg_peak=600 hlg_gamma=1.10682") != std::string::npos, "preview display state");
+  check(display_state(display).find("hdr_output=sdr exposure=-0.5EV gain_left=1.5 gain_right=2 sdr_white=100 hlg_peak=600 hlg_gamma=1.10682") != std::string::npos, "preview display state");
   const auto save = [&] {
     key(display, SDLK_F);
     check(display.possibly_refresh(left.get(), right.get(), "1/1", 40000), "paused refresh");
@@ -126,11 +129,16 @@ void exercise_preview(hdr_output::Mode mode) {
   }
   check(osd.find("sRGB") != std::string::npos || osd.find("cICP\x01\x0d") != std::string::npos, "expected sRGB preview screenshot");
   display.set_num_right_videos(2);
-  display.set_hdr_input_gains(1.5F, {2, 0.75F});
   key(display, SDLK_S);
   check(display_state(display).find("swapped=true right=1 hdr_output=sdr exposure=-0.5EV gain_left=1.5 gain_right=2 ") != std::string::npos, "swap keeps input gains");
   key(display, SDLK_TAB);
-  check(display_state(display).find("swapped=true right=2 hdr_output=sdr exposure=-0.5EV gain_left=1.5 gain_right=0.75 ") != std::string::npos, "Tab selects the active right gain");
+  check(display_state(display).find("swapped=true right=2 hdr_output=sdr exposure=-0.5EV gain_left=1.5 gain_right=0.75 sdr_white=100:203 hlg_peak=600:1000 hlg_gamma=1.10682:1.2") != std::string::npos,
+        "Tab selects the active right input in file order");
+  auto levels = display.displayed_hdr_levels();
+  check(levels.left.sdr_white_nits == 203 && levels.right.sdr_white_nits == 100 && levels.left.hlg.peak_nits() == 1000 && levels.right.hlg.peak_nits() == 600, "swapped reference levels");
+  key(display, SDLK_S);
+  levels = display.displayed_hdr_levels();
+  check(levels.left.sdr_white_nits == 100 && levels.right.sdr_white_nits == 203 && levels.left.hlg.peak_nits() == 600 && levels.right.hlg.peak_nits() == 1000, "restored reference levels");
 }
 
 }  // namespace

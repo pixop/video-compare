@@ -164,8 +164,8 @@ right videos, and the active right video can be switched within the UI:
 
     video-compare reference.mp4 rendition1.mp4 rendition2.mp4
 
-Use the `::` separator to override input options such as filters, decoding and gain for
-individual right videos. Reference levels such as `--hlg-peak-nits` apply across the comparison.
+Use the `::` separator to override input options such as filters, decoding, gain and
+reference levels for individual right videos.
 
     video-compare -r yadif input.mp4 output1.mp4 \
         output2.mp4::filters=__,scale=1920:-1 \
@@ -192,21 +192,22 @@ and leaves measurements and source PNGs unchanged.
 
     video-compare --hdr --hdr-output sdr --hdr-exposure -2 reference.mkv encode.mkv
 
-When comparing SDR and HDR inputs, `--hdr` uses 100 nits for SDR white by default. Use
-`--sdr-white-nits` to set a different reference level, such as 203 nits.
+Use `--sdr-white-nits` to set SDR reference white (default 100 nits) and `--hlg-peak-nits`
+to set the HLG reference display peak (default 1,000 nits). HLG system gamma adjusts
+automatically. Use `--hdr-gain` to multiply brightness in linear light for playback,
+analysis and all PNG exports.
 
-    video-compare --hdr --sdr-white-nits 203 sdr.mkv hdr10.mkv
+All three options accept one value for all inputs or `left:right`. Leave either side
+empty to keep its default. For example, compare the same HLG video at two peaks,
+raise SDR white on the right or double the gain on the left.
 
-HLG inputs assume a 1,000-nit reference display. Use `--hlg-peak-nits` to change this
-peak for all HLG inputs. System gamma adjusts automatically for playback and analysis.
+    video-compare --hdr --hlg-peak-nits 600:1000 hlg.mkv __
+    video-compare --hdr --sdr-white-nits :203 hdr10.mkv sdr.mkv
+    video-compare --hdr --hdr-gain 2: left.mkv right.mkv
 
-    video-compare --hdr --hlg-peak-nits 600 hlg.mkv hdr10.mkv
+The right value applies to all right videos unless you override it for a specific file.
 
-Use `--hdr-gain` to multiply brightness in linear light for playback, analysis and all PNG exports.
-Give one factor for both inputs or use `left:right`. This example boosts the left input by 2.03×
-and leaves the right input unchanged.
-
-    video-compare --hdr --hdr-gain 2.03:1 left.mkv right.mkv
+    video-compare --hdr --hlg-peak-nits :600 reference.mkv a.mkv b.mkv::hlg-peak-nits=400
 
 The source checkout includes five animated reference clips in `patterns/`. The two gamut
 wheels should match in default SDR playback. In HDR mode, the BT.2020 wheel should

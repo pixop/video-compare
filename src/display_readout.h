@@ -7,7 +7,7 @@
 namespace display_readout {
 
 // A null side represents canvas padding. Its coordinate label is still shown.
-std::string hdr_pixels(const AVFrame* left, const AVFrame* right, int x, int y, const std::string& left_coord, const std::string& right_coord, hdr_color::ReferenceLevels levels);
+std::string hdr_pixels(const AVFrame* left, const AVFrame* right, int x, int y, const std::string& left_coord, const std::string& right_coord, hdr_color::ReferencePair levels);
 
 // A crop shares the source buffer. Its first pixel is not an allocation to free.
 using MetricCrop = std::unique_ptr<AVFrame, void (*)(AVFrame*)>;

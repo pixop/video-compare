@@ -47,7 +47,7 @@ struct PqLuminanceCompareResult {
   int sample_height{0};
 };
 
-PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame& right, int crop_width, int crop_height, hdr_color::ReferenceLevels levels = {});
+PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame& right, int crop_width, int crop_height, hdr_color::ReferencePair levels = {});
 
 // Intersect ROI with native-fit content on both sides (canvas coordinates).
 SDL_Rect intersect_native_valid_metrics_roi(ConversionFit fit, int canvas_width, int canvas_height, int left_content_w, int left_content_h, int right_content_w, int right_content_h, const SDL_Rect& roi);

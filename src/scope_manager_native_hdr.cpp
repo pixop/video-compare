@@ -197,7 +197,7 @@ void ScopeManager::native_hdr_waveform_worker_main() {
 
 bool ScopeManager::submit_native_hdr_waveform_async(const AVFrame* left, const AVFrame* right, const ConversionFit fit, const int left_content_w, const int left_content_h, const int right_content_w,
                                                     const int right_content_h, const ScopeWindow::Roi& roi, const int pane_width, const int pane_height, const std::string& left_key,
-                                                    const std::string& right_key, const hdr_color::ReferenceLevels levels) {
+                                                    const std::string& right_key, const hdr_color::ReferencePair levels) {
   if (!native_hdr_) {
     return false;
   }

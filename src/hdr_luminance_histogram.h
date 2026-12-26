@@ -41,7 +41,7 @@ void accumulate_pane_histogram(const AVFrame& frame, const hdr_luminance_wavefor
                                hdr_color::ReferenceLevels levels = {});
 
 void compute_histogram_data(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y, int roi_w,
-                            int roi_h, HistogramData& out, hdr_color::ReferenceLevels levels = {}, int max_nits = hdr_scope::kMaxNits);
+                            int roi_h, HistogramData& out, hdr_color::ReferencePair levels = {}, int max_nits = hdr_scope::kMaxNits);
 
 // Test/benchmark: per-pixel primaries-aware conversion without row batching.
 void accumulate_pane_histogram_scalar_baseline(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, AVColorTransferCharacteristic trc,

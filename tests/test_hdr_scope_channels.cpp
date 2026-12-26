@@ -102,7 +102,7 @@ void test_hlg_peak() {
   const auto signal = result.vectorscope.vectorscope_data->right.bins;
   const auto pq = result.histogram.histograms.front().left.bins;
 
-  job.levels.hlg = hdr_color::HlgReference(600);
+  job.levels.right.hlg = hdr_color::HlgReference(600);
   compute_native_hdr_scope_job(job, result);
   check(result.vectorscope.vectorscope_data->right.bins == signal, "HLG peak changed Cb/Cr");
   check(result.histogram.histograms.front().left.bins == pq, "HLG peak changed PQ");
@@ -114,6 +114,24 @@ void test_hlg_peak() {
   const float red_nits = 31.416F / 0.2627F;
   check_spike(result.histogram.histograms.front().right, bin_index_for_display_nits(red_nits), 800);
   check(std::abs(result.waveform.stats[1].peak_nits - red_nits) < 0.01F, "HLG RGB waveform peak");
+
+  // Equal HLG signals should have different absolute light but identical signal scopes.
+  job.left.frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
+  fill(*job.left.frame, {{49151, 0, 0}});
+  for (auto mode : {Mode::Luminance, Mode::Rgb, Mode::Yuv}) {
+    job.options.color_modes = {mode, mode, mode};
+    compute_native_hdr_scope_job(job, result);
+    const auto& data = result.histogram.histograms.front();
+    check(result.vectorscope.vectorscope_data->left.bins == result.vectorscope.vectorscope_data->right.bins, "HLG peak affected the vectorscope");
+    if (mode == Mode::Yuv) {
+      check(data.left.bins == data.right.bins && result.waveform.stats[0].peak_rows == result.waveform.stats[1].peak_rows, "HLG peak affected YUV");
+    } else {
+      const float coeff = mode == Mode::Rgb ? 0.2627F : 1.0F;
+      check_spike(data.left, bin_index_for_display_nits(40.847F / coeff), 800);
+      check_spike(data.right, bin_index_for_display_nits(31.416F / coeff), 800);
+      check(std::abs(result.waveform.stats[0].peak_nits - 40.847F / coeff) < 0.02F && std::abs(result.waveform.stats[1].peak_nits - 31.416F / coeff) < 0.02F, "independent HLG waveform peaks");
+    }
+  }
 
   // Full-range white sits exactly on a scope limit equal to the HLG peak.
   fill(*job.right.frame, {{65535, 65535, 65535}});
@@ -129,7 +147,7 @@ void test_hlg_peak() {
 void test_signal() {
   auto job = fixture(100, 1, Mode::Yuv);
   job.right.frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
-  job.levels.hlg = hdr_color::HlgReference(600);
+  job.levels.right.hlg = hdr_color::HlgReference(600);
   NativeHdrScopeCompleted result;
   compute_native_hdr_scope_job(job, result);
   // BT.2100 Table 6. The chroma axes run from -0.5 to +0.5.
@@ -199,7 +217,12 @@ void test_sdr_and_mixed_modes() {
   frame.color_trc = AVCOL_TRC_BT709;
   frame.color_primaries = AVCOL_PRI_BT709;
   frame.colorspace = AVCOL_SPC_BT709;
-  job.levels.sdr_white_nits = 203;
+  auto& right = *job.right.frame;
+  right.color_trc = frame.color_trc;
+  right.color_primaries = frame.color_primaries;
+  right.colorspace = frame.colorspace;
+  fill(right, red);
+  job.levels.left.sdr_white_nits = 203;
   job.options.color_modes.waveform = Mode::Yuv;
   job.options.color_modes.vectorscope = Mode::Luminance;
   NativeHdrScopeCompleted result;
@@ -214,6 +237,10 @@ void test_sdr_and_mixed_modes() {
         "luminance mode retains Cb/Cr for SDR-derived PQ");
   const auto y = (0.2627 * pq[0] + 0.6780 * pq[1] + 0.0593 * pq[2]) / 65535;
   check(result.waveform.stats[0].peak_rows[0] == std::lround((1 - y) * 256), "SDR waveform uses derived PQ");
+  const auto& data = result.histogram.histograms[0];
+  check_spike(data.right, bin_index_for_display_nits(0.627404F * 100), 200);
+  check(pane.bins != result.vectorscope.vectorscope_data->right.bins, "SDR-derived PQ vectorscope must use each input's white");
+  check(result.waveform.stats[0].peak_rows[0] != result.waveform.stats[1].peak_rows[0], "SDR-derived YUV waveform must use each input's white");
 }
 
 void test_waveform_layouts(DisplayMode display) {

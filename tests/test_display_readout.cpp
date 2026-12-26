@@ -46,14 +46,14 @@ void test_pixels() {
 
   sdr.set(65535, 65535, 65535);
   pq.set(0, 0, 0);
-  line = display_readout::hdr_pixels(&pq.frame, &sdr.frame, 1, 1, "[   1,   1]", "[   1,   1]", {203});
+  line = display_readout::hdr_pixels(&pq.frame, &sdr.frame, 1, 1, "[   1,   1]", "[   1,   1]", {{}, {203}});
   check(line == "Left:  [   1,   1], RGB(    0,    0,    0), YUV(    0,32768,32768), 0.00 nits - Right: [   1,   1], RGB(65535,65535,65535), YUV(65535,32768,32768), 203.00 nits  ΔY(-203.00 nits)", line);
 
   line = display_readout::hdr_pixels(nullptr, &pq.frame, 1, 1, "[padding]", "[   1,   1]", {});
   check(line == "Left:  [padding] - Right: [   1,   1], RGB(    0,    0,    0), YUV(    0,32768,32768), 0.00 nits", line);
   Input hlg(AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020, AVCOL_SPC_BT2020_NCL);
   hlg.set(49151, 49151, 49151);
-  line = display_readout::hdr_pixels(&hlg.frame, &sdr.frame, 1, 1, "[L]", "[R]", {203, hdr_color::HlgReference(600)});
+  line = display_readout::hdr_pixels(&hlg.frame, &sdr.frame, 1, 1, "[L]", "[R]", {{100, hdr_color::HlgReference(600)}, {203}});
   check(line.find("YUV(49151,32768,32768), 137.95 nits") != std::string::npos && line.find("203.00 nits  ΔY(-65.05 nits)") != std::string::npos, line);
   sdr.frame.color_trc = AVCOL_TRC_UNSPECIFIED;
   line = display_readout::hdr_pixels(&sdr.frame, &pq.frame, 1, 1, "[L]", "[R]", {});

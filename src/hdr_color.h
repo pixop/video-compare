@@ -85,6 +85,24 @@ struct ReferenceLevels {
   HlgReference hlg{};
 };
 
+struct InputSettings {
+  float gain{1.0F};
+  ReferenceLevels levels{};
+};
+
+// Keep the levels in the same order as the two frames being processed.
+struct ReferencePair {
+  ReferenceLevels left{};
+  ReferenceLevels right{};
+
+  bool match_for(AVColorTransferCharacteristic transfer) const {
+    if (transfer == AVCOL_TRC_ARIB_STD_B67) {
+      return left.hlg.peak_nits() == right.hlg.peak_nits();
+    }
+    return !is_sdr_comparison_transfer(transfer) || left.sdr_white_nits == right.sdr_white_nits;
+  }
+};
+
 float hlg_signal_to_relative_linear(float signal);
 // Neutral gray only (equal R=G=B HLG signals); uses BT.2100-3 OOTF on Y_scene, not per-channel gamma.
 float hlg_signal_to_display_nits(float signal, HlgReference hlg = {});
@@ -159,9 +177,13 @@ class SdrUploadLut {
   static void convert_row(const uint16_t* input, uint16_t* output, int width, const Table& table);
 
  private:
+  struct Entry {
+    float scale{0};
+    std::unique_ptr<Table> table;
+  };
+  // Each transfer can have two simultaneous whites in a split upload.
   // BT.1886 (shared by BT.709 and SMPTE170M), sRGB, and gamma 2.8.
-  std::array<std::unique_ptr<Table>, 3> tables_;
-  float scale_ = 0.0F;
+  std::array<std::array<Entry, 2>, 3> tables_;
 };
 
 uint16_t float_to_fp16(float value);

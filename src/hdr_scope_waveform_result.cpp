@@ -101,7 +101,7 @@ bool rasterize_native_hdr_vectorscope(const NativeHdrWaveformJob& job, NativeHdr
   }
   out.vectorscope_data = std::make_unique<hdr_vectorscope::VectorscopeData>();
   hdr_vectorscope::compute_vectorscope_data(*job.left.frame, *job.right.frame, job.fit, job.left_content_w, job.left_content_h, job.right_content_w, job.right_content_h, job.roi_x, job.roi_y,
-                                            job.roi_w, job.roi_h, *out.vectorscope_data, job.levels.sdr_white_nits, job.options.color_modes.vectorscope);
+                                            job.roi_w, job.roi_h, *out.vectorscope_data, job.levels, job.options.color_modes.vectorscope);
   out.ok = true;
   return true;
 }

@@ -60,12 +60,12 @@ int main() {
   lost.display_hdr_enabled = false;
   auto unknown = active;
   unknown.hdr_headroom = 0.0F;
-  if (!check(format_display_state(active, {Mode::Auto, -1.5F}, 1, 2, {}) == "hdr_output=native headroom=16.0x gain_left=1 gain_right=2 sdr_white=100 hlg_peak=1000 hlg_gamma=1.2", "native display state") ||
-      !check(format_display_state(updated, {Mode::Native}, 1, 1, {}).find("headroom=2.5x") != std::string::npos, "updated headroom") ||
-      !check(format_display_state(unknown, {}, 1, 1, {}).find("headroom=unavailable") != std::string::npos, "unreported headroom") ||
-      !check(format_display_state(lost, {Mode::Native}, 1, 1, {}).find("headroom=unavailable hdr_active=false") != std::string::npos, "strict native HDR loss") ||
-      !check(format_display_state(lost, {Mode::Auto, -1.5F}, 0.5F, 2, {203}) == "hdr_output=sdr exposure=-1.5EV gain_left=0.5 gain_right=2 sdr_white=203 hlg_peak=1000 hlg_gamma=1.2", "automatic preview on HDR loss") ||
-      !check(format_display_state(active, {Mode::Sdr, 2}, 1, 1, {}).find("hdr_output=sdr exposure=2EV") == 0, "forced preview on HDR display")) {
+  if (!check(format_display_state(active, {Mode::Auto, -1.5F}, {1}, {2}) == "hdr_output=native headroom=16.0x gain_left=1 gain_right=2 sdr_white=100 hlg_peak=1000 hlg_gamma=1.2", "native display state") ||
+      !check(format_display_state(updated, {Mode::Native}, {}, {}).find("headroom=2.5x") != std::string::npos, "updated headroom") ||
+      !check(format_display_state(unknown, {}, {}, {}).find("headroom=unavailable") != std::string::npos, "unreported headroom") ||
+      !check(format_display_state(lost, {Mode::Native}, {}, {}).find("headroom=unavailable hdr_active=false") != std::string::npos, "strict native HDR loss") ||
+      !check(format_display_state(lost, {Mode::Auto, -1.5F}, {0.5F, {203}}, {2, {203}}) == "hdr_output=sdr exposure=-1.5EV gain_left=0.5 gain_right=2 sdr_white=203 hlg_peak=1000 hlg_gamma=1.2", "automatic preview on HDR loss") ||
+      !check(format_display_state(active, {Mode::Sdr, 2}, {}, {}).find("hdr_output=sdr exposure=2EV") == 0, "forced preview on HDR display")) {
     return EXIT_FAILURE;
   }
 
