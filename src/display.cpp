@@ -4062,6 +4062,11 @@ void Display::handle_event(const SDL_Event& event) {
                                                                                video_to_window_height_factor_);
             message += string_sprintf(" drawable=%dx%d hud_scale=%.3g", drawable_width_, drawable_height_, font_scale_);
             video_filter_state::append_display_state_mapping(message, swap_left_right_, active_right_index_);
+            if (hdr_analysis_) {
+              // Gains follow the input files, just like filters_left and filters_right.
+              const float right_gain = active_right_index_ < hdr_right_gains_.size() ? hdr_right_gains_[active_right_index_] : 1.0F;
+              message += " " + hdr_output::format_display_state(native_hdr_status_, hdr_options_, hdr_left_gain_, right_gain, sdr_white_nits_);
+            }
             if (visual_left_pre_canvas_size_.first > 0 && visual_left_pre_canvas_size_.second > 0) {
               message += string_sprintf(" visual_left=%dx%d", visual_left_pre_canvas_size_.first, visual_left_pre_canvas_size_.second);
             }
@@ -4251,6 +4256,11 @@ PendingCropClear Display::get_and_clear_pending_crop_clear() {
 
 void Display::set_num_right_videos(const size_t num_right_videos) {
   num_right_videos_ = num_right_videos;
+}
+
+void Display::set_hdr_input_gains(float left_gain, std::vector<float> right_gains) {
+  hdr_left_gain_ = left_gain;
+  hdr_right_gains_ = std::move(right_gains);
 }
 
 size_t Display::get_num_right_videos() const {

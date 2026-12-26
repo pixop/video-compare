@@ -54,6 +54,21 @@ int main() {
     return EXIT_FAILURE;
   }
 
+  using hdr_output::format_display_state;
+  using hdr_output::Mode;
+  auto lost = active;
+  lost.display_hdr_enabled = false;
+  auto unknown = active;
+  unknown.hdr_headroom = 0.0F;
+  if (!check(format_display_state(active, {Mode::Auto, -1.5F}, 1, 2, 100) == "hdr_output=native headroom=16.0x gain_left=1 gain_right=2 sdr_white=100", "native display state") ||
+      !check(format_display_state(updated, {Mode::Native}, 1, 1, 100).find("headroom=2.5x") != std::string::npos, "updated headroom") ||
+      !check(format_display_state(unknown, {}, 1, 1, 100).find("headroom=unavailable") != std::string::npos, "unreported headroom") ||
+      !check(format_display_state(lost, {Mode::Native}, 1, 1, 100).find("headroom=unavailable hdr_active=false") != std::string::npos, "strict native HDR loss") ||
+      !check(format_display_state(lost, {Mode::Auto, -1.5F}, 0.5F, 2, 203) == "hdr_output=sdr exposure=-1.5EV gain_left=0.5 gain_right=2 sdr_white=203", "automatic preview on HDR loss") ||
+      !check(format_display_state(active, {Mode::Sdr, 2}, 1, 1, 100).find("hdr_output=sdr exposure=2EV") == 0, "forced preview on HDR display")) {
+    return EXIT_FAILURE;
+  }
+
   const hdr_output::NativeHdrInactiveWarningLayout centered = hdr_output::layout_inactive_display_warning(800, 220, 48);
   if (!check(centered.text_x == 290.f && centered.fill_w == 228.f, "warning layout must center label with padding")) {
     return EXIT_FAILURE;

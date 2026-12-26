@@ -3078,6 +3078,8 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
     if (dumps.size() < 2) {
       fail_dynamic("expected Shift+X dumps before and after Swap");
+    } else if (output.find(" hdr_output=") != std::string::npos) {
+      fail_dynamic("SDR display state included HDR fields");
     } else {
       const FilterDump& before = dumps[0];
       const FilterDump& after = dumps[1];

@@ -399,6 +399,13 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
                                        canvas_height_, shortest_duration_, config_.wheel_sensitivity, config_.start_in_subtraction_mode, config_.start_in_fullscreen, config_.left.file_name, right_file_name, static_cast<float>(config_.sdr_white_nits),
                                        config_.hdr_text_boost, config_.hdr_output);
   display_->set_num_right_videos(right_video_info_.size());
+  if (config_.native_hdr) {
+    std::vector<float> right_gains;
+    for (const auto& right : config_.right_videos) {
+      right_gains.push_back(right.hdr_gain);
+    }
+    display_->set_hdr_input_gains(config_.left.hdr_gain, std::move(right_gains));
+  }
   display_->set_active_right_index(active_right_index_);
   display_->update_metadata(left_video_metadata_, right_video_info_[active_right].metadata);
 

@@ -181,6 +181,8 @@ class Display {
   const bool use_10_bpc_;
   const bool hdr_analysis_;
   hdr_output::Options hdr_options_;
+  float hdr_left_gain_{1.0F};
+  std::vector<float> hdr_right_gains_;
   const float hdr_text_boost_;
   overlay::Colors overlay_colors_;
   float sdr_white_nits_{hdr_color::kDefaultSdrWhiteNits};
@@ -594,6 +596,7 @@ class Display {
 
   // Multiple right video support
   void set_num_right_videos(const size_t num_right_videos);
+  void set_hdr_input_gains(float left_gain, std::vector<float> right_gains);
   size_t get_num_right_videos() const;
   size_t get_active_right_index() const;
   void set_active_right_index(size_t index);

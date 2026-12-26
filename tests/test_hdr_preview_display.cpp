@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
@@ -22,6 +23,14 @@ void key(Display& display, SDL_Keycode keycode, SDL_Keymod mod = SDL_KMOD_NONE) 
   event.key.key = keycode;
   event.key.mod = mod;
   display.handle_event(event);
+}
+
+std::string display_state(Display& display) {
+  std::ostringstream capture;
+  auto* previous = std::cout.rdbuf(capture.rdbuf());
+  key(display, SDLK_X, SDL_KMOD_SHIFT);
+  std::cout.rdbuf(previous);
+  return capture.str();
 }
 
 struct Capture {
@@ -92,6 +101,7 @@ void exercise_preview(hdr_output::Mode mode) {
   display.handle_event(move);
   key(display, SDLK_SPACE);
   key(display, SDLK_3);
+  check(display_state(display).find("hdr_output=sdr exposure=-0.5EV gain_left=1 gain_right=1 sdr_white=100") != std::string::npos, "preview display state");
   const auto save = [&] {
     key(display, SDLK_F);
     check(display.possibly_refresh(left.get(), right.get(), "1/1", 40000), "paused refresh");
@@ -99,6 +109,7 @@ void exercise_preview(hdr_output::Mode mode) {
   Capture before(l, r, 1), brighter(l, r, 2), restored(l, r, 3);
   save();
   key(display, SDLK_N);
+  check(display_state(display).find("exposure=0EV") != std::string::npos, "display state must use the live exposure");
   save();
   key(display, SDLK_B);
   save();
@@ -114,6 +125,12 @@ void exercise_preview(hdr_output::Mode mode) {
     check(osd == read_png(unchanged.osd), "brackets and Shift+N must leave exposure unchanged");
   }
   check(osd.find("sRGB") != std::string::npos || osd.find("cICP\x01\x0d") != std::string::npos, "expected sRGB preview screenshot");
+  display.set_num_right_videos(2);
+  display.set_hdr_input_gains(1.5F, {2, 0.75F});
+  key(display, SDLK_S);
+  check(display_state(display).find("swapped=true right=1 hdr_output=sdr exposure=-0.5EV gain_left=1.5 gain_right=2 ") != std::string::npos, "swap keeps input gains");
+  key(display, SDLK_TAB);
+  check(display_state(display).find("swapped=true right=2 hdr_output=sdr exposure=-0.5EV gain_left=1.5 gain_right=0.75 ") != std::string::npos, "Tab selects the active right gain");
 }
 
 }  // namespace
