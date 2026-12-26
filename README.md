@@ -229,6 +229,9 @@ For RGB and YUV, choose `stack` for vertical plots, `parade` for side-by-side pl
         --histogram-window --histogram-options display_mode=overlay \
         --waveform-window --waveform-options display=stack reference.mkv encode.mkv
 
+In SDR mode, `--histogram-options`, `--vectorscope-options` and `--waveform-options` accept
+the corresponding FFmpeg filter options. With `--hdr`, see [HDR scope options and defaults](docs/HDR_STATUS.md#hdr-scopes).
+
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory
