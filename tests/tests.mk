@@ -84,6 +84,9 @@ tests/test_hdr_color$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_hdr_pixel_readout$(EXE): src/hdr_color.o
 tests/test_hdr_pixel_readout$(EXE): TEST_LIBS = $(LDLIBS)
 
+tests/test_display_readout$(EXE): src/display_readout.o src/hdr_color.o $(decoder_test_objects)
+tests/test_display_readout$(EXE): TEST_LIBS = $(LDLIBS)
+
 tests/test_hdr_png$(EXE): src/png_saver.o $(format_converter_objects)
 tests/test_hdr_png$(EXE): TEST_LIBS = $(LDLIBS)
 

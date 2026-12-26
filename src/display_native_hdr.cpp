@@ -3,13 +3,11 @@
 extern "C" {
 #include <libavutil/intreadwrite.h>
 }
-#include "ffmpeg.h"
+#include "display_readout.h"
 #include "frame_metadata.h"
-#include "hdr_difference.h"
 #include "hdr_luminance_metrics.h"
 #include "hdr_native_fp16_upload.h"
 #include "hdr_native_upload_staging.h"
-#include "string_utils.h"
 
 namespace {
 const auto frame_deleter = [](AVFrame* frame) { av_frame_free(&frame); };
@@ -93,45 +91,6 @@ void Display::upload_native_hdr_video(const AVFrame& left, const AVFrame& right,
   }
 }
 
-static std::string format_native_hdr_pixel(const AVFrame* frame, const int x, const int y, const float sdr_white_nits, hdr_color::HdrRgb48PixelPhotometry& photometry_out) {
-  if (frame->format != AV_PIX_FMT_RGB48LE) {
-    photometry_out = {};
-    return "RGB48(post-conv n/a)";
-  }
-
-  const auto* rgb48 = reinterpret_cast<const uint16_t*>(frame->data[0] + y * frame->linesize[0]) + x * 3;
-  const AVColorTransferCharacteristic trc = frame->color_trc;
-  const hdr_color::HdrRgb48PixelPhotometry photo = hdr_color::hdr_rgb48_pixel_photometry(rgb48[0], rgb48[1], rgb48[2], trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, frame->color_primaries);
-  photometry_out = photo;
-
-  const char* transfer = hdr_color::native_hdr_transfer_label(trc);
-  if (!photo.valid) {
-    return string_sprintf("RGB48(post-conv raw %u,%u,%u) Yvideo=n/a", rgb48[0], rgb48[1], rgb48[2]);
-  }
-
-  std::string readout = string_sprintf("RGB48(post-conv %s %u,%u,%u) Yvideo=%.2fnits", transfer, rgb48[0], rgb48[1], rgb48[2], photo.y_bt2020_nits);
-  if (hdr_color::is_sdr_comparison_transfer(trc)) {
-    readout += string_sprintf(" (SDR white=%.0f nits)", sdr_white_nits);
-  }
-  return readout;
-}
-
-void Display::print_native_hdr_pixel(const AVFrame* left, const AVFrame* right, const int x, const int y, const std::string& left_coord, const std::string& right_coord, const bool left_valid, const bool right_valid) const {
-  hdr_color::HdrRgb48PixelPhotometry left_photo{}, right_photo{};
-  std::cout << "Left:  " << left_coord;
-  if (left_valid) {
-    std::cout << ", " << format_native_hdr_pixel(left, x, y, sdr_white_nits_, left_photo);
-  }
-  std::cout << " - Right: " << right_coord;
-  if (right_valid) {
-    std::cout << ", " << format_native_hdr_pixel(right, x, y, sdr_white_nits_, right_photo);
-  }
-  if (left_photo.valid && right_photo.valid) {
-    std::cout << string_sprintf("  dY(L-R)=%+.2fnits", left_photo.y_bt2020_nits - right_photo.y_bt2020_nits);
-  }
-  std::cout << "  [pre-OS linear content; not measured panel output]" << std::endl;
-}
-
 void Display::print_native_hdr_metrics(const AVFrame* left_frame, const AVFrame* right_frame) {
   const int left_orig_w = FrameMetadata::get_original_width(left_frame, left_frame->width);
   const int left_orig_h = FrameMetadata::get_original_height(left_frame, left_frame->height);
@@ -168,16 +127,7 @@ void Display::print_native_hdr_metrics(const AVFrame* left_frame, const AVFrame*
       if (!metrics.ok) {
         std::cerr << "PQ luminance metrics: " << metrics.error << std::endl;
       } else {
-        const std::string roi_str =
-            (crop_width < video_width_ || crop_height < video_height_)
-                ? string_sprintf("  (%d,%d)-(%d,%d) @%dx%d", effective_roi_left.x, effective_roi_left.y, effective_roi_left.x + crop_width - 1, effective_roi_left.y + crop_height - 1, metrics.sample_width,
-                                 metrics.sample_height)
-                : string_sprintf("  @%dx%d", metrics.sample_width, metrics.sample_height);
-
-        std::cout << string_sprintf("PQ luminance metrics: [%s|%s] PSNR(%s), SSIM(%s), VMAF(n/a)%s  [luma-only BT.2020 Y→PQ; peak=1; on-demand subsample; not chroma or perceptual HDR score]",
-                                    format_position(ffmpeg::pts_in_secs(left_frame), false).c_str(), format_position(ffmpeg::pts_in_secs(right_frame), false).c_str(), metrics.psnr.c_str(), metrics.ssim.c_str(),
-                                    roi_str.c_str())
-                  << std::endl;
+        std::cout << display_readout::metrics(left_frame, right_frame, effective_roi_left, video_width_, video_height_, metrics) << std::endl;
       }
     }
   }

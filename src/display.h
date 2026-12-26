@@ -457,7 +457,6 @@ class Display {
   static AVFrame* crop_rgb_frame(const AVFrame* src, const SDL_Rect& roi, SDL_Rect* effective_roi);
   void print_sdr_metrics(const AVFrame* left, const AVFrame* right);
   void print_native_hdr_metrics(const AVFrame* left, const AVFrame* right);
-  void print_native_hdr_pixel(const AVFrame* left, const AVFrame* right, int x, int y, const std::string& left_coord, const std::string& right_coord, bool left_valid, bool right_valid) const;
 
   float* rgb_to_grayscale(const uint8_t* plane, const size_t pitch, const int width, const int height);
 

@@ -18,6 +18,7 @@
 #include <thread>
 #include "controls.h"
 #include "display_pixel_scale.h"
+#include "display_readout.h"
 #include "ffmpeg.h"
 #include "format_converter.h"
 #include "hdr_color.h"
@@ -1919,13 +1920,7 @@ void Display::print_sdr_metrics(const AVFrame* left_frame, const AVFrame* right_
       const std::string ssim = compute_ssim(left_gray.get(), right_gray.get(), crop_width, crop_height);
       const std::string vmaf = VMAFCalculator::instance().compute(left_crop.get(), right_crop.get());
 
-      const std::string roi_str =
-          (crop_width < video_width_ || crop_height < video_height_) ? string_sprintf("  (%d,%d)-(%d,%d)", effective_roi_left.x, effective_roi_left.y, effective_roi_left.x + crop_width - 1, effective_roi_left.y + crop_height - 1) : "";
-
-      std::cout << string_sprintf("Metrics: [%s|%s] PSNR(%s), SSIM(%s), VMAF(%s)%s", format_position(ffmpeg::pts_in_secs(left_frame), false).c_str(), format_position(ffmpeg::pts_in_secs(right_frame), false).c_str(), psnr.c_str(),
-                                  ssim.c_str(), vmaf.c_str(), roi_str.c_str())
-                << std::endl;
-
+      std::cout << display_readout::metrics(left_frame, right_frame, effective_roi_left, video_width_, video_height_, psnr, ssim, vmaf) << std::endl;
     }
   }
 }
@@ -2746,7 +2741,8 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       const auto right_coord = format_content_coord(original_right_dims);
 
       if (native_hdr_) {
-        print_native_hdr_pixel(left_frame, right_frame, pixel_video_x, pixel_video_y, left_coord.first, right_coord.first, left_coord.second, right_coord.second);
+        std::cout << display_readout::hdr_pixels(left_coord.second ? left_frame : nullptr, right_coord.second ? right_frame : nullptr, pixel_video_x, pixel_video_y, left_coord.first, right_coord.first, sdr_white_nits_)
+                  << std::endl;
       } else {
         std::cout << "Left:  " << left_coord.first;
         std::cout << ", " << get_and_format_rgb_yuv_pixel(planes_left[0], pitches_left[0], left_frame, pixel_video_x, pixel_video_y);
@@ -3814,9 +3810,6 @@ void Display::handle_event(const SDL_Event& event) {
         case SDLK_0:
         case SDLK_KP_0:
           subtraction_mode_ = !subtraction_mode_;
-          if (native_hdr_ && subtraction_mode_) {
-            notify_user("HDR difference: linear light (Y cycles mappings)");
-          }
           break;
         case SDLK_Z:
           zoom_left_ = true;
