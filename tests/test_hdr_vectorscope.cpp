@@ -422,6 +422,45 @@ void test_shared_density_scale() {
   check(hdr_vectorscope::shared_density_scale_max(data) == 100, "empty peer does not suppress valid pane scale");
 }
 
+void check_sdr_grid(const AVColorTransferCharacteristic trc, const AVColorPrimaries primaries, const AVColorSpace matrix) {
+  // Odd width, padded rows and a cropped ROI. Exercise both sides of many
+  // rounding boundaries, including very dark inputs and the SDR white limits.
+  constexpr int w = 137, h = 131;
+  FrameHolder frame(w, h, trc, primaries);
+  frame.frame->colorspace = matrix;
+  std::mt19937 random(0x534452);
+  for (int y = 0; y < h; ++y) {
+    auto* row = reinterpret_cast<uint16_t*>(frame.frame->data[0] + y * frame.frame->linesize[0]);
+    for (int i = 0; i < w * 3; ++i) {
+      row[i] = static_cast<uint16_t>(random()) >> (y % 4 == 0 ? 10 : 0);
+    }
+    std::fill_n(row + 3, 3, 0);
+    std::fill_n(row + 6, 3, 65535);
+  }
+  for (const float white : {1.0F, 100.0F, 203.0F, 10000.0F}) {
+    hdr_vectorscope::PaneVectorscope chroma, rgb;
+    for (int y = 1; y < h - 1; ++y) {
+      const auto* row = reinterpret_cast<const uint16_t*>(frame.frame->data[0] + y * frame.frame->linesize[0]);
+      for (int x = 1; x < w - 1; ++x) {
+        const auto* p = row + 3 * x;
+        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(p[0], p[1], p[2], trc, hdr_color::kHlgReferencePeakNits, white, primaries);
+        const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
+        ++chroma.bins[reference_rgb48_bin(pq[0], pq[1], pq[2])];
+        const auto bin = [](uint16_t code) { return std::lround(code * 256.0 / 65535.0); };
+        ++rgb.bins[bin(pq[2]) + 257 * bin(pq[0])];
+        ++chroma.valid_total;
+        ++rgb.valid_total;
+      }
+    }
+    hdr_vectorscope::VectorscopeData data;
+    for (const auto mode : {ScopeColorMode::Yuv, ScopeColorMode::Rgb}) {
+      hdr_vectorscope::compute_vectorscope_data(*frame.frame, *frame.frame, ConversionFit::Stretch, w, h, w, h, 1, 1, w - 2, h - 2, data, white, mode);
+      const auto& expected = mode == ScopeColorMode::Rgb ? rgb : chroma;
+      check(pane_vectorscopes_equal(data.left, expected) && pane_vectorscopes_equal(data.right, expected), "SDR lookup matches exact PQ RGB48 bins");
+    }
+  }
+}
+
 void test_sdr_derived_probes() {
   // Bin pairs independently calculated with D65 RGB→XYZ matrices from the H.273
   // primaries, the BT.1886/sRGB/2.8 curves, ST 2084, and BT.2100 Table 6.
@@ -442,6 +481,7 @@ void test_sdr_derived_probes() {
       {AVCOL_TRC_GAMMA28, AVCOL_PRI_BT470BG, AVCOL_SPC_BT470BG, {50000, 32768, 10000}, "BT.601 625-line SDR (gamma 2.8)", 108, 138, 106, 139},
   };
   for (const auto& probe : probes) {
+    check_sdr_grid(probe.trc, probe.primaries, probe.matrix);
     FrameHolder frame(8, 8, probe.trc, probe.primaries);
     frame.frame->colorspace = probe.matrix;
     frame.fill_rgb(probe.rgb[0], probe.rgb[1], probe.rgb[2]);

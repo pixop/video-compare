@@ -38,7 +38,7 @@ The CPU table uses the median of each statistic over five runs per build, altern
 
 The second table isolates the upload choice with the same updated converter on both sides. Each sample includes conversion, a 4K upload, a draw to a 1×1 linear target and synchronous readback. The paths alternate within each run. Each number is the median of that statistic across three runs on Mesa software Vulkan under Xvfb. The results include driver synchronization and exclude full-screen drawing, vsync and panel output. Do not add these times to the CPU table or infer playback FPS.
 
-**Scopes.** With four workers and two full 4K panes, [F1](benchmark_hdr_histogram.md) median time fell from 33.90 to 9.38 ms for PQ and 49.13 to 25.64 ms for HLG. [F2](benchmark_hdr_vectorscope.md) fell from 13.13 to 12.18 ms for PQ/HLG. PQ/SDR still took 93.03 ms because the SDR pane must be converted to BT.2020 PQ. In six additional two-second CPU contention windows with all scopes open, PQ/SDR completed 4–5 of eight scheduled jobs, up from 3–4. PQ/HLG completed all eight in both full-matrix runs. Scope jobs run asynchronously.
+**Scopes.** With four workers and two full 4K panes, [F1](benchmark_hdr_histogram.md) median time fell from 33.90 to 9.38 ms for PQ and 49.13 to 25.64 ms for HLG. [F2](benchmark_hdr_vectorscope.md) fell from 13.13 to 12.18 ms for PQ/HLG. PQ/SDR took 93.03 ms in this review. A [follow-up benchmark](benchmark_hdr_vectorscope.md#mixed-pq-and-sdr-update) measured 90.67 ms before and 33.95 ms after adding the SDR lookup table. With all scopes open, completed PQ/SDR updates increased from five to seven per eight scheduled intervals. Scope jobs run asynchronously.
 
 ## HDR analysis on SDR displays
 

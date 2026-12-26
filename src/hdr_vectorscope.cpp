@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <thread>
@@ -76,11 +78,9 @@ inline int blue_red_index(uint16_t r, uint16_t b) {
   return bin(b) + kGridSize * bin(r);
 }
 
-inline void project_rgb48_sdr_derived(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float sdr_white_nits, const AVColorPrimaries primaries,
-                                      int& index_out, bool rgb_axes = false) {
-  const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, primaries);
+inline int exact_sdr_grid_index(const std::array<float, 3>& nits, bool rgb_axes) {
   const auto pq = hdr_color::linear_bt2020_nits_to_pq_rgb48(nits);
-  index_out = rgb_axes ? blue_red_index(pq[0], pq[2]) : projection::rgb48_native_flat_index(pq[0], pq[1], pq[2]);
+  return rgb_axes ? blue_red_index(pq[0], pq[2]) : projection::rgb48_native_flat_index(pq[0], pq[1], pq[2]);
 }
 
 void increment_bins_scalar(PaneVectorscope& out, const int index) {
@@ -107,7 +107,8 @@ void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, con
       const uint16_t* pixel = row + x * 3;
       int index = 0;
       if (mode == PaneAccumMode::SdrDerivedPq) {
-        project_rgb48_sdr_derived(pixel[0], pixel[1], pixel[2], frame.color_trc, sdr_white_nits, frame.color_primaries, index);
+        const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(pixel[0], pixel[1], pixel[2], frame.color_trc, hdr_color::kHlgReferencePeakNits, sdr_white_nits, frame.color_primaries);
+        index = exact_sdr_grid_index(nits, false);
       } else {
         project_rgb48_native(pixel[0], pixel[1], pixel[2], index);
       }
@@ -116,28 +117,78 @@ void accumulate_bounds_scalar(const AVFrame& frame, const ConversionFit fit, con
   }
 }
 
+// Predict the grid cell without evaluating six powers per SDR pixel. Round
+// positive binary32 nits to the nearest 11-bit mantissa, keeping the spacing
+// relative even near black. Build once, only when an SDR pane is requested.
+struct PqGridLookup {
+  static_assert(sizeof(float) == sizeof(uint32_t) && std::numeric_limits<float>::is_iec559, "Expected IEEE binary32");
+  static constexpr int kFractionBits = 11;
+  static constexpr int kShift = 23 - kFractionBits;
+  static constexpr uint32_t kFirst = (127 - 30) << kFractionBits;
+  static constexpr uint32_t kLast = (127 + 14) << kFractionBits;
+  std::array<float, kLast - kFirst + 1> grid;
+
+  PqGridLookup() {
+    for (uint32_t key = kFirst; key <= kLast; ++key) {
+      const uint32_t bits = key << kShift;
+      float nits;
+      std::memcpy(&nits, &bits, sizeof(nits));
+      grid[key - kFirst] = (kGridSize - 1) * hdr_color::linear_nits_to_pq_signal(nits);
+    }
+  }
+
+  float operator()(float nits) const {
+    nits = std::max(1.0F / (1U << 30), std::min(nits, hdr_color::kPqSignalMaxNits));
+    uint32_t bits;
+    std::memcpy(&bits, &nits, sizeof(bits));
+    const uint32_t key = (bits + (1U << (kShift - 1))) >> kShift;
+    return grid[key - kFirst];
+  }
+};
+
 struct RowAccumContext {
   const uint8_t* base{nullptr};
   int linesize{0};
   int bounds_x0{0};
   int bounds_x1{0};
-  PaneAccumMode mode{PaneAccumMode::NativeDirect};
   bool rgb_axes{false};
   AVColorTransferCharacteristic trc{AVCOL_TRC_UNSPECIFIED};
   AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};
   float sdr_white_nits{hdr_color::kDefaultSdrWhiteNits};
+  const PqGridLookup* pq_grid{nullptr};
 };
+
+inline int sdr_grid_index(const RowAccumContext& ctx, const uint16_t* pixel) {
+  const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(pixel[0], pixel[1], pixel[2], ctx.trc, hdr_color::kHlgReferencePeakNits, ctx.sdr_white_nits, ctx.primaries);
+  const auto& pq = *ctx.pq_grid;
+  const float r = pq(nits[0]);
+  const float b = pq(nits[2]);
+  float x = b, y = r;
+  if (!ctx.rgb_axes) {
+    // The chroma transform is linear, so apply it directly in grid units.
+    bt2020_rgb_unit_to_cb_cr(r, pq(nits[1]), b, x, y);
+    x += kNeutralBin;
+    y += kNeutralBin;
+  }
+  const int ix = static_cast<int>(x + 0.5F);
+  const int iy = static_cast<int>(y + 0.5F);
+  // The maximum PQ slope versus ln(nits) is < 0.11, so rounding the
+  // mantissa costs < 256 * 0.11 / 4096 = 0.007 bins. Neither chroma axis
+  // amplifies this bound. Allow extra room for float and RGB48 rounding.
+  constexpr float kGuard = 1.0F / 32;
+  if (std::abs(x - ix) >= 0.5F - kGuard || std::abs(y - iy) >= 0.5F - kGuard) {
+    return exact_sdr_grid_index(nits, ctx.rgb_axes);
+  }
+  return ix + iy * kGridSize;
+}
 
 void accumulate_row_range(const RowAccumContext& ctx, const int sy0, const int sy1, PaneVectorscope& out) {
   // sample_bounds_for_horizon already excludes canvas padding.
   for (int sy = sy0; sy < sy1; ++sy) {
     const uint16_t* row = reinterpret_cast<const uint16_t*>(ctx.base + static_cast<ptrdiff_t>(sy) * ctx.linesize);
-    if (ctx.mode == PaneAccumMode::SdrDerivedPq) {
+    if (ctx.pq_grid) {
       for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
-        const uint16_t* pixel = row + x * 3;
-        int index = 0;
-        project_rgb48_sdr_derived(pixel[0], pixel[1], pixel[2], ctx.trc, ctx.sdr_white_nits, ctx.primaries, index, ctx.rgb_axes);
-        ++out.bins[static_cast<size_t>(index)];
+        ++out.bins[sdr_grid_index(ctx, row + x * 3)];
       }
     } else if (ctx.rgb_axes) {
       for (int x = ctx.bounds_x0; x < ctx.bounds_x1; ++x) {
@@ -298,11 +349,14 @@ void accumulate_bounds_row_scan(const AVFrame& frame, const float sdr_white_nits
   ctx.linesize = frame.linesize[0];
   ctx.bounds_x0 = bounds.x0;
   ctx.bounds_x1 = bounds.x1;
-  ctx.mode = pane_accum_mode(out);
   ctx.rgb_axes = rgb_axes;
   ctx.trc = frame.color_trc;
   ctx.primaries = frame.color_primaries;
   ctx.sdr_white_nits = sdr_white_nits;
+  if (pane_accum_mode(out) == PaneAccumMode::SdrDerivedPq) {
+    static const PqGridLookup pq_grid;
+    ctx.pq_grid = &pq_grid;
+  }
 
   const int row_count = bounds.y1 - bounds.y0;
   const int sample_width = bounds.x1 - bounds.x0;

@@ -23,7 +23,21 @@ This adds forced two-worker F2 windows where the shipping policy uses more than 
 
 Both panes are 3840×2160 full-range RGB48 with a full-frame `Stretch` ROI. The mixed pairs combine BT.2020 PQ (left) with either BT.709 SDR or BT.2020 HLG (right). The five-band synthetic scene uses seeds 1 and 2 for the two panes; PQ includes 10,000-nit peak stripes, HLG uses the BT.2100 scene OETF, and SDR uses inverse gamma 2.4 and a 100-nit reference white. The neutral collision fixture uses two PQ frames, gray codes 30,000 and 48,000. Each pane has 8,294,400 hits in the neutral bin at flat index 33,024.
 
-Before any timings for a fixture, an independent pixel traversal and exact rational BT.2100 bin projection verify every bin and the valid count in each pane for each F2 policy. For SDR, the oracle shares the existing SDR-to-BT.2020 PQ color transform, but does not call either timed accumulator or its projection code.
+Before any timings for a fixture, an independent pixel traversal and exact rational BT.2100 bin projection verify every bin and the valid count in each pane for each F2 policy. The SDR reference converts linear BT.2020 to PQ RGB48 for every pixel, bypassing the lookup table.
+
+## Mixed PQ and SDR update
+
+The SDR pane now uses a shared 352 KiB table to estimate PQ values in grid units. If either axis is within 1/32 of a bin boundary, the scan uses the full PQ RGB48 conversion for that pixel. This applies to both Cb/Cr and B′/R′ axes. Native PQ and HLG still use their input signals directly.
+
+On the Linux host below, five paired runs alternated the order of the baseline (`cecebfd`) and updated binaries. The table shows the median of each binary's five reported medians. All bin and sample counts matched the reference in every run.
+
+| Paired 4K fixture | One worker before | One worker after | Four workers before | Four workers after |
+|---|---:|---:|---:|---:|
+| PQ / BT.709 SDR | 345.92 ms | 119.86 ms | 90.67 ms | 33.95 ms |
+| PQ / HLG | 38.47 ms | 38.44 ms | 12.12 ms | 12.05 ms |
+| PQ / PQ neutral | 48.54 ms | 47.71 ms | 12.85 ms | 12.63 ms |
+
+With all three scopes enabled, the PQ/SDR CPU staging test completed **7 of 8** scheduled updates in each two-second window, up from **5 of 8**. Staging throughput held at 233 and 235 pairs/s in the two runs. These figures measure CPU work only. The original measurements below predate the lookup table.
 
 ## Host and compiler
 
