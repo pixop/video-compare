@@ -28,18 +28,26 @@ on a long tick.
   Press `0` to check for a black difference image. The match targets the default
   8-bit conversion to BT.709 with `zscale` at 500 nits. Other conversion settings
   or rounding differences between FFmpeg builds can leave small residuals.
-- **Native HDR** — On a wide-gamut display, move the divider across the six
-  patches and the outer ring. The left clip targets the BT.709 boundary and
-  the right extends to BT.2020. The inner half of the radius is identical.
-  The visible difference depends on the display's gamut and color management.
-- **HDR analysis on an SDR display** — Use the second command and press `0`
-  or compare the vectorscope traces. The HDR scopes use the original colors
-  even when the preview compresses them to fit the display.
+- **HDR vectorscope** — With the second command, the right pane should show
+  a continuous hexagon. The six fixed patches put bright dots in the 58% PQ
+  target boxes. The left trace stays closer to the center. This also works
+  on an SDR display because the scope reads the signal before preview mapping.
+- **Native HDR** — Move the divider across the patches and the outer ring.
+  The wheels share the inner disk from gray to BT.709 at half the radius.
+  The right wheel continues through P3-D65 at three quarters of the radius
+  and reaches BT.2020 at the rim. Press `0` to see where they differ. The
+  visible difference depends on the display's gamut and color management.
 
-The generator converts each wide color to linear BT.709, clips negative
-channels to zero and encodes the result back in BT.2020 PQ for the left clip.
-It then chooses nearby 10-bit codes that give the same SDR pixel. The two
-colors can differ in luminance as well as saturation in HDR.
+The BT.2020 patches use the vectorscope's 58% PQ bar reference (593/1023 on
+each active RGB channel). The generator interpolates 720 hues in PQ so the
+trace stays connected near the primaries. It limits P3 colors to BT.2020
+and holds the outer eight pixels at full saturation.
+
+For the left clip, the generator converts each color to linear BT.709,
+clips negative channels to zero and converts back to BT.2020 PQ. It chooses
+nearby 10-bit codes that give the same SDR pixel while keeping the BT.2020
+rim on the intended vectorscope bins. The two colors can differ in luminance
+as well as saturation in HDR.
 
 ## Luminance
 

@@ -19,7 +19,9 @@ FRAMES = FPS * SECONDS
 LEVELS = np.array([0, .01, .1, 1, 10, 50, 100, 203, 400, 1000, 4000, 10000])
 TRANSFERS = {"sdr": "bt709", "pq": "smpte2084", "hlg": "arib-std-b67"}
 Y2020 = np.array([.2627, .6780, .0593])
-HUES = 2 * FRAMES  # Two hue samples per tick of the rotating wheel.
+HUES = 4 * FRAMES  # 120 samples per side of the vectorscope hexagon.
+PQ_BAR = 593 / 1023  # Same full-range 58% PQ reference as the HDR vectorscope.
+R709, R_P3, R2020, RADIUS = 74, 111, 140, 148
 SDR_FILTER = "format=rgb48,zscale=p=bt709:t=iec61966-2-1:npl=500"
 DARK = .25
 
@@ -96,57 +98,111 @@ def rgb_to_xyz(primaries):
 
 
 BT709 = rgb_to_xyz([(.64, .33), (.30, .60), (.15, .06)])
+P3 = rgb_to_xyz([(.68, .32), (.265, .69), (.15, .06)])
 BT2020 = rgb_to_xyz([(.708, .292), (.170, .797), (.131, .046)])
 
 
-def pq_yuv(rgb):
-    pq = signal(rgb, "pq")
+def pq_nits(pq):
+    p = pq ** (32 / 2523)
+    return 10000 * (np.maximum(p - 3424 / 4096, 0) / (2413 / 128 - 2392 / 128 * p)) ** (16384 / 2610)
+
+
+def pq_yuv(pq):
     y = pq @ Y2020
     cb = (pq[..., 2] - y) / (1 - Y2020[2])
     cr = (pq[..., 0] - y) / (1 - Y2020[0])
     return np.stack([64 + 876 * y, 512 + 448 * cb, 512 + 448 * cr], axis=-1)
 
 
-def sdr_colors(yuv):
-    # Run the same 500-nit conversion as ordinary playback on a single palette image.
-    planes = np.moveaxis(yuv.reshape(-1, HUES, 3), -1, 0).astype("<u2")
+def convert_colors(yuv, sdr):
+    # Batch the candidate colors into a single raw frame. The final row may
+    # need padding when retrying just the colors that failed to match.
+    pixels = yuv.reshape(-1, 3)
+    padded = np.pad(pixels, ((0, -len(pixels) % HUES), (0, 0)), mode="edge")
+    planes = np.moveaxis(padded.reshape(-1, HUES, 3), -1, 0).astype("<u2")
     cmd = ["ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "yuv444p10le",
            "-video_size", f"{HUES}x{planes.shape[1]}", "-color_range", "tv", "-colorspace", "bt2020nc",
            "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-i", "pipe:0",
-           "-vf", SDR_FILTER, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+           "-vf", SDR_FILTER if sdr else "format=rgb48", "-pix_fmt", "rgb24" if sdr else "rgb48le",
+           "-f", "rawvideo", "-"]
     output = subprocess.check_output(cmd, input=planes.tobytes())
-    return np.frombuffer(output, np.uint8).reshape(yuv.shape)
+    rgb = np.frombuffer(output, np.uint8 if sdr else "<u2").reshape(-1, 3)
+    return rgb[:len(pixels)].reshape(yuv.shape)
+
+
+def scope_bins(yuv):
+    # Map limited-range chroma to the vectorscope's signed 257 x 257 grid.
+    return np.rint((yuv[..., 1:] - 512) * (256 / 896))
+
+
+def match_colors(wide, rim=False):
+    # Clip only the negative linear BT.709 channels, then store both colors
+    # in BT.2020 PQ. Independent rounding can leave visible seams in SDR.
+    to_709 = np.linalg.solve(BT709, BT2020)
+    narrow = np.maximum(pq_nits(wide) @ to_709.T, 0) @ np.linalg.inv(to_709).T
+    targets = pq_yuv(np.stack([signal(narrow, "pq"), wide]))
+    palette = np.zeros_like(targets, dtype="<u2")
+    pending = np.arange(len(wide))
+    for radius in (2, 4):
+        # Search a larger neighborhood only for the few remaining colors.
+        axis = np.arange(-radius, radius + 1)
+        offsets = np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), axis=-1).reshape(-1, 3)
+        goal = targets[:, pending, None, :]
+        candidates = np.rint(goal) + offsets
+        error = np.sum((candidates - goal) ** 2, axis=-1)
+        if rim:
+            # Keep every sample on its intended hexagon bin after RGB48 conversion.
+            decoded = convert_colors(candidates[1], sdr=False) / 65535
+            off_target = scope_bins(pq_yuv(decoded)) != scope_bins(goal[1])
+            error[1, off_target.any(axis=-1)] = np.inf
+
+        # Pack each 8-bit RGB triplet into one integer for the pairwise comparison.
+        left, right = convert_colors(candidates, sdr=True).astype(int) @ [65536, 256, 1]
+        for i, index in enumerate(pending):
+            a, b = np.nonzero(left[i, :, None] == right[i, None, :])
+            if not a.size:
+                continue
+            scores = error[0, i, a] + error[1, i, b]
+            best = np.argmin(scores)
+            if np.isfinite(scores[best]):
+                palette[0, index] = candidates[0, i, a[best]]
+                palette[1, index] = candidates[1, i, b[best]]
+        pending = np.flatnonzero(palette[0, :, 0] == 0)  # Legal Y′ starts at 64.
+        if not pending.size:
+            return palette
+    raise ValueError(f"No matching SDR pair for {pending.size} gamut samples")
 
 
 @lru_cache(maxsize=1)
 def gamut_palette():
-    # Project each hue into linear BT.709 and remove only the negative components.
-    # Both sets of colors are stored in the same BT.2020 PQ encoding.
-    vertices = 100 * np.array([[1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1], [1, 0, 1]])
-    sector, step = np.divmod(np.arange(HUES), HUES // 6)
-    wide = vertices[sector] + (vertices[(sector + 1) % 6] - vertices[sector]) * (step * 6 / HUES)[:, None]
-    to_709 = np.linalg.solve(BT709, BT2020)
-    narrow = np.maximum(wide @ to_709.T, 0) @ np.linalg.inv(to_709).T
-
-    # Independent 10-bit rounding can leave visible seams. Pick the nearest pair
-    # of codes around each target that produces the same 8-bit SDR pixel.
-    targets = pq_yuv(np.stack([narrow, wide]))
-    offsets = np.mgrid[-2:3, -2:3, -2:3].reshape(3, -1).T
-    candidates = np.rint(targets[:, :, None, :]) + offsets
-    error = np.sum((candidates - targets[:, :, None, :]) ** 2, axis=-1)
-    # Pack RGB into one integer per candidate for the pairwise comparison.
-    left, right = sdr_colors(candidates).astype(int) @ [65536, 256, 1]
-    palette = np.empty_like(targets, dtype="<u2")
-    for h in range(HUES):
-        a, b = np.nonzero(left[h, :, None] == right[h, None, :])
-        if a.size == 0:
-            raise ValueError(f"No matching SDR pair for hue {h}")
-        best = np.argmin(error[0, h, a] + error[1, h, b])
-        palette[0, h] = candidates[0, h, a[best]]
-        palette[1, h] = candidates[1, h, b[best]]
-    if np.any(np.all(palette[0] == palette[1], axis=1)):
-        raise ValueError("Gamut palettes must remain distinct in PQ")
-    return narrow, palette
+    # Interpolate hue in PQ so even the darkest increments near a primary
+    # advance by at most one vectorscope bin. Use the same hues in each gamut.
+    vertices = PQ_BAR * np.array([[1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1], [1, 0, 1]])
+    rim = np.linspace(vertices, np.roll(vertices, -1, axis=0), HUES // 6,
+                      endpoint=False, axis=1).reshape(HUES, 3)
+    bins = scope_bins(pq_yuv(rim))
+    if np.any(np.abs(bins - np.roll(bins, 1, axis=0)) > 1):
+        raise ValueError("Too few hues for a connected vectorscope outline")
+    linear = pq_nits(rim)
+    inner = linear @ np.linalg.solve(BT2020, BT709).T
+    # A small part of P3 red lies outside BT.2020.
+    p3 = np.maximum(linear @ np.linalg.solve(BT2020, P3).T, 0)
+    # Half-pixel radial steps. Hold the final eight pixels at full saturation
+    # so every hue is sampled even where the circle crosses the pixel grid.
+    rings = np.concatenate([
+        np.linspace(signal(inner, "pq"), signal(p3, "pq"), 2 * (R_P3 - R709), endpoint=False),
+        np.linspace(signal(p3, "pq"), rim, 2 * (R2020 - R_P3), endpoint=False),
+    ])
+    palette = np.empty((2, len(rings) + 1, HUES, 3), dtype="<u2")
+    # Limit temporary storage for the candidate search.
+    for start in range(0, len(rings), 4):
+        batch = rings[start:start + 4]
+        matched = match_colors(batch.reshape(-1, 3))
+        palette[:, start:start + len(batch)] = matched.reshape(2, len(batch), HUES, 3)
+    palette[:, -1] = match_colors(rim, rim=True)
+    if np.any(np.all(palette[0, -1] == palette[1, -1], axis=1)):
+        raise ValueError("Gamut rims must remain distinct in PQ")
+    return inner, palette
 
 
 def wheel(wide):
@@ -162,7 +218,7 @@ def wheel(wide):
     narrow, palettes = gamut_palette()
     palette = palettes[int(wide)]
     for x, y, index in patches:
-        planes[:, y:y + 80, x:x + 144] = palette[index * HUES // 6, :, None, None]
+        planes[:, y:y + 80, x:x + 144] = palette[-1, index * HUES // 6, :, None, None]
 
     # One tick per frame. The white dot follows red clockwise from noon.
     y, x = np.mgrid[-192:192, -192:192] + .5
@@ -180,15 +236,19 @@ def wheel(wide):
     region[0] = np.rint(64 + 876 * signal(dial, "pq"))
 
     # Both wheels share a gradient from gray to the BT.709 boundary.
-    inner = distance <= 74
-    rim = (distance > 74) & (distance <= 148)
-    saturation = distance[inner, None] / 74
+    inner = distance <= R709
+    outer = (distance > R709) & (distance <= RADIUS)
+    level = np.rint(2 * (np.minimum(distance[outer], R2020) - R709)).astype(int)
+    saturation = distance[inner, None] / R709
     hue = np.rint(phase * HUES / FRAMES).astype(int)
+    rim = (distance >= R2020) & (distance <= RADIUS)
+    if np.unique(hue[rim] % HUES).size != HUES:
+        raise ValueError("The rim does not contain every hue")
     for i in range(FRAMES):
         index = (hue - i * (HUES // FRAMES)) % HUES
         gradient = 40 + saturation * (narrow[index[inner]] - 40)
-        region[:, inner] = np.rint(pq_yuv(gradient)).T
-        region[:, rim] = palette[index[rim]].T
+        region[:, inner] = np.rint(pq_yuv(signal(gradient, "pq"))).T
+        region[:, outer] = palette[level, index[outer]].T
         angle = 2 * np.pi * i / FRAMES
         dot = np.hypot(x - 183 * np.sin(angle), y + 183 * np.cos(angle))
         region[0, distance > 176] = round(64 + 876 * signal(DARK, "pq"))
