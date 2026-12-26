@@ -18,7 +18,9 @@ Other targets (not part of `check`):
 - `make integration` — real `VideoCompare` compare loop under SDL dummy/software. Uses ffmpeg-generated clips and the existing JPEG stills. Needs the `ffmpeg` CLI.
 - `make stress` — same binary as integration. Runs `seek-burst-forward` and `seek-burst-mixed` on longer GOP-1 clips, 20 times each by default (`STRESS_RUNS=100 make stress`). Not part of `integration` either.
 
-GitHub Actions runs `make`, `make check`, and `make integration` on Ubuntu 24.04, macOS 15 Intel, and Windows/MSYS2 UCRT64.
+GitHub Actions runs `make`, `make check`, and `make integration` on Ubuntu 24.04, macOS 15 (Apple Silicon), and Windows/MSYS2 UCRT64.
+
+`multi-right-sync` and `quantized-sync` disable simulated VSync on the dummy renderer so that only the player paces the comparison. Both check the displayed timestamp against elapsed time.
 
 Integration scenarios (one fresh process each):
 

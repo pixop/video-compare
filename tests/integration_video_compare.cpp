@@ -354,6 +354,10 @@ struct SyncPlaybackTiming {
   Clock::time_point started;
   Clock::time_point pause_requested;
 
+  static bool applies_to(Scenario scenario) {
+    return scenario == Scenario::MultiRightSync || scenario == Scenario::QuantizedSync;
+  }
+
   bool check(double pts) const {
     // The event thread can wake late on a busy runner. Keep the existing
     // allowances for startup lag and playback lead relative to elapsed time.
@@ -1349,7 +1353,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(200);
     interactive_crop(SDLK_B, SDL_SCANCODE_B, 40, 25, 240, 125);
-  } else if (scenario == Scenario::MultiRightSync || scenario == Scenario::QuantizedSync) {
+  } else if (SyncPlaybackTiming::applies_to(scenario)) {
     // Exercise normal playback, then count exact steps from a known position.
     push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
     std::this_thread::sleep_until(timing.started + std::chrono::seconds(2));
@@ -1977,6 +1981,15 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
   try {
     VideoCompare video_compare(config, keyframe_landing_observer);
+    if (SyncPlaybackTiming::applies_to(scenario)) {
+      // SDL simulates VSync with sleeps on the dummy renderer. Late wakeups
+      // on each catch-up frame can throttle the 60/30/25 fps comparison.
+      SDL_Window* window = SDL_GetWindowFromID(first_sdl_window_id());
+      SDL_Renderer* renderer = window != nullptr ? SDL_GetRenderer(window) : nullptr;
+      if (renderer == nullptr || !SDL_SetRenderVSync(renderer, 0)) {
+        throw std::runtime_error(std::string("Cannot disable simulated VSync for sync playback test: ") + SDL_GetError());
+      }
+    }
     if (scenario == Scenario::StartupKeyframe) {
       // Process pause and seek before the first normal frame fetch, independent of startup speed.
       push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
