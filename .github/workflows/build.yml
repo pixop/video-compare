@@ -129,6 +129,9 @@ jobs:
             video-compare.exe
             *.dll
             README.md
+            docs/HDR_STATUS.md
+            docs/benchmark_hdr_*.md
+            docs/images/
             LICENSE.md
             licenses/
           retention-days: 90
@@ -159,7 +162,8 @@ jobs:
 
           mkdir -p release
           cp -f video-compare.exe README.md LICENSE.md release/
-          cp -a licenses release/
+          cp -a licenses docs release/
+          test -s release/docs/HDR_STATUS.md
           # Copy all DLLs (if any) from the Windows artifact bundle.
           shopt -s nullglob
           dlls=( *.dll )
@@ -305,6 +309,9 @@ jobs:
           path: |
             video-compare
             README.md
+            docs/HDR_STATUS.md
+            docs/benchmark_hdr_*.md
+            docs/images/
             LICENSE.md
             licenses/
           retention-days: 90
@@ -363,6 +370,9 @@ jobs:
           path: |
             video-compare
             README.md
+            docs/HDR_STATUS.md
+            docs/benchmark_hdr_*.md
+            docs/images/
             LICENSE.md
             licenses/
           retention-days: 90

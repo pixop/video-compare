@@ -358,7 +358,7 @@ On Fedora Linux the required development packages can be installed via `dnf`:
 dnf install make gcc-c++ ffmpeg-devel SDL3-devel SDL3_ttf-devel
 ```
 
-If your distribution does not package SDL3, use the [pinned build script](scripts/build_sdl3_prefix.sh) and pass its install path as `SDL3_PREFIX` to `make`.
+If your distribution does not package SDL3, run `scripts/build_sdl3_prefix.sh` from the source checkout and pass its install path as `SDL3_PREFIX` to `make`.
 
 ### Instructions
 
