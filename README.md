@@ -203,6 +203,12 @@ and leaves the right input unchanged.
 
     video-compare --hdr --hdr-gain 2.03:1 left.mkv right.mkv
 
+The source checkout includes five animated reference clips in `patterns/`. Try the
+gamut wheels with the vectorscope or see `patterns/README.md` for the SDR, PQ and HLG
+luminance comparisons.
+
+    video-compare --hdr --vectorscope-window patterns/gamut-709.mkv patterns/gamut-2020.mkv
+
 ## Scope color modes
 
 Use `--scope-color-mode` to choose `luminance`, `rgb` or `yuv` for all scopes, or set each

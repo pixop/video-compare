@@ -52,3 +52,9 @@ licenses/FFMPEG-SOURCE.txt
 *.avi
 *.ts
 /vmaf_*
+
+# Reference clips and their generator
+!/patterns/generate.py
+!/patterns/gamut-*.mkv
+!/patterns/luminance-*.mkv
+/patterns/__pycache__/
