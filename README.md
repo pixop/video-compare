@@ -165,7 +165,8 @@ right videos, and the active right video can be switched within the UI:
     video-compare reference.mp4 rendition1.mp4 rendition2.mp4
 
 Use the `::` separator to override input options such as filters, decoding, gain and
-reference levels for individual right videos.
+reference levels for individual right videos. A left-hand `__` copies the first
+right video's filename and leaves its overrides on the right.
 
     video-compare -r yadif input.mp4 output1.mp4 \
         output2.mp4::filters=__,scale=1920:-1 \

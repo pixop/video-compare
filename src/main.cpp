@@ -1119,19 +1119,14 @@ int main(int argc, char** argv) {
 
       config.left.file_name = args.pos[0];
 
-      // Parse multiple right videos
-      // right_template already has all the parsed options
-      right_template.file_name = args.pos[1];
-
-      // Resolve placeholders for first right video
-      resolve_mutual_placeholders(config.left.file_name, right_template.file_name, "video file", true);
-
       // Create right videos from all remaining file arguments
       for (size_t i = 1; i < args.pos.size(); ++i) {
         RightVideoSpec spec = parse_right_video_spec(args.pos[i]);
 
         InputVideo right_video = right_template;
         right_video.file_name = spec.file_name;
+        // A left-hand __ takes the first right filename without its :: overrides.
+        resolve_mutual_placeholders(config.left.file_name, right_video.file_name, "video file", true);
         right_video.side = Side::Right(static_cast<size_t>(i - 1));
         right_video.side_description = i == 1 ? "Right" : "Right" + std::to_string(i);
         right_video.demuxer_options = nullptr;
@@ -1143,10 +1138,6 @@ int main(int argc, char** argv) {
 
         apply_right_video_spec(right_video, spec, right_template, config.native_hdr);
         validate_tone_mapping_for_side(right_video.side_description, right_video.tone_mapping_mode, right_video.tone_map_algorithm);
-
-        // Resolve placeholders for this right video
-        std::string left_file = config.left.file_name;
-        resolve_mutual_placeholders(left_file, right_video.file_name, "video file", true);
 
         config.right_videos.push_back(right_video);
       }

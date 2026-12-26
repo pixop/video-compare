@@ -85,6 +85,12 @@ Press `P` at (592, 192). The HLG step should read roughly 138 nits on the left a
 In both comparisons the RGB and YUV codes should match. Press `S` to swap the
 readings or `0` to see the luminance difference.
 
+To check a per-file override, open the same clip three times. Only the first
+right input uses 600 nits. Press `Tab` to switch to the second right input.
+Both sides should then match at the default 1,000-nit peak.
+
+    video-compare --hdr __ patterns/luminance-hlg.mkv::hlg-peak-nits=600 __
+
 ## Regeneration
 
 Install NumPy and Pillow for Python 3 and put FFmpeg with `zscale`, 10-bit
