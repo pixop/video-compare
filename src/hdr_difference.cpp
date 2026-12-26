@@ -120,6 +120,17 @@ float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, const
   return std::max(min_delta_nits, *p99);
 }
 
+Settings settings_for_frames(const AVFrame& left, const AVFrame& right, difference_view::Mode mode, bool luma_only, float sdr_white_nits) {
+  return {
+      mode,
+      luma_only,
+      mode == difference_view::Mode::LegacyAbs ? kWhiteDeltaNits : estimate_white_delta_nits(left, right, left.color_trc, right.color_trc, luma_only, sdr_white_nits),
+      sdr_white_nits,
+      left.color_primaries,
+      right.color_primaries,
+  };
+}
+
 void write_row(const uint16_t* left, const uint16_t* right, uint16_t* output, const int pixels,
                const AVColorTransferCharacteristic left_trc, const AVColorTransferCharacteristic right_trc, const Settings& settings) {
   switch (settings.mode) {

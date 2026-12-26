@@ -8,6 +8,7 @@
 #include <vector>
 #include "hdr_native_fp16_upload.h"
 #include "hdr_output.h"
+#include "hdr_preview.h"
 #include "overlay_colors.h"
 #include "row_workers.h"
 
@@ -49,7 +50,7 @@ bool check_readback(SDL_Renderer* renderer) {
     if (rect.x == 1) {
       pixels[4] = 0x4400;  // 4.0, now brighter than the untouched pixel.
     }
-    if (!hdr_output::try_write_fp16_texture(video.get(), rect, [&](uint16_t* dst, int) { std::copy_n(pixels.data() + rect.x * 4, rect.w * 4, dst); })) {
+    if (!hdr_output::try_write_texture<uint16_t>(video.get(), rect, [&](uint16_t* dst, int) { std::copy_n(pixels.data() + rect.x * 4, rect.w * 4, dst); })) {
       return false;
     }
     if (!SDL_SetTextureScaleMode(video.get(), mode) || !SDL_SetRenderColorScale(renderer, hdr_output::native_video_color_scale(white)) || !SDL_RenderTexture(renderer, video.get(), nullptr, nullptr) ||
@@ -94,7 +95,7 @@ bool check_readback(SDL_Renderer* renderer) {
 
 // Time conversion alone, or compare the two SDL submission paths with a
 // one-pixel draw and readback to synchronize each sample. No swap or vsync.
-bool benchmark(SDL_Renderer* renderer) {
+bool benchmark(SDL_Renderer* renderer, bool preview = false) {
   constexpr int w = 3840, h = 2160;
   const SDL_Rect full{0, 0, w, h};
   const auto video = renderer ? linear_texture(renderer, SDL_TEXTUREACCESS_STREAMING, w, h, 1.0F) : Texture(nullptr, SDL_DestroyTexture);
@@ -102,12 +103,14 @@ bool benchmark(SDL_Renderer* renderer) {
   if (renderer && (!target || !video || !SDL_SetTextureBlendMode(video.get(), SDL_BLENDMODE_NONE) || !SDL_SetRenderTarget(renderer, target.get()))) {
     return false;
   }
-  std::vector<uint16_t> left(w * h * 3), right(w * h * 3), staged(w * h * 4);
+  std::vector<uint16_t> left(w * h * 3), right(w * h * 3), staged(preview ? 0 : w * h * 4);
+  std::vector<uint32_t> packed(preview ? w * h : 0);
   for (size_t i = 0; i < left.size(); ++i) {
     left[i] = static_cast<uint16_t>((i * 13 + (i % 3) * 211) % 49152);
     right[i] = static_cast<uint16_t>(left[i] + (i % 127));
   }
   AVFrame l{}, r{};
+  l.format = r.format = AV_PIX_FMT_RGB48LE;
   l.width = r.width = w;
   l.height = r.height = h;
   l.linesize[0] = r.linesize[0] = w * 6;
@@ -123,13 +126,16 @@ bool benchmark(SDL_Renderer* renderer) {
     l.color_trc = r.color_trc = trc;
     for (bool difference : {false, true}) {
       const auto write = [&](uint16_t* pixels, int pitch) { hdr_native_fp16_upload::convert_split(l, r, w / 2, pixels, pitch, ctx, difference); };
+      const hdr_preview::Settings settings{SDL_PIXELFORMAT_ARGB2101010, 0, ctx.sdr_white_nits, difference, ctx.diff_mode, ctx.diff_luma_only};
       std::array<std::array<double, 31>, 2> times{};
       for (int run = 0; run < 34; ++run) {
         for (int step = 0; step < paths; ++step) {
           const int path = (run + step) % paths;  // Alternate which method goes first.
           const auto start = std::chrono::steady_clock::now();
-          if (path == 1) {
-            if (!hdr_output::try_write_fp16_texture(video.get(), full, write)) {
+          if (preview) {
+            hdr_preview::convert(l, r, full, w / 2, packed.data(), w * 4, settings, workers);
+          } else if (path == 1) {
+            if (!hdr_output::try_write_texture<uint16_t>(video.get(), full, write)) {
               return false;
             }
           } else {
@@ -156,7 +162,7 @@ bool benchmark(SDL_Renderer* renderer) {
       for (int path = 0; path < paths; ++path) {
         auto& t = times[path];
         std::sort(t.begin(), t.end());
-        const char* method = renderer ? (path ? "lock" : "update") : "CPU";
+        const char* method = renderer ? (path ? "lock" : "update") : (preview ? "preview" : "CPU");
         std::printf("BENCH %s 4K split %s %s workers=%d median=%.3f ms p95=%.3f ms\n", method, hdr_color::native_hdr_transfer_label(trc), difference ? "adaptive-luma" : "video", workers.size(), t[15], t[29]);
       }
     }
@@ -201,6 +207,9 @@ int main() {
     SDL_Quit();
     std::printf("PASS %s linear RGBA16F readback after filter change\n", backend);
   } else if (timed && !benchmark(nullptr)) {
+    return EXIT_FAILURE;
+  }
+  if (std::getenv("HDR_PREVIEW_BENCH") && !benchmark(nullptr, true)) {
     return EXIT_FAILURE;
   }
   std::puts("PASS HDR white compensation");

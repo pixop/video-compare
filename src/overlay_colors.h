@@ -1,4 +1,5 @@
 #pragma once
+#include "hdr_color.h"
 #include <SDL3/SDL.h>
 
 namespace overlay {
@@ -16,8 +17,16 @@ struct Colors {
   // SDL converts sRGB textures to linear RGB before scaling. Keeping this
   // separate from the bytes lets even white glyphs exceed SDR white.
   float text_scale;
+  Uint8 text_mod{255};
 
   bool draw_text(SDL_Renderer* renderer, SDL_Texture* texture, const SDL_FRect* src, const SDL_FRect* dst) const {
+    if (text_mod != 255) {
+      if (!SDL_SetTextureColorMod(texture, text_mod, text_mod, text_mod)) {
+        return false;
+      }
+      const bool drawn = SDL_RenderTexture(renderer, texture, src, dst);
+      return SDL_SetTextureColorMod(texture, 255, 255, 255) && drawn;
+    }
     if (text_scale == 1.0F) {
       return SDL_RenderTexture(renderer, texture, src, dst);
     }
@@ -44,5 +53,13 @@ constexpr Colors colors(bool hdr, float boost = kDefaultHdrTextBoost, SDL_Color 
   panel.a = kPanelAlpha;
   emphasis.a = kEmphasisAlpha;
   return {text, background_color(hdr, background), background_color(hdr, panel), background_color(hdr, emphasis), hdr ? boost : 1.0F};
+}
+
+inline Colors preview_colors(float boost) {
+  // Compress glyphs with the same curve as 100-nit white at zero EV.
+  // Keep the dark HDR backplates and leave opacity and video exposure independent.
+  auto result = colors(true, 1.0F);
+  result.text_mod = static_cast<Uint8>(255.0F * hdr_color::linear_to_srgb(boost / (1.0F + boost)) + 0.5F);
+  return result;
 }
 }  // namespace overlay

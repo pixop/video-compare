@@ -74,7 +74,8 @@ struct VideoCompareConfig {
   float ui_scale{1.0F};
   FontSelection font_selection{};
   bool use_10_bpc{false};
-  bool native_hdr{false};
+  bool native_hdr{false};  // --hdr input processing and analysis, independent of presentation.
+  hdr_output::Options hdr_output;
   float hdr_text_boost{overlay::kDefaultHdrTextBoost};
   unsigned sdr_white_nits{static_cast<unsigned>(hdr_color::kDefaultSdrWhiteNits)};
   bool fast_input_alignment{false};

@@ -39,6 +39,7 @@ static const std::vector<ControlSection> control_sections{
       {"T", "Toggle nearest-neighbor/bilinear video texture filtering"},
       {"Y", "Cycle through subtraction modes"},
       {"U", "Toggle luminance-only subtraction mode"},
+      {"[ / ]", "Decrease/increase HDR preview exposure by 0.5 EV on SDR output"},
       {"W", "Fit and center window to current video view"},
       {"X", "Show the current video frame and UI update rates (FPS)"},
       {"F1", "Toggle Histogram window"},

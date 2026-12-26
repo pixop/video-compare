@@ -179,11 +179,15 @@ class Display {
   const AspectLockMode aspect_lock_mode_;
   AspectViewMode aspect_view_mode_;
   const bool use_10_bpc_;
-  const bool native_hdr_;
-  const overlay::Colors overlay_colors_;
+  const bool hdr_analysis_;
+  hdr_output::Options hdr_options_;
+  const float hdr_text_boost_;
+  overlay::Colors overlay_colors_;
   float sdr_white_nits_{hdr_color::kDefaultSdrWhiteNits};
   float scrgb_content_white_nits_{hdr_color::platform_scrgb_content_white_nits()};
   hdr_output::NativeHdrStatus native_hdr_status_;
+  bool native_output() const { return native_hdr_status_.use_native_texture(hdr_options_.mode); }
+  bool hdr_preview_active() const { return hdr_analysis_ && !native_output(); }
   bool fast_input_alignment_;
   bool bilinear_texture_filtering_;
   const ConversionFit conversion_fit_;
@@ -309,6 +313,7 @@ class Display {
   uint8_t* diff_buffer_{nullptr};
   uint32_t* left_buffer_{nullptr};
   hdr_native_fp16_upload::StagingBuffer hdr_staging_;
+  std::vector<uint32_t> preview_staging_;
   hdr_color::SdrUploadLut sdr_hdr_upload_lut_;
   uint32_t* right_buffer_{nullptr};
   std::array<uint8_t*, 3> diff_planes_;
@@ -406,6 +411,7 @@ class Display {
 
   void convert_to_packed_10_bpc(std::array<uint8_t*, 3> in_planes, std::array<size_t, 3> in_pitches, std::array<uint32_t*, 3> out_planes, std::array<size_t, 3> out_pitches, const SDL_Rect& roi);
   void upload_native_hdr_video(const AVFrame& left, const AVFrame& right, const SDL_Rect& left_roi, const SDL_Rect& right_roi, const SDL_Rect& right_destination);
+  void upload_hdr_preview(const AVFrame& left, const AVFrame& right, const SDL_Rect& left_roi, const SDL_Rect& right_roi, const SDL_Rect& right_destination);
   bool reject_native_hdr_scope(const ScopeWindow::Type type);
 
   void update_difference(std::array<uint8_t*, 3> planes_left, std::array<size_t, 3> pitches_left, std::array<uint8_t*, 3> planes_right, std::array<size_t, 3> pitches_right, int split_x);
@@ -523,7 +529,7 @@ class Display {
           const bool start_in_fullscreen,
           const std::string& left_file_name,
           const std::string& right_file_name,
-          float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits, float hdr_text_boost = overlay::kDefaultHdrTextBoost);
+          float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits, float hdr_text_boost = overlay::kDefaultHdrTextBoost, hdr_output::Options hdr_options = {});
   ~Display();
 
   // Reinitialize size-dependent rendering resources while preserving the SDL window.

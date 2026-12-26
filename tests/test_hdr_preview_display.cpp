@@ -1,0 +1,131 @@
+#define SDL_MAIN_HANDLED
+#include "display.h"
+#include "frame_metadata.h"
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <random>
+#include <stdexcept>
+
+namespace {
+
+void check(bool ok, const char* message) {
+  if (!ok) {
+    throw std::runtime_error(message);
+  }
+}
+
+void key(Display& display, SDL_Keycode keycode) {
+  SDL_Event event{};
+  event.type = SDL_EVENT_KEY_DOWN;
+  event.key.key = keycode;
+  display.handle_event(event);
+}
+
+struct Capture {
+  std::string left, right, osd;
+
+  Capture(const std::string& l, const std::string& r, int index) {
+    const auto suffix = "_000" + std::to_string(index) + ".png";
+    left = l + suffix;
+    right = r + suffix;
+    osd = l + "_" + r + "_osd" + suffix;
+  }
+  ~Capture() {
+    std::remove(left.c_str());
+    std::remove(right.c_str());
+    std::remove(osd.c_str());
+  }
+};
+
+std::string read_png(const std::string& path) {
+  std::ifstream input(path, std::ios::binary);
+  std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+  check(bytes.size() > 33 && bytes.substr(1, 3) == "PNG", "missing PNG");
+  return bytes;
+}
+
+void exercise_preview(hdr_output::Mode mode) {
+  SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+  SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "software", SDL_HINT_OVERRIDE);
+  const std::string l = "preview-pq-" + std::to_string(std::random_device{}());
+  const std::string r = "preview-hlg-" + std::to_string(std::random_device{}());
+  constexpr int width = 320, height = 180;
+  Display display(0, Display::Mode::Split, false, false, false, 1, {}, Display::AspectLockMode::Off, Display::AspectViewMode::Stretch, true, true, false, false, ConversionFit::Stretch,
+                  {width, height}, width, height, 1, 1, false, false, l + ".mkv", r + ".mkv", 100, 2, {mode, -0.5F});
+  if (mode == hdr_output::Mode::Auto) {
+    // The same SDR-only backend must fail when the user explicitly requires HDR.
+    const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(SDL_CreateWindow("Strict HDR", 64, 64, SDL_WINDOW_HIDDEN), SDL_DestroyWindow);
+    check(window != nullptr, "strict output test window");
+    hdr_output::NativeHdrStatus status;
+    bool rejected = false;
+    try {
+      SDL_DestroyRenderer(hdr_output::create_renderer(window.get(), hdr_output::Mode::Native, status));
+    } catch (const std::runtime_error&) {
+      rejected = true;
+    }
+    check(rejected, "strict HDR output accepted the SDR renderer");
+  }
+  const auto release = [](AVFrame* frame) { av_frame_free(&frame); };
+  std::unique_ptr<AVFrame, decltype(release)> left(av_frame_alloc(), release), right(av_frame_alloc(), release);
+  for (auto* f : {left.get(), right.get()}) {
+    check(f != nullptr, "frame allocation");
+    f->format = AV_PIX_FMT_RGB48LE;
+    f->width = width;
+    f->height = height;
+    f->color_range = AVCOL_RANGE_JPEG;
+    f->color_primaries = AVCOL_PRI_BT2020;
+    f->color_trc = f == left.get() ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
+    check(av_frame_get_buffer(f, 32) == 0, "frame buffer allocation");
+    for (int y = 0; y < height; ++y) {
+      std::fill_n(reinterpret_cast<uint16_t*>(f->data[0] + y * f->linesize[0]), width * 3, 32768);
+    }
+    FrameMetadata::set_key(f, "paused");
+  }
+
+  SDL_Event move{};
+  move.type = SDL_EVENT_MOUSE_MOTION;
+  move.motion.x = width / 2;
+  move.motion.y = height / 2;
+  display.handle_event(move);
+  key(display, SDLK_SPACE);
+  key(display, SDLK_3);
+  const auto save = [&] {
+    key(display, SDLK_F);
+    check(display.possibly_refresh(left.get(), right.get(), "1/1", 40000), "paused refresh");
+  };
+  Capture before(l, r, 1), brighter(l, r, 2), restored(l, r, 3);
+  save();
+  key(display, SDLK_RIGHTBRACKET);
+  save();
+  key(display, SDLK_LEFTBRACKET);
+  save();
+  check(!display.get_play(), "exposure unpaused playback");
+  check(read_png(before.left) == read_png(brighter.left) && read_png(before.right) == read_png(brighter.right), "exposure affected source exports");
+  const auto osd = read_png(before.osd);
+  check(osd != read_png(brighter.osd) && osd == read_png(restored.osd), "exposure did not invalidate or restore the paused split");
+  check(osd.find("sRGB") != std::string::npos || osd.find("cICP\x01\x0d") != std::string::npos, "expected sRGB preview screenshot");
+}
+
+}  // namespace
+
+int main() {
+  try {
+    using hdr_output::Mode;
+    hdr_output::NativeHdrStatus status;
+    status.output_hdr_capable = true;
+    check(!status.use_native_texture(Mode::Auto) && status.use_native_texture(Mode::Native), "HDR loss must switch only automatic output");
+    status.display_hdr_enabled = true;
+    check(status.use_native_texture(Mode::Auto) && !status.use_native_texture(Mode::Sdr), "HDR return must respect forced SDR output");
+    const auto normal = overlay::preview_colors(1), boosted = overlay::preview_colors(2);
+    check(normal.text_mod < boosted.text_mod && boosted.text_mod < 255, "preview text boost must retain highlight headroom");
+    exercise_preview(Mode::Auto);
+    exercise_preview(Mode::Sdr);
+    std::puts("test_hdr_preview_display: OK");
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "FAIL: %s\n", e.what());
+    return 1;
+  }
+}

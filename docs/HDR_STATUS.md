@@ -1,4 +1,4 @@
-# WIP: Native HDR status (SDL 3.4.20)
+# HDR playback and analysis (SDL 3.4.20)
 
 See the [playback review and benchmarks](benchmark_hdr_playback.md) for correctness findings, 4K timings, the direct upload path and remaining hardware checks.
 
@@ -7,12 +7,12 @@ See the [playback review and benchmarks](benchmark_hdr_playback.md) for correctn
 - SDR remains the default. Opt into `--hdr` to mix BT.601/BT.709 SDR, PQ HDR10 and HLG. The 625-line and 525-line SD gamuts are distinct. SDR uses ideal-black BT.1886 with configurable reference white (default 100 nits).
 - Native PQ and HLG inputs require BT.2020 primaries and a supported matrix (`bt2020nc` for YUV). BT.2020 CL is rejected. SDR and JPEG inputs are qualified separately.
 - With `hdr_force_full_range_rgb_output`, `FormatConverter` converts limited-range YUV and explicitly limited RGB to **full-range RGB48** and preserves transfer metadata (`tests/test_hdr_yuv_fixture`).
-- Each input is converted to absolute linear nits, transformed from BT.2020 to BT.709 and scaled for `SDL_PIXELFORMAT_RGBA64_FLOAT` upload. Nominal scRGB content white is 80 nits on Windows and 100 nits on macOS. Video and magnification compensate for SDL's SDR white multiplier. The HUD follows the system SDR brightness setting. Overlay text gets an additional linear luminance multiplier (`--hdr-text-boost`, default 2). Use 1 for the original brightness.
+- Native output converts each input to absolute linear nits, transforms BT.2020 to BT.709 and scales for `SDL_PIXELFORMAT_RGBA64_FLOAT` upload. Nominal scRGB content white is 80 nits on Windows and 100 nits on macOS. Video and magnification compensate for SDL's SDR white multiplier. The HUD follows the system SDR brightness setting. Overlay text gets an additional linear luminance multiplier (`--hdr-text-boost`, default 2). Use 1 for the original brightness.
 - BT.2100 HLG per Table 5: inverse OETF per channel (65536-entry LUT), **one** OOTF gain `1000·Y_scene^0.2` on RGB with `Y_scene=0.2627R+0.678G+0.059B` scene-linear (`hdr_rgb48_pixel_to_display_linear_nits` shared by picker, renderer, metrics). Neutral 0.75 → ~203 nits; saturated (0.75,0,0) → **~40.85** Y nits (not ~53 from per-channel gamma).
-- Native `--hdr` requires a D3D11 or Metal renderer and active HDR on the renderer, window and display (`hdr_output::require_viable_native_hdr_output`). Linux fails this startup check.
+- With `--hdr`, the console reports either native HDR or HDR analysis with a tone-mapped SDR display. Use `-v` for the renderer, texture format and HDR headroom or preview exposure.
 - **P** prints full-range 16-bit RGB and YUV (Y′, Cb, Cr) after conversion and any `--hdr-gain`. YUV uses each input’s matrix (BT.601 or BT.709 for SDR, BT.2020 for PQ and HLG), with neutral chroma at 32768. The nits value is linear BT.2020 content luminance before the OS and display process it. When both sides contain picture data, `ΔY` is left minus right in nits.
 - **M** reports PSNR and SSIM for `[PQ luminance]` and includes the compared coordinates for a crop. It computes BT.2020 luminance in nits, encodes it with PQ and compares the resulting values with a peak of 1. Sampling runs on demand on a grid capped at 1920×1080. HDR VMAF is unavailable.
-- **F** saves both input frames with any `--hdr-gain` adjustment as tagged 16-bit PNGs. The BT.2020 PQ `_osd_` PNG includes visible overlays and captures the app’s output before OS or monitor tone mapping. Export requires an FFmpeg PNG encoder that writes color tags. HDR framebuffer readback still needs macOS and Windows testing.
+- **F** saves both input frames with any `--hdr-gain` adjustment as tagged 16-bit PNGs. The `_osd_` PNG includes visible overlays and captures the app’s output before OS or monitor processing. It uses BT.2020 PQ for native HDR and sRGB for the SDR preview. Export requires an FFmpeg PNG encoder that writes color tags. HDR framebuffer readback still needs macOS and Windows testing.
 - **Shift+F** saves both tagged input cutouts and a joined PNG. For mixed color inputs, the joined image uses full-range BT.2020 PQ at playback reference levels. PQ values already include input gain and are copied directly.
 - **F1** (histogram), **F2** (vectorscope) and **F3** (waveform) share one asynchronous worker that starts on demand. Only open scopes contribute to the job. Resizing reuses the latest counts or waveform preview. Closing one scope while paused keeps the other previews until the worker refreshes them.
 - **F2** by default projects native PQ/HLG directly from full-range nonlinear RGB48 to signed BT.2100 Table 6 Cb/Cr on a fixed **257×257** grid (−0.5…+0.5). The BT.2111-2 (2020) main chromatic bar targets use 10-bit HLG 75% narrow-range R′G′B′ (721 on, 64 off; normalize by subtracting 64 and dividing by 876) or PQ 58% full-range R′G′B′ (593 on, 0 off; divide by 1023). Tagged BT.709, sRGB and both BT.601 gamuts use their SDR transfer and gamut to reach linear BT.2020 at the configured reference white, then are encoded to BT.2020 PQ RGB48 for the common projection (labeled derived and referenced to the PQ bars). Unsupported metadata makes only that pane unavailable. Equal signal coordinates do not imply appearance matching across PQ/HLG. See `tests/test_hdr_vectorscope` and `tests/test_hdr_yuv_fixture`.
@@ -102,7 +102,7 @@ settings, use `--no-auto-options-file` to skip it.
 
 ## Playback details
 
-### SDR display
+### Default playback without `--hdr`
 
 Automatic tone mapping starts at 500 nits for HDR inputs. Set the initial peak with
 `-L` for the left input or `-R` for the right. MaxCLL metadata can update this value.
@@ -111,7 +111,38 @@ Use `-T rel` for an approximate comparison of relative brightness.
     video-compare -R 850 sdr_video.mp4 hdr_video.mp4
     video-compare -T rel -L 500 hdr_video.mp4 sdr_video.mp4
 
-### Native HDR inputs
+### HDR output selection
+
+| Option with `--hdr` | Behavior |
+|---|---|
+| `--hdr-output auto` (default) | Use native HDR on an active HDR display with Metal or Direct3D 11. Otherwise show the SDR preview, including on Linux. |
+| `--hdr-output native` | Fail at startup if native HDR is unavailable. Warn if HDR becomes inactive during playback. |
+| `--hdr-output sdr` | Always show the SDR preview, even on an HDR display. |
+
+With an HDR-capable linear renderer, automatic mode switches between native HDR and the
+preview when the window moves between HDR and SDR displays. A renderer that only supports
+sRGB stays in preview mode.
+
+### SDR preview with HDR analysis
+
+Use `--hdr-exposure` to set the initial exposure in stops (−16 to +16, default 0).
+Press `[` or `]` to decrease or increase it by 0.5 EV, including while paused.
+The same exposure applies to both inputs and the magnifier. Native playback, scopes,
+pixel readouts, metrics, subtraction values and source PNGs are independent of exposure.
+
+    video-compare --hdr --hdr-output sdr --hdr-exposure -2 reference.mkv encode.mkv
+
+The preview uses a fixed Reinhard curve. For BT.2020 luminance `Y` in nits, the output
+in linear display light is `Y / (Y + 100 × 2^−EV)`. At 0 EV, 100 nits maps to half
+brightness. The same scale applies to all three channels. Colors outside the BT.709
+gamut move toward the gray of equal luminance until they fit. An sRGB lookup table
+encodes the result for a 10-bit texture when supported or an 8-bit texture otherwise.
+When automatic mode keeps a linear Metal or Direct3D 11 renderer on an SDR screen,
+it uses an 8-bit sRGB texture so the sampler decodes it correctly.
+Diagnostic subtraction colors bypass tone mapping. Text uses `--hdr-text-boost` with
+the same curve at a fixed 0 EV so adjusting picture exposure keeps the HUD readable.
+
+### HDR inputs
 
 `--hdr` enables 10-bit processing and disables FFmpeg tone mapping. HLG uses a
 1,000-nit reference peak. `--sdr-white-nits` sets the SDR content reference and
@@ -154,7 +185,7 @@ Gain 1 skips processing. For other values the converter builds a lookup table fr
 same transfer curves used for playback. HLG uses a scene-linear factor of
 `gain^(1/1.2)` so its display-linear light level scales by the requested amount.
 
-### Native HDR subtraction
+### HDR subtraction
 
 Press `0` to show linear-light differences on the right, then use `Y` to cycle
 through the mappings. Fixed gain maps a 100-nit difference to white. Adaptive
@@ -165,8 +196,8 @@ Press `U` to toggle luminance-only comparison.
 ## Architecture boundaries
 
 - `hdr_native` qualifies the inputs and CLI options once at startup. `hdr_metadata` owns color-tag parsing, defaults and validation. SDL output probing lives separately in `hdr_output`.
-- The existing decoder, filter graph, canvas geometry and input handling are shared. Only native HDR enables the full-range RGB48 conversion contract. From there the SDR upload and metrics keep their own paths, while `display_native_hdr.cpp` owns HDR upload, subtraction, inspection and screenshot capture. The same color math serves playback and analysis.
-- `video_compare_native_hdr.cpp` schedules native HDR waveform/histogram jobs without routing them through the synchronous SDR scope path. Geometry comes from the frames on screen, so switching renditions or swapping inputs cannot leave a job with the wrong content bounds. Workers produce data only; SDL application and presentation remain on the main thread.
+- The existing decoder, filter graph, canvas geometry and input handling are shared. Both `--hdr` output paths use the same full-range RGB48 frames for analysis. Only the final upload differs. `hdr_native_fp16_upload.cpp` produces scRGB and `hdr_preview.cpp` produces packed sRGB. Both reuse the same linear-light subtraction mapping.
+- `video_compare_native_hdr.cpp` schedules HDR histogram, waveform and vectorscope jobs asynchronously. Geometry comes from the frames on screen, so switching renditions or swapping inputs cannot leave a job with the wrong content bounds. Workers produce data only. SDL drawing and presentation remain on the main thread.
 
 ## SDL 3.4.20 backend audit (source-only)
 
@@ -178,7 +209,7 @@ Set `SDL34_SOURCE` to an SDL 3.4.20 source checkout when running `make check` to
 
 | Item | Notes |
 |------|--------|
-| Linux interactive `--hdr` | Expected startup failure (no D3D11/Metal + HDR display). |
+| Linux native output | HDR analysis and SDR preview work on Linux. Native HDR presentation requires Metal or Direct3D 11. |
 | Per-input mixed reference peaks (HLG) | Single `kHlgReferencePeakNits` (1000) for OOTF; no per-file override yet. |
 | HDR VMAF | Not implemented (libvmaf lacks HDR color metadata). PQ luminance PSNR/SSIM only. |
 | HDR vectorscope (F2) | Native BT.2020 Cb/Cr and B′/R′ signal plots implemented (`tests/test_hdr_vectorscope`, `tests/test_hdr_scope_channels`). Visual E2E on real HDR panels still required. |

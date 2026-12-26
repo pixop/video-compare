@@ -632,10 +632,12 @@ int main(int argc, char** argv) {
          {"filters", {"-i", "--filters"}, "specify a comma-separated list of FFmpeg filters to be applied to both sides (e.g. scale=1920:-2,delogo=x=10:y=10:w=100:h=70)", 1},
          {"left-filters", {"-l", "--left-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the left video (e.g. format=gray,crop=iw:ih-240)", 1},
          {"right-filters", {"-r", "--right-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the right video (e.g. yadif,hqdn3d,pad=iw+320:ih:160:0)", 1},
-         {"hdr", {"--hdr"}, "native HDR presentation for BT.601/BT.709 SDR, PQ and HLG (can be mixed; implies --10-bpc and -T off); requires HDR/EDR display", 0},
+         {"hdr", {"--hdr"}, "HDR analysis and playback for BT.601/BT.709 SDR, PQ and HLG (can be mixed, implies --10-bpc and -T off)", 0},
+         {"hdr-output", {"--hdr-output"}, "presentation with --hdr: 'auto' (default, native HDR when available), 'native' (require HDR/EDR) or 'sdr' (tone-mapped preview)", 1},
+         {"hdr-exposure", {"--hdr-exposure"}, "exposure of the tone-mapped SDR preview with --hdr, in stops (-16 to 16, default 0). Use [ and ] to adjust by half a stop", 1},
          {"hdr-gain", {"--hdr-gain"}, "adjust input brightness in linear light with --hdr, including analysis and PNG exports. Use one positive factor or left:right (e.g. '2', '2.03:1' or ':0.5', default 1)", 1},
-         {"hdr-text-boost", {"--hdr-text-boost"}, "Overlay text luminance multiplier in native HDR mode (default 2, original brightness 1)", 1},
-         {"sdr-white-nits", {"--sdr-white-nits"}, "SDR reference white in native HDR mode (default 100 nits)", 1},
+         {"hdr-text-boost", {"--hdr-text-boost"}, "overlay text luminance multiplier with --hdr (default 2, compressed to fit the SDR preview)", 1},
+         {"sdr-white-nits", {"--sdr-white-nits"}, "SDR input reference white with --hdr (default 100 nits)", 1},
          {"find-filters", {"--find-filters"}, "find FFmpeg video filters that match the provided search term (e.g. 'scale', 'libvmaf' or 'dnn'; use \"\" to list all)", 1},
          {"conversion-size", {"--conversion-size"}, "shared conversion canvas size: 'max' (default, axis-wise maximum of filtered destinations) or an explicit [width]x[height] (e.g. 1920x1440)", 1},
          {"conversion-fit", {"--conversion-fit"}, "how filtered frames are placed on the conversion canvas: 'stretch' (default, scale to fill) or 'native' (1:1 centered samples with black padding)", 1},
@@ -781,6 +783,33 @@ int main(int argc, char** argv) {
       }
       config.use_10_bpc = args["10-bpc"];
       config.native_hdr = args["hdr"];
+      if (args["hdr-output"]) {
+        if (!config.native_hdr) {
+          throw std::logic_error{"--hdr-output requires --hdr"};
+        }
+        const auto& mode = static_cast<const std::string&>(args["hdr-output"]);
+        if (mode == "native") {
+          config.hdr_output.mode = hdr_output::Mode::Native;
+        } else if (mode == "sdr") {
+          config.hdr_output.mode = hdr_output::Mode::Sdr;
+        } else if (mode != "auto") {
+          throw std::logic_error{"--hdr-output expects auto, native or sdr"};
+        }
+      }
+      if (args["hdr-exposure"]) {
+        if (!config.native_hdr) {
+          throw std::logic_error{"--hdr-exposure requires --hdr"};
+        }
+        const auto& value = static_cast<const std::string&>(args["hdr-exposure"]);
+        if (!std::regex_match(value, SIGNED_NUMBER_RE)) {
+          throw std::logic_error{"--hdr-exposure expects a number in stops (e.g. -2 or 0.5)"};
+        }
+        const double exposure = parse_strict_double(value);
+        if (std::abs(exposure) > hdr_output::kExposureLimit) {
+          throw std::logic_error{"--hdr-exposure expects a number between -16 and 16 EV"};
+        }
+        config.hdr_output.exposure_ev = static_cast<float>(exposure);
+      }
       if (config.native_hdr) {
         config.use_10_bpc = true;
       }

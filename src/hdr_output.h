@@ -6,6 +6,16 @@
 
 namespace hdr_output {
 
+enum class Mode { Auto, Native, Sdr };
+
+constexpr float kExposureLimit = 16.0F;
+constexpr const char* kPreviewMessage = "[OUTPUT] HDR analysis active (tone-mapped SDR display)";
+
+struct Options {
+  Mode mode{Mode::Auto};
+  float exposure_ev{0.0F};
+};
+
 struct NativeHdrStatus {
   bool output_hdr_capable{false};
   bool display_hdr_enabled{false};
@@ -14,6 +24,10 @@ struct NativeHdrStatus {
   std::string renderer_name;
 
   bool display_output_may_clip() const { return !display_hdr_enabled; }
+  // Strict native mode retains its clipping warning if HDR is lost after launch.
+  bool use_native_texture(Mode mode) const {
+    return output_hdr_capable && (mode == Mode::Native || (mode == Mode::Auto && display_hdr_enabled));
+  }
 };
 
 // SDL multiplies the requested draw scale by the renderer SDR white point.
@@ -25,8 +39,8 @@ inline float native_video_color_scale(float sdr_white_level) {
 
 // SDL owns this write-only rectangle. Fill every pixel before unlocking.
 // Only the main thread calls SDL. The synchronous row jobs may write pixels.
-template <typename Write>
-bool try_write_fp16_texture(SDL_Texture* texture, const SDL_Rect& destination, Write write) {
+template <typename Pixel, typename Write>
+bool try_write_texture(SDL_Texture* texture, const SDL_Rect& destination, Write write) {
   void* pixels = nullptr;
   int pitch = 0;
   if (!SDL_LockTexture(texture, &destination, &pixels, &pitch)) {
@@ -36,7 +50,7 @@ bool try_write_fp16_texture(SDL_Texture* texture, const SDL_Rect& destination, W
     SDL_Texture* texture;
     ~Unlock() { SDL_UnlockTexture(texture); }
   } unlock{texture};
-  write(static_cast<uint16_t*>(pixels), pitch);
+  write(static_cast<Pixel*>(pixels), pitch);
   return true;
 }
 
@@ -64,6 +78,7 @@ inline NativeHdrInactiveWarningLayout layout_inactive_display_warning(const int 
   return layout;
 }
 
+SDL_Renderer* create_renderer(SDL_Window* window, Mode mode, NativeHdrStatus& status);
 NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Window* window);
 void require_viable_native_hdr_output(const NativeHdrStatus& status);
 std::string format_native_hdr_output(const NativeHdrStatus& status, const NativeHdrStatus* previous = nullptr);

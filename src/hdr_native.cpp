@@ -57,7 +57,7 @@ std::map<Side, hdr_metadata::NativeColorTags> qualify_native_inputs(const VideoC
     hdr_metadata::fill_native_comparison_color_defaults(tags, jpeg);
     hdr_metadata::validate_effective_native_hdr_tags(input.side_description, tags);
     if (original.trc != tags.trc || original.primaries != tags.primaries || original.matrix != tags.matrix || original.range != tags.range) {
-      sa_log_warning(side, string_sprintf("Missing color metadata; native HDR interpretation: %s/%s/%s (%s). Explicit input tags or overrides take precedence.",
+      sa_log_warning(side, string_sprintf("Missing color metadata. Using %s/%s/%s (%s) for HDR analysis. Explicit input tags or overrides take precedence.",
                                           av_color_space_name(tags.matrix), av_color_primaries_name(tags.primaries), av_color_transfer_name(tags.trc), av_color_range_name(tags.range)));
     }
     result.emplace(side, tags);

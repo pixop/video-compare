@@ -8,6 +8,7 @@ extern "C" {
 #include "hdr_luminance_metrics.h"
 #include "hdr_native_fp16_upload.h"
 #include "hdr_native_upload_staging.h"
+#include "hdr_preview.h"
 
 namespace {
 const auto frame_deleter = [](AVFrame* frame) { av_frame_free(&frame); };
@@ -19,7 +20,7 @@ AVFrame* Display::capture_native_hdr_screenshot() {
   if (!surface) {
     throw std::runtime_error(std::string("SDL framebuffer readback failed: ") + SDL_GetError());
   }
-  if (surface->format != SDL_PIXELFORMAT_RGBA64_FLOAT) {
+  if (native_output() && surface->format != SDL_PIXELFORMAT_RGBA64_FLOAT) {
     throw std::runtime_error(std::string("Expected an RGBA16F framebuffer, got ") + SDL_GetPixelFormatName(surface->format));
   }
 
@@ -30,12 +31,20 @@ AVFrame* Display::capture_native_hdr_screenshot() {
   frame->format = AV_PIX_FMT_RGB48LE;
   frame->width = surface->w;
   frame->height = surface->h;
-  frame->color_primaries = AVCOL_PRI_BT2020;
-  frame->color_trc = AVCOL_TRC_SMPTE2084;
+  frame->color_primaries = native_output() ? AVCOL_PRI_BT2020 : AVCOL_PRI_BT709;
+  frame->color_trc = native_output() ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_IEC61966_2_1;
   frame->colorspace = AVCOL_SPC_RGB;
   frame->color_range = AVCOL_RANGE_JPEG;
   if (av_frame_get_buffer(frame.get(), 0) < 0) {
     throw std::runtime_error("Could not allocate HDR screenshot pixels");
+  }
+
+  if (hdr_preview_active()) {
+    if (!SDL_ConvertPixelsAndColorspace(surface->w, surface->h, surface->format, SDL_GetSurfaceColorspace(surface.get()), 0, surface->pixels, surface->pitch,
+                                       SDL_PIXELFORMAT_RGB48, SDL_COLORSPACE_SRGB, 0, frame->data[0], frame->linesize[0])) {
+      throw std::runtime_error(std::string("SDR preview readback failed: ") + SDL_GetError());
+    }
+    return frame.release();
   }
 
   for (int y = 0; y < surface->h; ++y) {
@@ -49,6 +58,35 @@ AVFrame* Display::capture_native_hdr_screenshot() {
     }
   }
   return frame.release();
+}
+
+void Display::upload_hdr_preview(const AVFrame& left, const AVFrame& right, const SDL_Rect& left_roi, const SDL_Rect& right_roi, const SDL_Rect& right_destination) {
+  const hdr_preview::Settings settings{video_texture_->format, hdr_options_.exposure_ev, sdr_white_nits_, subtraction_mode_, diff_mode_, diff_luma_only_};
+  const bool staged = hdr_native_upload_staging::roi_tight_staging_enabled();
+  const auto upload = [&](const SDL_Rect& roi, const SDL_Rect& destination, int left_width) {
+    const auto write = [&](uint32_t* pixels, int pitch) { hdr_preview::convert(left, right, roi, left_width, pixels, pitch, settings, row_workers_); };
+    if (!staged && hdr_output::try_write_texture<uint32_t>(video_texture_, destination, write)) {
+      return;
+    }
+    const int pitch = roi.w * sizeof(uint32_t);
+    const size_t count = static_cast<size_t>(roi.w) * roi.h;
+    if (preview_staging_.size() < count) {
+      preview_staging_.resize(count);
+    }
+    write(preview_staging_.data(), pitch);
+    update_texture(&destination, preview_staging_.data(), pitch, "HDR preview");
+  };
+  if (!staged && mode_ == Mode::Split && left_roi.w > 0 && right_roi.w > 0) {
+    const SDL_Rect both{left_roi.x, 0, left_roi.w + right_roi.w, video_height_};
+    upload(both, both, left_roi.w);
+    return;
+  }
+  if (left_roi.w > 0) {
+    upload(left_roi, left_roi, left_roi.w);
+  }
+  if (right_roi.w > 0) {
+    upload(right_roi, right_destination, 0);
+  }
 }
 
 void Display::upload_native_hdr_video(const AVFrame& left, const AVFrame& right, const SDL_Rect& left_roi, const SDL_Rect& right_roi, const SDL_Rect& right_destination) {
@@ -66,7 +104,7 @@ void Display::upload_native_hdr_video(const AVFrame& left, const AVFrame& right,
   if (!tight_roi && mode_ == Mode::Split && left_roi.w > 0 && right_roi.w > 0 && left_roi.w + right_roi.w == video_width_) {
     const SDL_Rect full{0, 0, video_width_, video_height_};
     const auto write = [&](uint16_t* pixels, int pitch) { hdr_native_fp16_upload::convert_split(left, right, left_roi.w, pixels, pitch, ctx, subtraction_mode_); };
-    if (!hdr_output::try_write_fp16_texture(video_texture_, full, write)) {
+    if (!hdr_output::try_write_texture<uint16_t>(video_texture_, full, write)) {
       const int pitch = hdr_native_upload_staging::fp16_staging_pitch_bytes(video_width_, full, false);
       auto* pixels = hdr_staging_.ensure(hdr_native_upload_staging::fp16_staging_element_count(video_width_, video_height_, full, false));
       write(pixels, pitch);
@@ -77,7 +115,7 @@ void Display::upload_native_hdr_video(const AVFrame& left, const AVFrame& right,
 
   const auto upload_region = [&](const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& destination, const AVFrame* subtract_from) {
     const auto write = [&](uint16_t* pixels, int pitch) { hdr_native_fp16_upload::convert_hdr_region(frame, pixels, pitch, roi, true, ctx, subtract_from); };
-    if (!tight_roi && hdr_output::try_write_fp16_texture(video_texture_, destination, write)) {
+    if (!tight_roi && hdr_output::try_write_texture<uint16_t>(video_texture_, destination, write)) {
       return;
     }
     const auto prepared = hdr_native_fp16_upload::prepare_texture_upload(hdr_staging_, video_width_, video_height_, frame, roi, destination, tight_roi, ctx, subtract_from);

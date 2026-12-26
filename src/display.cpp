@@ -24,6 +24,7 @@
 #include "hdr_color.h"
 #include "sdr_rgb_difference.h"
 #include "hdr_output.h"
+#include "hdr_preview.h"
 #include "frame_metadata.h"
 #include "png_saver.h"
 #include "progress_dots.h"
@@ -253,7 +254,8 @@ Display::Display(const int display_number,
                  const std::string& left_file_name,
                  const std::string& right_file_name,
                  const float sdr_white_nits,
-                 const float hdr_text_boost)
+                 const float hdr_text_boost,
+                 const hdr_output::Options hdr_options)
     : display_number_{display_number},
       mode_{mode},
       fit_window_to_usable_bounds_{fit_window_to_usable_bounds},
@@ -263,7 +265,9 @@ Display::Display(const int display_number,
       aspect_lock_mode_{aspect_lock_mode},
       aspect_view_mode_{aspect_view_mode},
       use_10_bpc_{use_10_bpc},
-      native_hdr_{native_hdr},
+      hdr_analysis_{native_hdr},
+      hdr_options_{hdr_options},
+      hdr_text_boost_{hdr_text_boost},
       overlay_colors_{overlay::colors(native_hdr, hdr_text_boost)},
       sdr_white_nits_{sdr_white_nits},
       fast_input_alignment_{fast_input_alignment},
@@ -366,16 +370,9 @@ Display::Display(const int display_number,
 
   SDL_DestroySurface(icon_surface);
 
-  const SDL_PropertiesID renderer_properties = SDL_CreateProperties();
-  SDL_SetPointerProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window_);
-  SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, native_hdr_ ? SDL_COLORSPACE_SRGB_LINEAR : SDL_COLORSPACE_SRGB);
-  SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 1);
-  renderer_ = check_sdl(SDL_CreateRendererWithProperties(renderer_properties), "renderer");
-  SDL_DestroyProperties(renderer_properties);
-  if (native_hdr_) {
-    native_hdr_status_ = hdr_output::probe_native_hdr_after_renderer(renderer_, window_);
-    hdr_output::require_viable_native_hdr_output(native_hdr_status_);
-    scrgb_content_white_nits_ = hdr_color::platform_scrgb_content_white_nits();
+  renderer_ = check_sdl(hdr_output::create_renderer(window_, hdr_analysis_ ? hdr_options_.mode : hdr_output::Mode::Sdr, native_hdr_status_), "renderer");
+  if (hdr_preview_active()) {
+    overlay_colors_ = overlay::preview_colors(hdr_text_boost_);
   }
   // Use native drawable pixels. Setting SDL's logical size would also remap
   // mouse events to drawable coordinates, while input expects window coordinates.
@@ -475,8 +472,8 @@ Display::Display(const int display_number,
     set_fullscreen(true);
   }
 
-  if (native_hdr_) {
-    sa_log_info(NONE, hdr_output::format_native_hdr_output(native_hdr_status_));
+  if (hdr_analysis_) {
+    sa_log_info(NONE, hdr_preview_active() ? hdr_output::kPreviewMessage : hdr_output::format_native_hdr_output(native_hdr_status_));
   }
 }
 
@@ -521,17 +518,27 @@ void Display::recreate_video_texture_for_current_mode() {
   }
 
   const SDL_PropertiesID props = check_sdl(SDL_CreateProperties(), "video texture properties");
-  const SDL_PixelFormat format = native_hdr_ ? SDL_PIXELFORMAT_RGBA64_FLOAT : (use_10_bpc_ ? SDL_PIXELFORMAT_ARGB2101010 : SDL_PIXELFORMAT_RGB24);
+  SDL_PixelFormat format = use_10_bpc_ ? SDL_PIXELFORMAT_ARGB2101010 : SDL_PIXELFORMAT_RGB24;
+  if (native_output()) {
+    format = SDL_PIXELFORMAT_RGBA64_FLOAT;
+  } else if (hdr_preview_active()) {
+    const auto* formats = static_cast<const SDL_PixelFormat*>(SDL_GetPointerProperty(SDL_GetRendererProperties(renderer_), SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER, nullptr));
+    format = hdr_preview::texture_format(formats, native_hdr_status_.output_hdr_capable);
+  }
   SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
   SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, mode_ == Mode::HStack ? video_width_ * 2 : video_width_);
   SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, mode_ == Mode::VStack ? video_height_ * 2 : video_height_);
   SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
-  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, native_hdr_ ? SDL_COLORSPACE_SRGB_LINEAR : SDL_COLORSPACE_SRGB);
+  SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, native_output() ? SDL_COLORSPACE_SRGB_LINEAR : SDL_COLORSPACE_SRGB);
   video_texture_ = SDL_CreateTextureWithProperties(renderer_, props);
+  if (!video_texture_ && hdr_preview_active() && format != SDL_PIXELFORMAT_ARGB8888) {
+    SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_ARGB8888);
+    video_texture_ = SDL_CreateTextureWithProperties(renderer_, props);
+  }
   SDL_DestroyProperties(props);
   check_sdl(video_texture_, "video texture");
-  if (native_hdr_) {
-    // All FP16 video and difference pixels have alpha 1. SDL otherwise
+  if (hdr_analysis_) {
+    // All HDR video and difference pixels have alpha 1. SDL otherwise
     // enables blending for RGBA textures, including the full 4K canvas.
     check_sdl(SDL_SetTextureBlendMode(video_texture_, SDL_BLENDMODE_NONE), "opaque HDR video");
   }
@@ -765,8 +772,8 @@ void Display::reinitialize_video_dimensions(const unsigned width, const unsigned
 
   recreate_video_texture_for_current_mode();
 
-  // HDR differences write straight to the FP16 upload buffer.
-  if (!native_hdr_) {
+  // HDR differences write straight to the upload buffer.
+  if (!hdr_analysis_) {
     delete[] diff_buffer_;
     diff_buffer_ = nullptr;
     diff_pitches_ = {video_width_ * 3 * (use_10_bpc_ ? sizeof(uint16_t) : sizeof(uint8_t)), 0, 0};
@@ -783,6 +790,7 @@ void Display::reinitialize_video_dimensions(const unsigned width, const unsigned
     right_buffer_ = nullptr;
   }
   hdr_staging_.reset_dimensions();
+  preview_staging_.clear();
   left_planes_ = {nullptr, nullptr, nullptr};
   right_planes_ = {nullptr, nullptr, nullptr};
 
@@ -851,9 +859,13 @@ void Display::print_verbose_info() {
   SDL_PixelFormat video_pixel_format = static_cast<SDL_PixelFormat>(SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_FORMAT_NUMBER, SDL_PIXELFORMAT_UNKNOWN));
   std::cout << "SDL video px format:   " << stringify_format_and_bpp(video_pixel_format) << std::endl;
 
-  std::cout << "Native HDR active:     " << std::boolalpha << (native_hdr_ && native_hdr_status_.display_hdr_enabled) << std::endl;
-  if (native_hdr_) {
+  std::cout << "Native HDR active:     " << std::boolalpha << (native_output() && native_hdr_status_.display_hdr_enabled) << std::endl;
+  if (hdr_analysis_) {
     std::cout << "SDR reference white:   " << sdr_white_nits_ << " nits" << std::endl;
+  }
+  if (hdr_preview_active()) {
+    std::cout << "SDR preview:           Reinhard, " << hdr_options_.exposure_ev << " EV" << std::endl;
+  } else if (native_output()) {
     std::cout << "scRGB content scale:   " << scrgb_content_white_nits_ << " nits = 1.0" << std::endl;
     std::cout << "SDL SDR white level:   " << native_hdr_status_.sdl_sdr_white_level << std::endl;
     std::cout << "Renderer HDR headroom: " << hdr_output::format_hdr_headroom(native_hdr_status_.hdr_headroom) << std::endl;
@@ -1242,7 +1254,7 @@ void Display::convert_to_packed_10_bpc(std::array<uint8_t*, 3> in_planes, std::a
 }
 
 bool Display::reject_native_hdr_scope(const ScopeWindow::Type type) {
-  if (!native_hdr_) {
+  if (!hdr_analysis_) {
     return false;
   }
   if (type == ScopeWindow::Type::Waveform || type == ScopeWindow::Type::Histogram || type == ScopeWindow::Type::Vectorscope) {
@@ -1584,11 +1596,11 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
     return AVFramePtr(renderer_frame, frame_deleter);
   };
 
-  const auto osd_frame = native_hdr_ ? AVFramePtr(nullptr, frame_deleter) : create_onscreen_display_avframe();
+  const auto osd_frame = hdr_analysis_ ? AVFramePtr(nullptr, frame_deleter) : create_onscreen_display_avframe();
   const auto free_buffered_frame = [](AVFrame* frame) { av_frame_free(&frame); };
   std::unique_ptr<AVFrame, decltype(free_buffered_frame)> hdr_osd_frame(nullptr, free_buffered_frame);
   std::atomic_bool hdr_osd_error{false};
-  if (native_hdr_) {
+  if (hdr_analysis_) {
     try {
       hdr_osd_frame.reset(capture_native_hdr_screenshot());
     } catch (const std::runtime_error& e) {
@@ -1604,7 +1616,7 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
   const std::string right_filename = string_sprintf("%s%s_%04d.png", right_stem.c_str(), stems_equal ? "_right" : "", saved_image_number_);
   const std::string osd_filename = string_sprintf("%s_%s_osd_%04d.png", left_stem.c_str(), right_stem.c_str(), saved_image_number_);
 
-  auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred, native_hdr_); };
+  auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred, hdr_analysis_); };
 
   std::thread save_left_frame_thread(save_frame, left_frame, left_filename);
   std::thread save_right_frame_thread(save_frame, right_frame, right_filename);
@@ -1628,7 +1640,7 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
       notify_user(string_sprintf("Saved %s, %s and %s", left_filename.c_str(), right_filename.c_str(), osd_filename.c_str()));
     }
     saved_image_number_++;
-  } else if (native_hdr_) {
+  } else if (hdr_analysis_) {
     notify_user("Could not save all PNGs. See terminal for details.");
   }
 }
@@ -2522,7 +2534,7 @@ void Display::commit_crop_selection_for_copy() {
 
 void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right_frame, const SDL_Rect& selection_rect) {
   // A PNG has one set of color tags. Matching inputs can be joined without conversion.
-  const bool convert_concat = native_hdr_ &&
+  const bool convert_concat = hdr_analysis_ &&
                               (left_frame->color_trc != right_frame->color_trc || left_frame->color_primaries != right_frame->color_primaries ||
                                left_frame->color_range != right_frame->color_range);
   std::atomic_bool error_occurred(false);
@@ -2582,7 +2594,7 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
   const std::string right_filename = string_sprintf("%s%s_cutout_%04d.png", right_stem.c_str(), stems_equal ? "_right" : "", saved_selected_image_number_);
   const std::string concatenated_filename = string_sprintf("%s_%s_cutout_concat_%04d.png", left_stem.c_str(), right_stem.c_str(), saved_selected_image_number_);
 
-  auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred, native_hdr_); };
+  auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred, hdr_analysis_); };
 
   std::thread save_left_thread(save_frame, left_selected.get(), left_filename);
   std::thread save_right_thread(save_frame, right_selected.get(), right_filename);
@@ -2606,7 +2618,7 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
   if (!error_occurred) {
     std::cout << "Saved " << string_sprintf("%s, %s and %s", left_filename.c_str(), right_filename.c_str(), concatenated_filename.c_str()) << std::endl;
     saved_selected_image_number_++;
-  } else if (native_hdr_) {
+  } else if (hdr_analysis_) {
     notify_user("Could not save all HDR cutouts. See terminal for details.");
   }
 }
@@ -2654,7 +2666,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   std::array<size_t, 3> pitches_right{static_cast<size_t>(right_frame->linesize[0]), static_cast<size_t>(right_frame->linesize[1]), static_cast<size_t>(right_frame->linesize[2])};
 
   // Packed SDR10 uploads need separate staging buffers.
-  if (!native_hdr_ && use_10_bpc_) {
+  if (!hdr_analysis_ && use_10_bpc_) {
     if (left_buffer_ == nullptr) {
       left_buffer_ = new uint32_t[pitches_left[0] * video_height_ / 4];
       left_planes_ = {left_buffer_, nullptr, nullptr};
@@ -2710,7 +2722,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       const auto left_coord = format_content_coord(original_left_dims);
       const auto right_coord = format_content_coord(original_right_dims);
 
-      if (native_hdr_) {
+      if (hdr_analysis_) {
         std::cout << display_readout::hdr_pixels(left_coord.second ? left_frame : nullptr, right_coord.second ? right_frame : nullptr, pixel_video_x, pixel_video_y, left_coord.first, right_coord.first, sdr_white_nits_)
                   << std::endl;
       } else {
@@ -2727,7 +2739,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   }
 
   if (print_image_similarity_metrics_) {
-    if (native_hdr_) {
+    if (hdr_analysis_) {
       print_native_hdr_metrics(left_frame, right_frame);
     } else {
       print_sdr_metrics(left_frame, right_frame);
@@ -2752,7 +2764,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
   // HDR can update only newly exposed columns even during playback when
   // a redraw reuses one or both frames. Keep SDR caching limited to pause.
-  const bool cache_split_uploads = (native_hdr_ || !play_) && mode_ == Mode::Split && !subtraction_mode_;
+  const bool cache_split_uploads = (hdr_analysis_ || !play_) && mode_ == Mode::Split && !subtraction_mode_;
   if (cache_split_uploads) {
     if (!split_cache_active_) {
       split_texture_upload_cache_.reset(video_width_);
@@ -2761,7 +2773,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   }
   split_cache_active_ = cache_split_uploads;
 
-  const float video_scale = native_hdr_ ? hdr_output::native_video_color_scale(native_hdr_status_.sdl_sdr_white_level) : 1.0F;
+  const float video_scale = native_output() ? hdr_output::native_video_color_scale(native_hdr_status_.sdl_sdr_white_level) : 1.0F;
   if (video_scale != 1.0F) {
     check_sdl(SDL_SetRenderColorScale(renderer_, video_scale), "native HDR video color scale");
   }
@@ -2782,15 +2794,19 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
     const int start_left = cache_split_uploads ? split_texture_upload_cache_.left_valid_end() : 0;
     const int end_right = cache_split_uploads ? split_texture_upload_cache_.right_valid_start() : video_width_;
-    // Finish the shared FP16 upload before queuing either draw. Keep the
+    // Finish the shared HDR upload before queuing either draw. Keep the
     // left draw between SDR uploads for steadier OpenGL frame times.
-    if (native_hdr_ && (need_left_upload || need_right_upload)) {
+    if (hdr_analysis_ && (need_left_upload || need_right_upload)) {
       const SDL_Rect left_roi{start_left, 0, need_left_upload ? split_x - start_left : 0, video_height_};
       const SDL_Rect right_roi{start_right, 0, need_right_upload ? end_right - start_right : 0, video_height_};
       const SDL_Rect destination{tex_render_quad_right.x, tex_render_quad_right.y, right_roi.w, right_roi.h};
-      upload_native_hdr_video(*left_frame, *right_frame, left_roi, right_roi, destination);
+      if (hdr_preview_active()) {
+        upload_hdr_preview(*left_frame, *right_frame, left_roi, right_roi, destination);
+      } else {
+        upload_native_hdr_video(*left_frame, *right_frame, left_roi, right_roi, destination);
+      }
     }
-    if (need_left_upload && !native_hdr_) {
+    if (need_left_upload && !hdr_analysis_) {
       const SDL_Rect upload_left{start_left, 0, split_x - start_left, video_height_};
       if (use_10_bpc_) {
         convert_to_packed_10_bpc(planes_left, pitches_left, left_planes_, pitches_left, upload_left);
@@ -2806,7 +2822,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
                                                 static_cast<float>(tex_render_quad_left.h)};
       check_sdl(SDL_RenderTexture(renderer_, video_texture_, &tex_render_quad_left_f, &screen_render_quad_left), "left video texture render copy");
     }
-    if (need_right_upload && !native_hdr_) {
+    if (need_right_upload && !hdr_analysis_) {
       const SDL_Rect roi{start_right, 0, end_right - start_right, video_height_};
       const SDL_Rect upload_right{tex_render_quad_right.x, tex_render_quad_right.y, roi.w, roi.h};
       if (subtraction_mode_) {
@@ -3064,7 +3080,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       }
 
       const double pulse = sin(float(SDL_GetTicks()) / 180.0);
-      if (native_hdr_) {
+      if (hdr_analysis_) {
         // Pulse the tint so the background stays dark over bright highlights.
         const double tint = 0.7 + 0.3 * pulse;
         label_color.r *= tint;
@@ -3181,22 +3197,32 @@ void Display::set_pending_message(const std::string& message) {
 }
 
 void Display::sync_native_hdr_display_output(const hdr_output::NativeHdrStatus& status) {
-  if (!native_hdr_) {
+  if (!native_hdr_status_.output_hdr_capable) {
     return;
   }
-  if (native_hdr_status_.display_hdr_enabled != status.display_hdr_enabled) {
+  const bool was_native = native_output();
+  const auto previous = native_hdr_status_;
+  native_hdr_status_ = status;
+  if (previous.display_hdr_enabled != status.display_hdr_enabled) {
     hud_text_caches_[static_cast<size_t>(HudLabel::NativeHdrDisplayWarning)].clear();
   }
-
-  const std::string message = hdr_output::format_native_hdr_output(status, &native_hdr_status_);
-  native_hdr_status_ = status;
+  if (was_native != native_output()) {
+    overlay_colors_ = hdr_preview_active() ? overlay::preview_colors(hdr_text_boost_) : overlay::colors(true, hdr_text_boost_);
+    recreate_video_texture_for_current_mode();
+    input_received_ = true;
+    if (hdr_preview_active()) {
+      sa_log_info(NONE, hdr_output::kPreviewMessage);
+      return;
+    }
+  }
+  const std::string message = hdr_output::format_native_hdr_output(status, &previous);
   if (!message.empty()) {
     sa_log(NONE, status.display_hdr_enabled ? AV_LOG_INFO : AV_LOG_WARNING, message);
   }
 }
 
 void Display::render_native_hdr_display_warning() {
-  if (!native_hdr_ || !native_hdr_status_.display_output_may_clip()) {
+  if (!native_output() || !native_hdr_status_.display_output_may_clip()) {
     return;
   }
   static constexpr int WARNING_HORIZONTAL_MARGIN = 16;
@@ -3483,7 +3509,7 @@ void Display::handle_event(const SDL_Event& event) {
       // existing asset builders, including the persistent HUD text cache.
       clear_hud_text_caches();
       recreate_video_texture_for_current_mode();
-      if (native_hdr_) {
+      if (native_hdr_status_.output_hdr_capable) {
         sync_native_hdr_display_output(hdr_output::probe_native_hdr_after_renderer(renderer_, window_));
       }
       rebuild_side_ui_textures();
@@ -3516,7 +3542,7 @@ void Display::handle_event(const SDL_Event& event) {
     case SDL_EVENT_WINDOW_MAXIMIZED:
     case SDL_EVENT_WINDOW_RESTORED:
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
-      if (native_hdr_ && event_.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) {
+      if (native_hdr_status_.output_hdr_capable && event_.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) {
         sync_native_hdr_display_output(hdr_output::probe_native_hdr_after_renderer(renderer_, window_));
       }
       handle_window_resize();
@@ -3527,7 +3553,7 @@ void Display::handle_event(const SDL_Event& event) {
       }
       break;
     case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:
-      if (native_hdr_) {
+      if (native_hdr_status_.output_hdr_capable) {
         sync_native_hdr_display_output(hdr_output::probe_native_hdr_after_renderer(renderer_, window_));
       }
       break;
@@ -3780,6 +3806,17 @@ void Display::handle_event(const SDL_Event& event) {
         case SDLK_0:
         case SDLK_KP_0:
           subtraction_mode_ = !subtraction_mode_;
+          break;
+        case SDLK_LEFTBRACKET:
+        case SDLK_RIGHTBRACKET:
+          if (hdr_preview_active()) {
+            const float step = keycode == SDLK_LEFTBRACKET ? -0.5F : 0.5F;
+            hdr_options_.exposure_ev = clamp_range(hdr_options_.exposure_ev + step, -hdr_output::kExposureLimit, hdr_output::kExposureLimit);
+            // The frames and their analysis keys are unchanged, but every
+            // cached column was rendered with the previous exposure.
+            split_cache_active_ = false;
+            notify_user(string_sprintf("HDR preview exposure: %+.4g EV", hdr_options_.exposure_ev));
+          }
           break;
         case SDLK_Z:
           zoom_left_ = true;

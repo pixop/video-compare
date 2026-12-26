@@ -1,5 +1,6 @@
 #include "hdr_output.h"
 #include <cctype>
+#include <memory>
 #include <stdexcept>
 #include "sdl_display.h"
 #include "string_utils.h"
@@ -15,7 +16,52 @@ bool renderer_is_supported_native_hdr_backend(const std::string& renderer_name) 
   return lower.find("direct3d11") != std::string::npos || lower.find("metal") != std::string::npos;
 }
 
+bool has_native_driver() {
+  const int count = SDL_GetNumRenderDrivers();
+  for (int i = 0; i < count; ++i) {
+    const auto* name = SDL_GetRenderDriver(i);
+    if (name && renderer_is_supported_native_hdr_backend(name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+SDL_Renderer* create_with_colorspace(SDL_Window* window, SDL_Colorspace space) {
+  const auto props = SDL_CreateProperties();
+  if (!props) {
+    throw std::runtime_error(std::string("SDL renderer properties - ") + SDL_GetError());
+  }
+  SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window);
+  SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 1);
+  SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, space);
+  auto* renderer = SDL_CreateRendererWithProperties(props);
+  SDL_DestroyProperties(props);
+  return renderer;
+}
+
 }  // namespace
+
+SDL_Renderer* create_renderer(SDL_Window* window, Mode mode, NativeHdrStatus& status) {
+  status = {};
+  if (mode == Mode::Native || (mode == Mode::Auto && has_native_driver())) {
+    std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> linear(create_with_colorspace(window, SDL_COLORSPACE_SRGB_LINEAR), SDL_DestroyRenderer);
+    if (!linear && mode == Mode::Native) {
+      throw std::runtime_error(std::string("--hdr-output native requires HDR output on Direct3D 11 or Metal. ") + SDL_GetError());
+    }
+    const auto probe = probe_native_hdr_after_renderer(linear.get(), window);
+    if (mode == Mode::Native) {
+      require_viable_native_hdr_output(probe);
+    }
+    // Keep a capable linear renderer even on an SDR screen. It can present
+    // sRGB textures now and switch to FP16 on a later display change.
+    if (probe.output_hdr_capable && renderer_is_supported_native_hdr_backend(probe.renderer_name) && probe.sdl_sdr_white_level > 0.0F) {
+      status = probe;
+      return linear.release();
+    }
+  }
+  return create_with_colorspace(window, SDL_COLORSPACE_SRGB);
+}
 
 NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Window* window) {
   NativeHdrStatus status;
@@ -50,17 +96,17 @@ NativeHdrStatus probe_native_hdr_after_renderer(SDL_Renderer* renderer, SDL_Wind
 void require_viable_native_hdr_output(const NativeHdrStatus& status) {
   if (!status.output_hdr_capable) {
     throw std::runtime_error{string_sprintf(
-        "Native HDR (--hdr) requires SDL_COLORSPACE_SRGB_LINEAR output; backend '%s' did not select linear HDR output.",
+        "--hdr-output native requires linear HDR output. Backend '%s' did not select it.",
         status.renderer_name.c_str())};
   }
   if (!renderer_is_supported_native_hdr_backend(status.renderer_name)) {
     throw std::runtime_error{string_sprintf(
-        "Native HDR (--hdr) requires a D3D11 or Metal renderer; got '%s'.",
+        "--hdr-output native requires Direct3D 11 or Metal. SDL selected '%s'.",
         status.renderer_name.c_str())};
   }
   if (!status.display_hdr_enabled) {
     throw std::runtime_error{
-        "Native HDR (--hdr) requires HDR/EDR on the window's current display (SDL renderer, window, and display HDR must all be active)."};
+        "--hdr-output native requires active HDR/EDR on the current display."};
   }
   if (status.sdl_sdr_white_level <= 0.0F) {
     throw std::runtime_error{"Native HDR: invalid SDL SDR white level"};

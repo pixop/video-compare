@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 
@@ -95,7 +96,22 @@ HdrRgb48PixelPhotometry hdr_rgb48_pixel_photometry(uint16_t r, uint16_t g, uint1
 
 const char* native_hdr_transfer_label(AVColorTransferCharacteristic trc);
 
-std::array<float, 3> mat3_mul(const std::array<float, 9>& m, const std::array<float, 3>& v);
+inline std::array<float, 3> mat3_mul(const std::array<float, 9>& m, const std::array<float, 3>& v) {
+  return {
+      m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+      m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+      m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+  };
+}
+
+// Display-referred SDR decoding. LUT entries are relative to SDR white.
+const float* sdr_linearization_lut(AVColorTransferCharacteristic trc);
+const std::array<float, 9>& sdr_to_bt2020_matrix(AVColorPrimaries primaries);
+
+// sRGB OETF for normalized display light in [0, 1].
+inline float linear_to_srgb(float linear) {
+  return linear <= 0.0031308F ? 12.92F * linear : 1.055F * std::pow(linear, 1.0F / 2.4F) - 0.055F;
+}
 
 // Upload-only RGB48 to signed linear scRGB RGBA16F. Select once before dispatching rows.
 // Returns nullptr for transfers that use the general scalar conversion.
@@ -119,6 +135,7 @@ class SdrUploadLut {
 };
 
 uint16_t float_to_fp16(float value);
+float scrgb_half_to_float(uint16_t half);
 
 // Convert display-referred scRGB framebuffer channels to full-range BT.2020 PQ.
 std::array<uint16_t, 3> scrgb_fp16_to_pq_rgb48(uint16_t r, uint16_t g, uint16_t b, float scrgb_content_white_nits);

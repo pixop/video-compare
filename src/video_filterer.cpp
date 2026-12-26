@@ -353,7 +353,7 @@ int VideoFilterer::init_filters() {
 bool VideoFilterer::send(AVFrame* decoded_frame) {
   if (decoded_frame != nullptr) {
     if (check_still_icc_ && !warned_still_icc_ && av_frame_get_side_data(decoded_frame, AV_FRAME_DATA_ICC_PROFILE)) {
-      log_warning("Native HDR does not apply the embedded JPEG ICC profile; using the resolved color tags instead (sRGB by default). Colors may differ if the profile is not sRGB.");
+      log_warning("With --hdr, JPEG images use the resolved color tags (sRGB by default). The embedded ICC profile is ignored. Colors may differ if the profile is not sRGB.");
       warned_still_icc_ = true;
     }
     bool must_reinit = false;

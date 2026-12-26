@@ -28,6 +28,8 @@ struct Settings {
 float estimate_white_delta_nits(const AVFrame& left, const AVFrame& right, AVColorTransferCharacteristic left_trc,
                                 AVColorTransferCharacteristic right_trc, bool luminance_only, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
+Settings settings_for_frames(const AVFrame& left, const AVFrame& right, difference_view::Mode mode, bool luma_only, float sdr_white_nits);
+
 // Convert full-range RGB48 pairs into a diagnostic RGBA16F scRGB row.
 // Output channels visualize BT.2020 component differences, not a reconstructed
 // color. Luminance mode visualizes the BT.2020 Y difference in grayscale.

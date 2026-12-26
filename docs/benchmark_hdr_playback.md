@@ -40,6 +40,37 @@ The second table isolates the upload choice with the same updated converter on b
 
 **Scopes.** With four workers and two full 4K panes, [F1](benchmark_hdr_histogram.md) median time fell from 33.90 to 9.38 ms for PQ and 49.13 to 25.64 ms for HLG. [F2](benchmark_hdr_vectorscope.md) fell from 13.13 to 12.18 ms for PQ/HLG. PQ/SDR still took 93.03 ms because the SDR pane must be converted to BT.2020 PQ. In six additional two-second CPU contention windows with all scopes open, PQ/SDR completed 4–5 of eight scheduled jobs, up from 3–4. PQ/HLG completed all eight in both full-matrix runs. Scope jobs run asynchronously.
 
+## HDR analysis on SDR displays
+
+The 2026-12-26 comparison used the same Linux CPU, compiler, SDL version and 4K
+split fixture as above. CPU affinity was limited to eight performance cores
+(`0,2,4,6,8,10,12,14`) with 24 row workers. Compare columns within this table.
+Each value is the median frame conversion time in milliseconds over eight
+alternating runs of each native build or five runs of the new preview at 0 EV.
+The benchmark excludes decoding, SDL uploads and presentation.
+
+| 4K CPU conversion | Native FP16 at `84823e2` | Native FP16 with preview support | SDR preview RGB10 |
+|---|---:|---:|---:|
+| PQ video | 3.489 | 3.486 | 5.169 |
+| HLG video | 8.515 | 8.398 | 9.181 |
+| PQ adaptive luma difference | 4.812 | 4.758 | 5.702 |
+| HLG adaptive luma difference | 14.802 | 14.916 | 15.128 |
+
+For ordinary SDR playback a separate harness timed `Display::possibly_refresh`
+with 1920×1080 inputs, a 960×540 split view, SDL software rendering and vsync
+disabled. Each run used 10 warmups and 101 samples. The 8-bit medians fell into
+two groups in short runs, so that comparison was extended to 80 pairs.
+
+| SDR video | Run pairs | Before median / p95 (ms) | After median / p95 (ms) |
+|---|---:|---:|---:|
+| 8-bit | 80 | 0.973 / 1.033 | 0.972 / 1.033 |
+| 10-bit | 8 | 7.918 / 8.178 | 7.938 / 8.183 |
+
+Across 648 combinations of transfers, primaries, platform white levels and
+difference modes, the two builds produced identical FP16 bytes. The preview
+matched the scalar reference to within one code value for 8-bit and 10-bit
+textures. Physical HDR presentation still needs verification on Metal and D3D11.
+
 ## Reproduce
 
 With the pinned SDL libraries configured, run from the project root. Setting `SDL34_SOURCE` to the SDL 3.4.20 checkout also enables the source audit.
@@ -48,6 +79,7 @@ With the pinned SDL libraries configured, run from the project root. Setting `SD
 make -j4 all check
 make integration
 HDR_UPLOAD_BENCH=1 ./tests/test_hdr_playback
+HDR_PREVIEW_BENCH=1 ./tests/test_hdr_playback
 ./tests/test_hdr_luminance_histogram --benchmark
 ./tests/test_hdr_vectorscope --benchmark
 ./tests/test_hdr_vectorscope --contention

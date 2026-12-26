@@ -61,6 +61,8 @@ const float* bt1886_lut() {
   return lut.data();
 }
 
+}  // namespace
+
 const float* sdr_linearization_lut(const AVColorTransferCharacteristic trc) {
   if (trc == AVCOL_TRC_GAMMA28) {
     static const auto lut28 = [] {
@@ -85,7 +87,6 @@ const float* sdr_linearization_lut(const AVColorTransferCharacteristic trc) {
   }();
   return lut.data();
 }
-}  // namespace
 
 float sdr_rgb48_sample_to_relative_linear(const uint16_t sample) {
   return bt1886_lut()[sample];
@@ -183,14 +184,6 @@ float pq_rgb48_full_range_sample_to_nits(uint16_t sample) {
   return g_pq_rgb48_full_to_nits[sample];
 }
 
-std::array<float, 3> mat3_mul(const std::array<float, 9>& m, const std::array<float, 3>& v) {
-  return {
-      m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
-      m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
-      m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
-  };
-}
-
 std::array<float, 3> linear_nits_bt2020_neutral_to_scrgb(const float nits, const float scrgb_content_white_nits) {
   const float denom = std::max(scrgb_content_white_nits, 1.0F);
   const float v = nits / denom;
@@ -215,6 +208,27 @@ std::array<float, 3> hlg_rgb48_pixel_to_display_linear_nits(const uint16_t r, co
   return hlg_relative_rgb_to_display_nits(rs, gs, bs, hlg_reference_peak_nits);
 }
 
+const std::array<float, 9>& sdr_to_bt2020_matrix(const AVColorPrimaries primaries) {
+  // Linear BT.2020 <- BT.709 (same D65 white), for common comparison.
+  static constexpr std::array<float, 9> to_bt2020{{
+      0.627404F, 0.329283F, 0.043313F,
+      0.069097F, 0.919540F, 0.011363F,
+      0.016392F, 0.088013F, 0.895595F,
+  }};
+  // D65 matrices derived from the H.273 625-line and 525-line primaries.
+  static constexpr std::array<float, 9> pal_to_2020{{
+      0.65503678F, 0.30216096F, 0.04280226F,
+      0.07214056F, 0.91663113F, 0.01122832F,
+      0.01711337F, 0.09785347F, 0.88503316F,
+  }};
+  static constexpr std::array<float, 9> ntsc_to_2020{{
+      0.59525421F, 0.34931392F, 0.05543187F,
+      0.08124366F, 0.89150330F, 0.02725304F,
+      0.01551234F, 0.08191164F, 0.90257602F,
+  }};
+  return primaries == AVCOL_PRI_BT470BG ? pal_to_2020 : (primaries == AVCOL_PRI_SMPTE170M ? ntsc_to_2020 : to_bt2020);
+}
+
 std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const float hlg_reference_peak_nits, const float sdr_white_nits, const AVColorPrimaries primaries) {
   if (trc == AVCOL_TRC_SMPTE2084) {
     return {pq_rgb48_full_range_sample_to_nits(r), pq_rgb48_full_range_sample_to_nits(g), pq_rgb48_full_range_sample_to_nits(b)};
@@ -223,24 +237,7 @@ std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(const uint16_t r, co
     return hlg_rgb48_pixel_to_display_linear_nits(r, g, b, hlg_reference_peak_nits);
   }
   if (is_sdr_comparison_transfer(trc)) {
-    // Linear BT.2020 <- BT.709 (same D65 white), for common comparison.
-    static constexpr std::array<float, 9> to_bt2020{{
-        0.627404F, 0.329283F, 0.043313F,
-        0.069097F, 0.919540F, 0.011363F,
-        0.016392F, 0.088013F, 0.895595F,
-    }};
-    // D65 matrices derived from the H.273 625-line and 525-line primaries.
-    static constexpr std::array<float, 9> pal_to_2020{{
-        0.65503678F, 0.30216096F, 0.04280226F,
-        0.07214056F, 0.91663113F, 0.01122832F,
-        0.01711337F, 0.09785347F, 0.88503316F,
-    }};
-    static constexpr std::array<float, 9> ntsc_to_2020{{
-        0.59525421F, 0.34931392F, 0.05543187F,
-        0.08124366F, 0.89150330F, 0.02725304F,
-        0.01551234F, 0.08191164F, 0.90257602F,
-    }};
-    const auto& matrix = primaries == AVCOL_PRI_BT470BG ? pal_to_2020 : (primaries == AVCOL_PRI_SMPTE170M ? ntsc_to_2020 : to_bt2020);
+    const auto& matrix = sdr_to_bt2020_matrix(primaries);
     const auto* lut = sdr_linearization_lut(trc);
     return mat3_mul(matrix, {lut[r] * sdr_white_nits, lut[g] * sdr_white_nits, lut[b] * sdr_white_nits});
   }
@@ -423,8 +420,6 @@ void SdrUploadLut::convert_row(const uint16_t* input, uint16_t* output, const in
   }
 }
 
-namespace {
-
 float scrgb_half_to_float(const uint16_t half) {
   const uint32_t exponent = (half >> 10U) & 0x1fU;
   const uint32_t fraction = half & 0x3ffU;
@@ -440,8 +435,6 @@ float scrgb_half_to_float(const uint16_t half) {
   std::memcpy(&value, &bits, sizeof(value));
   return value;
 }
-
-}  // namespace
 
 std::array<uint16_t, 3> scrgb_fp16_to_pq_rgb48(const uint16_t r, const uint16_t g, const uint16_t b, const float scrgb_content_white_nits) {
   // Inverse of kBt2020ToBt709Matrix (column vectors).

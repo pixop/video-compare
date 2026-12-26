@@ -179,13 +179,18 @@ see all supported options.
 By default, `video-compare` tone-maps HDR video for SDR displays. Use `-T rel` to approximate the
 relative brightness of HDR and SDR inputs.
 
-For native HDR playback, enable HDR on your display and use `--hdr`. This requires Metal on macOS
-or Direct3D 11 on Windows. You can compare any combination of HDR10 (PQ), HLG and SDR inputs.
+Use `--hdr` to compare HDR10 (PQ), HLG and SDR inputs with HDR scopes and measurements on any
+display. By default, video-compare uses native HDR when available on macOS (Metal) or Windows
+(Direct3D 11). On Linux and SDR displays it shows a tone-mapped SDR preview.
 
     video-compare --hdr reference.mkv encode.mkv
 
-The console confirms HDR output with `[OUTPUT] Native HDR active`. Use `-v` to see the renderer and
-HDR headroom. If HDR becomes unavailable, a warning appears in the video window and console.
+Use `--hdr-output native` to require native HDR or `--hdr-output sdr` to force the preview.
+To inspect highlights, lower the preview exposure with `--hdr-exposure` or press `[` during
+playback. Press `]` to brighten the picture. Exposure affects both sides equally and leaves
+measurements and source PNGs unchanged.
+
+    video-compare --hdr --hdr-output sdr --hdr-exposure -2 reference.mkv encode.mkv
 
 When comparing SDR and HDR inputs, `--hdr` uses 100 nits for SDR white by default. Use
 `--sdr-white-nits` to set a different reference level, such as 203 nits.
@@ -285,6 +290,7 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 - `T`: Toggle nearest-neighbor/bilinear video texture filtering
 - `Y`: Cycle through subtraction modes
 - `U`: Toggle luminance-only subtraction mode
+- `[` and `]` lower and raise SDR preview exposure by half a stop with `--hdr`
 - `W`: Fit and center window to current video view
 - `X`: Show the current video frame and UI update rates (FPS)
 - `F1`: Toggle Histogram window

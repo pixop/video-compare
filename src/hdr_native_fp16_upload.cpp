@@ -47,14 +47,7 @@ struct RowConverter {
 void render_hdr_difference_region(const AVFrame& left, const AVFrame& right, uint16_t* output, const int out_pitch_bytes, const SDL_Rect& roi, const bool tight_roi_buffer, const UploadContext& ctx) {
   const auto left_trc = left.color_trc;
   const auto right_trc = right.color_trc;
-  const hdr_difference::Settings settings{
-      ctx.diff_mode,
-      ctx.diff_luma_only,
-      ctx.diff_mode == difference_view::Mode::LegacyAbs ? hdr_difference::kWhiteDeltaNits : hdr_difference::estimate_white_delta_nits(left, right, left_trc, right_trc, ctx.diff_luma_only, ctx.sdr_white_nits),
-      ctx.sdr_white_nits,
-      left.color_primaries,
-      right.color_primaries,
-  };
+  const auto settings = hdr_difference::settings_for_frames(left, right, ctx.diff_mode, ctx.diff_luma_only, ctx.sdr_white_nits);
   require_workers(ctx).run_dynamic(
       roi.h,
       [&](const int start_row, const int end_row) {
