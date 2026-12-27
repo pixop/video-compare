@@ -1,17 +1,14 @@
-# Optional PixVQA metrics
+# PixVQA reference
 
-Press **M** for the built-in frame metrics. The default requires no
-PixVQA installation. Run `video-compare --metrics help` for the list of
-metrics, settings and shortcuts.
+See [Using PixVQA with video-compare](PIXVQA.md) for setup and examples.
+For individual settings, see [Options and profiles](#options-and-profiles).
+The [metric table](#current-scope) lists input requirements.
 
-With PixVQA on your PATH, try this for an SDR pair.
+## Combining metrics
 
-```sh
-video-compare --metrics psnr,ssim,msssim reference.mp4 encode.mp4
-```
-
-To keep the built-in output as well, choose both backends. This example
-starts the worker ahead of the first **M** and measures the full overlap.
+Include `builtin` in the list to print built-in frame scores alongside
+PixVQA scores. This example starts PixVQA before the first **M** and
+measures the full overlap.
 
 ```sh
 video-compare --metrics builtin,psnr,ssim,msssim \
@@ -137,21 +134,11 @@ default 50-frame history. Each sequence is limited to 100,000 pairs.
 
 ## Saving scores
 
-Choose a format in `--metrics-options` to export the PixVQA part of each
-**M**, **Ctrl+M** or **Alt+M** request. For example, run
-
-```sh
-video-compare --hdr --metrics vmaf,cvqa-hdr-nr \
-  --metrics-options roi=full:duration=10:cvqa-interval=0.25:export=both \
-  reference-hlg.mkv encode-pq.mkv
-```
-
-With a full 50-frame buffer at 30 fps, **Ctrl+M** gives 50 VMAF observations
-and six CVQA midpoints per eligible side. **Alt+M** covers ten seconds,
-including any available successors of the displayed pair. A file ending
-early yields a partial capture. Both jobs have their own files. See the
-[report format and QCS example](PIXVQA_EXPORT.md) for parsing, missing
-values, file naming and failure handling.
+Use `--metrics-options export=csv`, `export=json` or `export=both` to save
+the PixVQA scores for each measurement. See [PixVQA report files](PIXVQA_EXPORT.md)
+for file naming, missing values and error handling. In the example there,
+a full 50-frame buffer at 30 fps gives 50 VMAF scores and six CVQA samples
+per eligible side.
 
 ## Comparing CVQA estimated MOS with SimpleVQA
 

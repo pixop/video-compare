@@ -177,21 +177,8 @@ see all supported options.
 
 ## Optional PixVQA metrics
 
-Press **M** to print the built-in frame metrics. To use [PixVQA](docs/PIXVQA_IPC.md),
-put `pixvqa` on your PATH or supply its path with `--pixvqa`. Run
-`video-compare --metrics help` for the available metrics and settings.
-
-    video-compare --hdr --metrics vmaf,nr reference-hlg.mkv encode-pq.mkv
-    video-compare -f 64 -a on --metrics nr --metrics-options cvqa-interval=0.25 reference.mp4 encode.mp4
-
-With PixVQA selected, **Ctrl+M** measures the buffered frames and **Alt+M**
-measures ten seconds from the displayed frame. Repeat the shortcut to cancel.
-The first example compares HDR VMAF with CVQA-HDR-NR on each side.
-The second loops 64 SDR frames for two SimpleVQA predictions per side and
-a [quality consistency score](docs/PIXVQA_IPC.md#how-to-read-qcs).
-
-Use `-v` for individual samples or `--metrics-options export=both` for
-[CSV and JSON reports](docs/PIXVQA_EXPORT.md). Configure learned models in PixVQA.
+Use `--metrics` with [PixVQA](docs/PIXVQA.md) for HDR VMAF and no-reference quality scores
+from CVQA-HDR-NR and SimpleVQA. Measure a frame, the frame buffer or a timed capture.
 
 ## HDR playback
 
@@ -321,9 +308,9 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 ### Advanced
 
 - `P`: Print mouse position and pixel value under cursor to console
-- `M` prints [frame metrics](docs/PIXVQA_IPC.md) to the console
-- `Ctrl+M` starts or cancels PixVQA analysis of buffered frames
-- `Alt+M` starts or cancels a timed PixVQA capture
+- `M`: Print frame metrics to console
+- `Ctrl+M`: Start or cancel PixVQA analysis of buffered frames
+- `Alt+M`: Start or cancel a timed PixVQA capture
 - `F`: Save both frames and the on-screen content as PNG images
 - `I`: Toggle fast/high-quality resizing for input alignment
 - `T`: Toggle nearest-neighbor/bilinear video texture filtering
