@@ -48,16 +48,24 @@ void measure(const std::string& name, size_t pair_size, int repeats, Run run) {
   const auto start = Clock::now();
   run();
   const auto warm = Clock::now();
-  for (int i = 0; i < repeats; ++i) run();
+  std::vector<double> timings;
+  for (int i = 0; i < repeats; ++i) {
+    const auto t = Clock::now();
+    run();
+    timings.push_back(duration<double, std::milli>(Clock::now() - t).count());
+  }
   const double first = duration<double>(warm - start).count();
   const double average = duration<double>(Clock::now() - warm).count() / repeats;
-  std::printf("%-26s first %7.1f ms, warm mean (%2d) %7.1f ms, %6.1f pairs/s, %.2f GB/s\n",
-              name.c_str(), first * 1000, repeats, average * 1000, 1 / average, pair_size / average / 1e9);
+  std::sort(timings.begin(), timings.end());
+  std::printf("%-26s first %7.1f ms, warm mean (%2d) %7.1f ms, p95 %7.1f ms, %6.1f pairs/s, %.2f GB/s\n",
+              name.c_str(), first * 1000, repeats, average * 1000, timings[(95 * repeats + 99) / 100 - 1],
+              1 / average, pair_size / average / 1e9);
 }
 
-void benchmark(const char* self, const char* worker, int w, int h) {
+void benchmark(const char* self, const char* worker, int w, int h, bool nr) {
   std::cout << w << "x" << h << std::endl;
   for (int bytes : {3, 6}) {
+    if (nr) break;
     const std::atomic<bool> stop{false};
     Process process(stop);
     const std::vector<uint8_t> rgb(size_t(w) * h * bytes, 128);
@@ -98,12 +106,15 @@ void benchmark(const char* self, const char* worker, int w, int h) {
         std::memset(f->buf[0]->data, f == a ? 100 : 105, f->buf[0]->size);
       }
     }
-    const std::vector<std::string> selections = hdr ? std::vector<std::string>{"pu21-psnr", "pu21"}
-                                                    : std::vector<std::string>{"psnr", "psnr,ssim,msssim"};
+    std::vector<std::string> selections = hdr ? std::vector<std::string>{"pu21-psnr", "pu21"}
+                                              : std::vector<std::string>{"psnr", "psnr,ssim,msssim"};
+    if (nr) selections = hdr ? std::vector<std::string>{"pq", "hlg"} : std::vector<std::string>{"sdr"};
     for (const auto& selection : selections) {
-      Client client(metrics::parse({selection}, {}, {}, {worker}));
+      if (nr && hdr) a->color_trc = b->color_trc = selection == "hlg" ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084;
+      Client client(metrics::parse({nr ? "nr" : selection}, {}, {}, {worker}));
       std::vector<double> submission;
-      measure(selection, size_t(w) * h * (hdr ? 12 : 6), 20, [&] {
+      const int samples = nr ? 40 : 20;
+      measure(nr ? "cvqa-hdr-nr " + selection : selection, size_t(w) * h * (hdr ? 12 : 6), samples, [&] {
         std::string error;
         const auto start = Clock::now();
         if (!client.submit(a, b, {{0, 0, w, h}, 0, false, 33333}, error)) throw std::runtime_error(error);
@@ -111,12 +122,15 @@ void benchmark(const char* self, const char* worker, int w, int h) {
         Result result;
         while (!client.poll(result)) SDL_Delay(1);
         if (!result.error.empty()) throw std::runtime_error(result.error);
+        if (nr && (result.scores.size() != 2 || result.model.device.empty()))
+          throw std::runtime_error("expected two estimates, check CVQA setup");
+        if (nr && submission.size() == 1) std::cout << "  CVQA device=" << result.model.device << std::endl;
         for (const auto& score : result.scores) {
           if (!score.unavailable.empty()) throw std::runtime_error(score.unavailable);
         }
       });
       std::sort(submission.begin() + 1, submission.end());
-      std::printf("  frame submission only, first %.1f us, warm p95 %.1f us\n", submission.front(), submission[19]);
+      std::printf("  frame submission only, first %.1f us, warm p95 %.1f us\n", submission.front(), submission[samples * 95 / 100]);
     }
     av_frame_free(&a);
     av_frame_free(&b);
@@ -125,12 +139,13 @@ void benchmark(const char* self, const char* worker, int w, int h) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 2) return 2;
+  const bool nr = argc == 3 && std::string(argv[2]) == "--nr";
+  if (argc != 2 && !nr) return 2;
   if (std::string(argv[1]) == "--frame-ipc-worker") return sink();
   if (!SDL_Init(0)) return 1;
   try {
-    benchmark(argv[0], argv[1], 1920, 1080);
-    benchmark(argv[0], argv[1], 3840, 2160);
+    benchmark(argv[0], argv[1], 1920, 1080, nr);
+    benchmark(argv[0], argv[1], 3840, 2160, nr);
   } catch (const std::exception& e) {
     std::cerr << "Benchmark failed: " << e.what() << std::endl;
     return 1;

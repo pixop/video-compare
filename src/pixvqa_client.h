@@ -22,6 +22,8 @@ struct Timeouts {
   std::chrono::milliseconds startup{5000};
   std::chrono::milliseconds transfer{5000};
   std::chrono::milliseconds scoring{15000};
+  std::chrono::milliseconds load{105000};
+  std::chrono::milliseconds inference{105000};
 };
 
 struct FrameContext {
@@ -40,6 +42,14 @@ struct Score {
   bool perfect{false};
   std::string unavailable;
   std::string clamp;
+  std::string side, effective;
+  double raw{0};
+};
+
+struct ModelInfo {
+  std::string device, fallback, revision, checkpoint, profile, unavailable;
+  bool warm{false};
+  uint64_t rss{0}, allocated{0}, reserved{0};
 };
 
 struct Result {
@@ -49,6 +59,7 @@ struct Result {
   std::string left_key, right_key;
   std::string worker;
   std::string device;
+  ModelInfo model;
   std::vector<Score> scores;
   std::string error;
 };

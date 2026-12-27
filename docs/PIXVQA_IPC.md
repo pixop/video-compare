@@ -29,16 +29,63 @@ video-compare --hdr --hlg-peak-nits 600: --metrics pu21 \
   --metrics-options roi=full reference-hlg.mkv encode-pq.mkv
 ```
 
+## No-reference estimates
+
+To score two versions independently with CVQA-HDR-NR, select `nr` and
+press **M**. Use `--hdr` for HLG or PQ even on an SDR display.
+
+```sh
+video-compare --hdr --metrics pu21,nr --hlg-peak-nits 1000: \
+  --metrics-options device=auto:preload=on \
+  --pixvqa /path/to/pixvqa left-hlg.mkv right-pq.mkv
+```
+
+For a single SDR estimate on the visual right, use
+`video-compare --metrics nr --metrics-options nr-sides=right:device=cpu a.mp4 b.mp4`.
+`nr-sides` follows a swap. The other input can have a different transfer,
+size or visible area. The player still requires a pair for comparison.
+
+Configure the pinned CompressedVQA-HDR repository, checkpoint, calibration
+profile and Python interpreter in PixVQA's `config/learned_metrics.local.toml`
+or point `PIXVQA_LEARNED_CONFIG` at a trusted configuration. Use the adapter
+shipped with this version of PixVQA. The model runs in a separate process
+on demand. Neither the video-compare build nor the native PixVQA scores
+require Python, PyTorch or a GPU. A CPU PixVQA executable can also use
+a CUDA-enabled PyTorch environment.
+
+Read `cvqa-hdr-nr[left]` and `cvqa-hdr-nr[right]` as **single-frame estimates**.
+For example, the same neutral patch in two encodings can produce
+
+```text
+cvqa-device=cuda cvqa-hdr-nr[left]=7.85103637 (single-frame estimate, HLG → PQ, 1000 nits) cvqa-hdr-nr[right]=7.85103637 (single-frame estimate, PQ)
+```
+
+Each score applies the pinned model's logistic calibration to one raw
+prediction. Values can exceed 10. There is no clipping, MOS mapping,
+temporal pooling or QCS on **M**. These estimates are useful for inspecting
+a frame. Use a sequence assessment to make claims about video quality.
+The model sees the complete active picture by default, then applies its
+usual short-edge resize and 384 × 384 center crop. Features outside that
+crop can have little influence. A visible crop changes what the model sees.
+
+If the setup is missing, a side is off-screen with `roi=visible`, or a
+color tag is unsupported, the result gives a reason for that side.
+Other eligible scores still run. With `-v`, check the effective device,
+cold or warm load, upstream revision, checkpoint and profile hashes,
+peak memory in bytes, crop, raw prediction and effective transfer.
+Use `device=cpu` to avoid accelerator pressure. Close and reopen the
+player after changing the worker's configuration or model files.
+
 ## Current scope
 
-Use a PixVQA executable that accepts `--frame-ipc-worker`. FIPC/3.1
-supports RGB24 and RGB48LE. This client can still send SDR RGB24 to a
-3.0 worker. RGB48 requires 3.1 and the FIPC/2 experiments are incompatible.
-All current frame scores run on CPU without a client ML runtime or CUDA.
+Use a PixVQA executable that accepts `--frame-ipc-worker`. No-reference
+estimates require FIPC/3.2. The client also supports 3.1 for native RGB24
+and RGB48LE and 3.0 for SDR RGB24. The FIPC/2 experiments are incompatible.
 
 | Selection | Inputs and measurement |
 |---|---|
 | `psnr,ssim,msssim` | Converted comparison pixels with matching transfers and primaries. SDR/SDR, PQ/PQ and HLG/HLG are supported. |
+| `nr`, `cvqa-hdr-nr` | One independent estimate per selected visual side. SDR, native PQ and HLG rendered to PQ are supported. |
 | `pu21` | All three full-resolution display-light scores for PQ and HLG, including PQ/HLG comparisons. |
 | `pu21-psnr` | PU21-encoded RGB, pooled mean square error, nominal peak 256. Perfect agreement gives `inf`. A large HDR difference can give a negative dB value. |
 | `pu21-ssim`, `pu21-msssim` | PU21-encoded BT.2020 photometric luminance, with the same Gaussian windows and pooling as the PixVQA file CLI. |
@@ -65,8 +112,9 @@ For consumers that require PQ, PixVQA can encode that display light with
 ST 2084. Native PQ passes through unchanged. The joined PNG export uses
 the same color interpretation. A 75% HLG neutral is about 203.15 nits at
 a 1,000-nit peak and 137.95 nits at 600. The nearest 16-bit HLG sample
-49151 encodes as PQ 38060 and 35435 respectively. The worker does not
-yet offer model inference on the rendered PQ.
+49151 encodes as PQ 38060 and 35435 respectively. The model receives the equivalent
+full-range RGB8 values 148 and 138. Both `source=hlg` and `effective=pq`
+travel with each HLG estimate.
 
 ## Options and profiles
 
@@ -81,19 +129,18 @@ The `auto` preset requests `psnr,ssim,msssim,vmaf` for two SDR frames
 and `pu21-psnr,pu21-ssim,pu21-msssim,vmaf` for HDR. Selection follows
 the frames after filtering. Two SDR inputs still get SDR metrics with
 `--hdr` or `--10-bpc`. `all` includes sample and no-reference requests.
-The player recognizes `nr`, `vmaf`, `xpsnr`, `cvqa-hdr-nr` and `simplevqa`
-for profiles. The current worker returns a reason for unavailable scores
-including VMAF. Use an explicit list or `pu21` to request only implemented
-scores. `--libvmaf-options` controls the built-in FFmpeg filter.
+`auto` alone does not request a model. Add `nr` to include CVQA-HDR-NR.
+The worker returns a reason for unavailable scores including VMAF, XPSNR
+and SimpleVQA. Use `pu21,nr` for just the HDR and no-reference scores. `--libvmaf-options` controls the built-in FFmpeg filter.
 
 | Setting | Default | Scope |
 |---|---|---|
-| `device` | `auto` | `auto` and `cpu` use native CPU. `gpu`, `cuda` and `mps` are explicit requests and currently give `unsupported-device`. |
-| `threads` | `0` | Automatic up to four logical CPUs for RGB24 and eight for RGB48LE. An explicit integer from 1 to 256 sets the native thread budget for kernels that support it. |
-| `roi` | `auto` | `auto` and `visible` compare the visible overlap. `full` uses the complete comparison area. All exclude known native-fit padding. |
-| `preload` | `off` | `on` starts the eligible worker asynchronously at playback startup. Default starts it on the first request. |
+| `device` | `auto` | CVQA prefers CUDA and can fall back to CPU in `auto`. `cpu` forces CPU, `gpu` or `cuda` require an accelerator. `mps` is unqualified. In mixed jobs the native scores stay on CPU. For native-only jobs choose `auto` or `cpu`. |
+| `threads` | `0` | Automatic up to four logical CPUs for RGB24 and eight for RGB48LE. An explicit integer from 1 to 256 also sets the model's CPU thread budget. |
+| `roi` | `auto` | `auto` and `visible` compare the visible overlap. `full` uses the complete comparison area. NR uses each full active picture except with `visible`. All exclude known native-fit padding. |
+| `preload` | `off` | `on` starts the worker and warms the selected frame model asynchronously at playback startup. Default starts it on the first request. |
 | `duration`, `cvqa-interval` | `10`, `1` | Positive finite seconds reserved for timed capture and sequence sampling. |
-| `nr-sides` | `both` | `both`, `left` or `right` reserved for no-reference scoring. |
+| `nr-sides` | `both` | Select `both`, `left` or `right` in visual order for no-reference scoring. |
 | `qcs` | `on` | `on` or `off` reserved for eligible sequences. |
 
 Preferences in `video-compare.opt` come first, followed by explicit
@@ -123,14 +170,17 @@ PixVQA #2 reference=right-2[520000:1] test=left[520000:1] roi=320x180+0+0 ref-co
   input names and one-based right rendition survive later swaps or seeks.
   PixVQA treats visual left as reference. Historical built-in SDR VMAF
   uses visual right as reference. Combined reports label both directions.
+  For NR alone, `left` and `right` identify the two inputs in visual order.
+  There is no reference or paired crop.
 * `roi=WIDTHxHEIGHT+X+Y` uses comparison-canvas coordinates. The player
   retains the aligned post-filter frames and sends the selected packed
   rows after range conversion and input gain. `roi=auto` uses the visible
   paired region. `roi=full` uses the entire common active picture.
-  Native-fit bars and row padding are always excluded. For future
-  no-reference scoring the player also records each separate picture,
+  Native-fit bars and row padding are always excluded. For
+  no-reference scoring the player sends each separate picture,
   cropped to its own viewport only with `roi=visible`.
-* `ref-color` and `test-color` follow the visual sides. Verbose output
+* `ref-color` and `test-color` follow the visual sides. NR-only reports
+  use `left-color` and `right-color` instead. Verbose output
   includes `color=primaries:matrix:source-range:source-depth:rgb-range:rgb-depth`,
   `levels=applied-gain:sdr-white:hlg-peak:gamma`, and `active` and `nr` as
   `x:y:width:height`. The ordinary SDR pipeline uses BT.709 defaults for
@@ -162,7 +212,9 @@ PixVQA #2 reference=right-2[520000:1] test=left[520000:1] roi=320x180+0+0 ref-co
 reports. [The client](../src/pixvqa_client.cpp) clones reference-counted
 frames, owns the worker thread and validates replies. Only that thread uses
 [the SDL pipes](../src/pixvqa_process.cpp). Startup and transfer inactivity
-have separate 5-second limits. Scoring allows 15 seconds. Clean shutdown
+have separate 5-second limits. Native scoring allows 15 seconds. Model
+loading and inference each allow up to 105 seconds on the client. The
+worker has its own shorter timeouts for the Python backend. Clean shutdown
 sends `QUIT` and allows 150 ms for exit before termination and a bounded
 reap. Cancellation during an incomplete exchange discards the session.
 
@@ -175,6 +227,9 @@ with the integration harness and FFmpeg, use a real binary as follows.
 make check-pixvqa-ipc PIXVQA_BIN=/path/to/pixvqa
 make check-pixvqa-playback PIXVQA_BIN=/path/to/pixvqa
 make bench-pixvqa-ipc PIXVQA_BIN=/path/to/pixvqa
+# With the pinned CVQA model and Python environment installed
+make check-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
+make bench-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
 ```
 
 The benchmark separates pipe throughput from real CPU scoring on
@@ -208,10 +263,36 @@ FP16 upload kernel and runs against a real worker with
 clips and checks PU21 with 2× HLG input gain, a swap and an exposure
 change. Native HDR monitor transitions still require a suitable display.
 
+The opt-in `check-pixvqa-cvqa` test includes the real model, preview
+exposure and subtraction, the native FP16 upload kernel, a swap and a
+change of rendition. It also checks decoded 600-nit HLG at 2× gain
+against independently calibrated RGB8 fixtures.
+
+A separate local **M** test used lossless 4K RGB48 clips with HLG and
+independently rendered PQ versions of the same frame. With
+`--hdr --metrics pu21,nr` both sides gave 9.39003065 for UHD Spain at
+600 nits and 10.1318349 for Haru at 4,000 nits. Exposure changes and
+swaps preserved the scores. A one-sided test with a 10-bit HEVC source
+matched the file adapter on the PQ rendering of the submitted pixels.
+PixVQA's `scripts/validate_frame_cvqa.py` reproduces the model checks
+with generated data or a supplied HLG frame.
+
+On the host above with an RTX 5080, `bench-pixvqa-cvqa` timed 40 warm
+pairs per case. The first request including model initialization took
+4.5–4.7 seconds. Warm p95
+covers submission through receipt of both estimates with `--metrics nr`.
+Decode, presentation and paired metrics are outside this timing.
+
+| Transfer | 1920 × 1080 p95 | 3840 × 2160 p95 |
+|---|---:|---:|
+| SDR | 38 ms | 72 ms |
+| PQ | 42 ms | 120 ms |
+| HLG | 81 ms | 217 ms |
+
 The canonical protocol lives in PixVQA's `docs/FRAME_IPC.md`. Keep
 [the protocol header](../third_party/pixvqa/fipc.hpp) and
 [the picture header](../third_party/pixvqa/fipc_frame.hpp) byte-identical
-to their counterparts in `include/pixvqa`. Keep the two golden exchanges
-(`fipc3.golden` and `fipc31.golden`), `hlg_pq.tsv` and
+to their counterparts in `include/pixvqa`. Keep the three golden exchanges
+(`fipc3.golden`, `fipc31.golden` and `fipc32.golden`), `hlg_pq.tsv` and
 `tests/hlg_validation.hpp` synchronized. The generator is
 `tests/hlg_reference.py` in PixVQA.

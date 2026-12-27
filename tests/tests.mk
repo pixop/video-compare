@@ -71,6 +71,19 @@ check-pixvqa-ipc: tests/test_pixvqa_client$(EXE)
 	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to the PixVQA executable"; exit 1; }
 	./tests/test_pixvqa_client$(EXE) "$(PIXVQA_BIN)"
 
+.PHONY: bench-pixvqa-cvqa
+bench-pixvqa-cvqa: tests/benchmark_pixvqa_ipc$(EXE)
+	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to a PixVQA executable with CVQA configured"; exit 1; }
+	./tests/benchmark_pixvqa_ipc$(EXE) "$(PIXVQA_BIN)" --nr
+
+.PHONY: check-pixvqa-cvqa
+check-pixvqa-cvqa: $(integration_bin) tests/test_hdr_preview_display$(EXE)
+	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to a PixVQA executable with CVQA configured"; exit 1; }
+	./tests/test_hdr_preview_display$(EXE) "$(PIXVQA_BIN)" --nr
+	@set -e; media=$$(mktemp -d); trap 'rm -rf "$$media"' EXIT; \
+	tests/generate_integration_media.sh "$$media" --metrics; \
+	PIXVQA_TEST_CVQA=1 PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-frame-metrics "$$media/metrics_hlg.mkv" "$$media/metrics_pq.mkv"
+
 .PHONY: check-pixvqa-playback
 check-pixvqa-playback: check-pixvqa-ipc $(integration_bin) tests/test_hdr_preview_display$(EXE)
 	./tests/test_hdr_preview_display$(EXE) "$(PIXVQA_BIN)"

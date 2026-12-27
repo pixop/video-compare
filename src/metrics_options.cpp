@@ -62,6 +62,10 @@ void set_option(Options& out, const std::string& key, const std::string& value) 
 
 }  // namespace
 
+bool Options::frame_nr() const {
+  return contains(expand(false, false), "cvqa-hdr-nr");
+}
+
 std::vector<std::string> Options::expand(bool hdr, bool sequence) const {
   std::vector<std::string> result;
   const auto add = [&](const std::string& metric) {

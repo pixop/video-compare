@@ -43,6 +43,64 @@ int hang() {
   return 3;
 }
 
+// Exercise a worker with optional models independently of the Python stack.
+int learned_worker(const string& mode) {
+  const string memory = " rss=1024 allocated=256 reserved=512";
+  const auto loaded = [&](const string& id, const string& warm) {
+    emit("FIPC/3 LOADED" + id + " metric=cvqa-hdr-nr device=cpu warm=" + warm + " fallback=none revision=" +
+         string(40, '1') + " checkpoint=" + string(64, 'a') + " profile=" + string(64, 'b') + memory);
+  };
+  for (;;) {
+    const auto begin = fipc::parse(line());
+    if (begin.op == "QUIT") return 0;
+    const auto id = " id=" + begin.get("id");
+    if (begin.op == "PRELOAD") {
+      expect(begin.get("metric") == "cvqa-hdr-nr" && begin.get("id") == "0", "wrong preload");
+      if (mode == "nr-stall") return hang();
+      loaded(id, "no");
+      continue;
+    }
+    expect(begin.op == "BEGIN" && begin.get("metrics") == "cvqa-hdr-nr", "wrong NR request");
+    const auto& sides = begin.get("nr-sides");
+    loaded(id, "yes");
+    if (mode == "nr-device") return 0;
+    const auto left = sides == "right" ? "0:0:0:0" : begin.get("left-nr");
+    const auto right = sides == "left" ? "0:0:0:0" : begin.get("right-nr");
+    emit("FIPC/3 ACCEPT" + id + " metrics=cvqa-hdr-nr device=none nr-sides=" + sides +
+         " left-region=" + (mode == "nr-region" ? "0:0:7:5" : left) + " right-region=" + right);
+    if (mode == "nr-region") return 0;
+    const auto frame = fipc::parse(line());
+    for (const auto& side : {string("left"), string("right")}) {
+      const auto n = frame.integer(side + "-bytes");
+      const bool selected = sides == "both" || sides == side;
+      expect(n == (selected ? (side == "left" ? 5 * 5 : 7 * 3) * 6 : 0), "wrong one-sided packing");
+      if (!selected) continue;
+      string bytes(n, '\0');
+      expect(bool(std::cin.read(&bytes[0], static_cast<std::streamsize>(n))), "truncated NR pixels");
+      // The first black pixel is at canvas (2,1) in both input pictures.
+      const size_t offset = side == "left" ? 6 * 6 : 2 * 6;
+      expect(bytes[offset] == 0 && bytes[offset + 6] == (side == "left" ? 1 : 26), "wrong origin or pitch for NR");
+    }
+    for (const auto& side : {string("left"), string("right")}) {
+      if (sides != "both" && sides != side) continue;
+      const auto predicted = mode == "nr-duplicate" ? "left" : side;
+      const auto source = begin.get(side + "-trc");
+      const auto effective = mode == "nr-transfer" ? "hlg" : "pq";
+      const auto raw = mode == "nr-nan" ? "nan" : "-0.05";
+      const auto value = side == "left" ? "10.13" : "7.4";
+      if (mode == "nr-oom" && side == "left")
+        emit("FIPC/3 ERROR" + id + " index=0 metric=cvqa-hdr-nr side=left reason=out-of-memory");
+      else
+        emit("FIPC/3 SCORE" + id + " index=0 metric=cvqa-hdr-nr side=" + predicted +
+             " kind=single-frame source=" + source + " effective=" + effective + " raw=" + raw + " value=" + value + memory);
+    }
+    if (mode == "nr-transfer" || mode == "nr-duplicate" || mode == "nr-nan") return 0;
+    emit("FIPC/3 ACK" + id + " index=0");
+    expect(line() == "FIPC/3 END" + id + " count=1", "expected END");
+    emit("FIPC/3 DONE" + id + " count=1 span-us=40000 status=" + (mode == "nr-oom" ? "partial" : "ok"));
+  }
+}
+
 // The same test executable is a small out-of-process worker. Use real pipes
 // to exercise SDL's partial I/O, process exit, back pressure and reaping.
 int worker() {
@@ -64,13 +122,16 @@ int worker() {
   }
 
   const bool golden48 = mode == "golden48" || mode == "bad-clamp" || mode == "bad-domain";
-  const bool golden = mode == "golden" || golden48;
-  std::ifstream fixture(golden48 || mode == "preview" ? "tests/fixtures/fipc31.golden" : "tests/fixtures/fipc3.golden");
+  const bool learned = mode.compare(0, 3, "nr-") == 0;
+  const bool golden = mode == "golden" || golden48 || mode == "golden-nr";
+  std::ifstream fixture(learned || mode == "golden-nr" ? "tests/fixtures/fipc32.golden" :
+                        golden48 || mode == "preview" ? "tests/fixtures/fipc31.golden" : "tests/fixtures/fipc3.golden");
   expect(bool(fixture), "cannot open shared FIPC/3 fixture");
   string record;
   while (std::getline(fixture, record)) {
     if (!record.empty() && record.back() == '\r') record.pop_back();
-    const auto body = record.substr(2);
+    auto body = record.substr(2);
+    if (learned && body.find("models=none") != string::npos) body.replace(body.find("models=none"), 11, "models=cvqa-hdr-nr");
     if (record[0] == '<') {
       if (mode == "bad-clamp" && body.find(" SCORE ") != string::npos) {
         emit("FIPC/3 SCORE id=1 index=0 metric=pu21-psnr value=inf clamp=invalid");
@@ -100,6 +161,7 @@ int worker() {
     if (!golden) break;
   }
   if (golden) return 0;
+  if (learned) return learned_worker(mode);
 
   int serial = 0;
   for (;;) {
@@ -233,7 +295,7 @@ Result success(Client& client) {
   return result;
 }
 
-void submit_golden48(Client& client) {
+void submit_golden48(Client& client, bool nr = false) {
   VideoFrameBufferPool pool;
   AVFrame* ref = av_frame_alloc();
   AVFrame* test = av_frame_alloc();
@@ -266,12 +328,14 @@ void submit_golden48(Client& client) {
   auto bad = context;
   bad.region.x = 0;
   expect(!client.submit(ref, test, bad, error), "accepted canvas bars");
-  test->color_primaries = AVCOL_PRI_BT709;
-  expect(!client.submit(ref, test, context, error), "accepted incorrect PQ primaries");
-  test->color_primaries = AVCOL_PRI_BT2020;
-  test->color_range = AVCOL_RANGE_MPEG;
-  expect(!client.submit(ref, test, context, error), "accepted unexpanded limited RGB");
-  test->color_range = AVCOL_RANGE_JPEG;
+  if (!nr) {
+    test->color_primaries = AVCOL_PRI_BT709;
+    expect(!client.submit(ref, test, context, error), "accepted incorrect PQ primaries");
+    test->color_primaries = AVCOL_PRI_BT2020;
+    test->color_range = AVCOL_RANGE_MPEG;
+    expect(!client.submit(ref, test, context, error), "accepted unexpanded limited RGB");
+    test->color_range = AVCOL_RANGE_JPEG;
+  }
   const int pitch = ref->linesize[0];
   ref->linesize[0] = 41;
   expect(!client.submit(ref, test, context, error), "short RGB48 pitch");
@@ -373,6 +437,56 @@ void check_real(const string& path) {
   }
 }
 
+void check_learned(const string& path) {
+  scenario("golden-nr");
+  {
+    Client client(metrics::parse({"psnr,pu21-psnr,pu21-ssim,nr"}, {}, {}, {path}));
+    submit_golden48(client, true);
+    const auto reply = success(client);
+    expect(reply.scores.size() == 5 && reply.scores[2].side == "left" && reply.scores[3].side == "right" &&
+               reply.scores[3].unavailable == "cvqa-not-configured" && reply.scores.back().perfect,
+           "lost native result or NR setup diagnostic");
+  }
+  for (const string sides : {"both", "left", "right"}) {
+    scenario("nr-ok");
+    Client client(metrics::parse({"nr"}, {"nr-sides=" + sides + ":preload=on"}, {}, {path}));
+    const auto preload = wait_result(client);
+    expect(!preload.id && !preload.model.warm && preload.model.device == "cpu", "model not preloaded");
+    for (int i = 0; i < 2; ++i) {
+      submit_golden48(client, true);
+      const auto result = success(client);
+      expect(result.model.warm && result.model.allocated == 256 && result.model.reserved == 512, "model state lost");
+      expect(result.scores.size() == (sides == "both" ? 2 : 1), "wrong number of estimates");
+      for (const auto& score : result.scores) {
+        expect((sides == "both" || score.side == sides) && score.effective == "pq" && score.raw == -0.05 &&
+                   score.value == (score.side == "left" ? 10.13 : 7.4), "incorrect attribution or clipped estimate");
+      }
+    }
+  }
+  scenario("nr-oom");
+  {
+    Client client(metrics::parse({"cvqa-hdr-nr"}, {}, {}, {path}));
+    submit_golden48(client, true);
+    const auto result = success(client);
+    expect(result.scores.size() == 2 && result.scores[0].unavailable == "out-of-memory" && result.scores[1].value == 7.4,
+           "failed side hid valid estimate");
+  }
+  for (const string mode : {"nr-device", "nr-region", "nr-transfer", "nr-duplicate", "nr-nan"}) {
+    scenario(mode.c_str());
+    Client client(metrics::parse({"nr"}, {mode == "nr-device" ? "device=gpu" : "device=auto"}, {}, {path}));
+    submit_golden48(client, true);
+    const auto result = wait_result(client);
+    expect(!result.error.empty() && result.scores.empty(), mode + " accepted invalid NR negotiation or estimates");
+  }
+  scenario("nr-stall");
+  {
+    Timeouts timeouts;
+    timeouts.load = milliseconds(200);
+    Client client(metrics::parse({"nr"}, {"preload=on"}, {}, {path}), timeouts);
+    expect(wait_result(client).error.find("timed out") != string::npos, "stuck model load did not time out");
+  }
+}
+
 void check_discovery() {
   const auto* path = SDL_getenv("PATH");
   const string saved = path ? path : "";
@@ -389,6 +503,7 @@ void check_fake(const string& path) {
   const Timeouts deadlines{milliseconds(750), milliseconds(500), milliseconds(500)};
   const auto options = metrics::parse({"psnr"}, {}, {}, {path});
   check_discovery();
+  check_learned(path);
   scenario("golden48");
   check_golden48(path);
   for (const string mode : {"bad-clamp", "bad-domain"}) {

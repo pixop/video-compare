@@ -339,6 +339,7 @@ const char* stress_iteration_label() {
 }
 
 int watchdog_ticks_for(const Scenario scenario) {
+  if (scenario == Scenario::HdrFrameMetrics && std::getenv("PIXVQA_TEST_CVQA")) return 1250;
   // 100 ms per tick. Stress seeks serialize on drain/restart; 12 s is too tight.
   // crop-copy walks several crop/copy/undo/Shift+X rounds after the shared settle.
   if (scenario == Scenario::CropCopy) {
@@ -1174,7 +1175,8 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(100);
     const auto wait_for = [&](const char* text) {
-      for (int i = 0; i < 150 && !finished.load(); ++i) {
+      const int polls = scenario == Scenario::HdrFrameMetrics && std::getenv("PIXVQA_TEST_CVQA") ? 5250 : 150;
+      for (int i = 0; i < polls && !finished.load(); ++i) {
         if (capture.snapshot().find(text) != std::string::npos) break;
         sleep_ms(20);
       }
@@ -1918,7 +1920,8 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     config.left.tone_mapping_mode = config.right_videos.front().tone_mapping_mode = ToneMapping::Off;
     config.left.hdr.levels.hlg = hdr_color::HlgReference(600);
     config.left.hdr.gain = 2;
-    config.metrics = metrics::parse({"pu21,psnr"}, {"roi=full:preload=on"}, {}, {worker});
+    const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
+    config.metrics = metrics::parse({nr ? "pu21,psnr,nr" : "pu21,psnr"}, {"roi=full:preload=on"}, {}, {worker});
   } else if (scenario == Scenario::FrameMetrics) {
     if (const char* worker = std::getenv("PIXVQA_BIN")) {
       config.metrics = metrics::parse({"builtin,psnr"}, {"roi=full"}, {}, {worker});
@@ -2124,6 +2127,21 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       if (pos == std::string::npos) return false;
       const auto line = output.substr(pos, output.find('\n', pos) - pos);
       const auto psnr = line.find("pu21-psnr=");
+      if (std::getenv("PIXVQA_TEST_CVQA")) {
+        // Independent PQ encodings of the post-gain HLG and native PQ
+        // fixtures are 40171 and 38060. The pinned CPU file adapter on
+        // lossless full-range RGB8 codes 156 and 148 supplies the goldens.
+        const auto check_nr = [&](const std::string& side, bool hlg) {
+          const std::string key = "cvqa-hdr-nr[" + side + "]=";
+          auto score = line.find(key);
+          if (score == std::string::npos) return false;
+          score += key.size();
+          const auto label = hlg ? " (single-frame estimate, HLG → PQ, 600 nits" : " (single-frame estimate, PQ";
+          return line.find(label, score) != std::string::npos && line.find(label, score) == line.find(' ', score) &&
+                 std::abs(std::stod(line.substr(score)) - (hlg ? 7.87375509 : 7.85103728)) < 0.0001;
+        };
+        if (!check_nr("left", transfer == "ref-color=hlg") || !check_nr("right", transfer == "ref-color=pq")) return false;
+      }
       return line.find(transfer) != std::string::npos && line.find("hlg(600nits") != std::string::npos &&
              line.find("color=bt2020:rgb:full:16:full:16") != std::string::npos &&
              line.find("psnr=unavailable(different-sample-domains)") != std::string::npos &&

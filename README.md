@@ -178,11 +178,15 @@ see all supported options.
 ## Optional PixVQA metrics
 
 Press **M** to print frame metrics. Built-in scoring remains the default.
-With a PixVQA FIPC/3.1 worker on PATH, select sample-domain metrics for
-SDR or full-resolution PU21 for PQ and HLG.
+With a PixVQA FIPC/3.2 worker on PATH, select sample-domain scores,
+full-resolution PU21 for PQ and HLG, or optional CVQA-HDR-NR estimates
+for each visual side. Configure the model and Python interpreter in
+PixVQA. Use `--hdr` to preserve PQ and HLG for analysis.
 
     video-compare --metrics psnr,ssim,msssim reference.mp4 encode.mp4
     video-compare --hdr --metrics pu21 --hlg-peak-nits 600: reference-hlg.mkv encode-pq.mkv
+    video-compare --hdr --metrics pu21,nr --metrics-options preload=on left-hlg.mkv right-pq.mkv
+    video-compare --metrics nr --metrics-options nr-sides=right:device=cpu reference.mp4 encode.mp4
 
 Use `--metrics builtin,psnr,ssim` to see both reports. See the
 [PixVQA guide](docs/PIXVQA_IPC.md) for executable discovery, settings,

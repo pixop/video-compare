@@ -9,6 +9,7 @@ extern "C" {
 #include <libavutil/intreadwrite.h>
 }
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -63,7 +64,9 @@ std::string read_png(const std::string& path) {
   return bytes;
 }
 
-double exercise_preview(hdr_output::Mode mode, const char* worker) {
+using Scores = std::array<double, 3>;  // PU21, native PQ estimate, HLG estimate in original source order
+
+Scores exercise_preview(hdr_output::Mode mode, const char* worker, bool nr) {
   SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
   SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "software", SDL_HINT_OVERRIDE);
   const std::string l = "preview-pq-" + std::to_string(std::random_device{}());
@@ -147,7 +150,7 @@ double exercise_preview(hdr_output::Mode mode, const char* worker) {
     right_input.hdr = input;
     config.right_videos.push_back(right_input);
   }
-  if (worker) config.metrics = metrics::parse({"pu21-psnr"}, {"roi=full"}, {}, {worker});
+  if (worker) config.metrics = metrics::parse({nr ? "pu21-psnr,nr" : "pu21-psnr"}, {"roi=full"}, {}, {worker});
   metrics::Jobs jobs(config, display);
   int serial = 0;
   auto score = [&](size_t index) {
@@ -159,7 +162,7 @@ double exercise_preview(hdr_output::Mode mode, const char* worker) {
     std::ostringstream capture;
     auto* out = std::cout.rdbuf(capture.rdbuf());
     const auto start = SDL_GetTicks();
-    while (capture.str().empty() && SDL_GetTicks() - start < 5000) {
+    while (capture.str().empty() && SDL_GetTicks() - start < (nr ? 105000u : 5000u)) {
       jobs.poll();
       SDL_Delay(1);
     }
@@ -172,9 +175,24 @@ double exercise_preview(hdr_output::Mode mode, const char* worker) {
     check(report.find(index ? "gain=0.75" : "gain=2") != std::string::npos, "lost per-input gain");
     const auto pos = report.find("pu21-psnr=");
     check(pos != std::string::npos && report.find("unavailable") == std::string::npos, "no PU21 result");
-    return std::stod(report.substr(pos + 10));
+    Scores scores{std::stod(report.substr(pos + 10)), 0, 0};
+    if (nr) {
+      auto estimate = [&](bool visual_left, const std::string& label) {
+        const std::string name = visual_left ? "cvqa-hdr-nr[left]=" : "cvqa-hdr-nr[right]=";
+        const auto start_pos = report.find(name);
+        check(start_pos != std::string::npos, "missing independent estimate");
+        const auto value_start = start_pos + name.size();
+        const auto annotation = report.find(" (single-frame estimate, " + label, value_start);
+        check(annotation == report.find(' ', value_start) && annotation != std::string::npos, "wrong CVQA transfer or peak");
+        return std::stod(report.substr(value_start));
+      };
+      scores[1] = estimate(!swapped, "PQ");
+      scores[2] = estimate(swapped, index ? "HLG → PQ, 1000 nits" : "HLG → PQ, 600 nits");
+      check(report.find("mos=") == std::string::npos, "MOS conversion on a single frame");
+    }
+    return scores;
   };
-  double baseline = 0;
+  Scores baseline{};
   if (worker) {
     baseline = score(0);
     key(display, SDLK_N);
@@ -199,7 +217,14 @@ double exercise_preview(hdr_output::Mode mode, const char* worker) {
   if (worker) check(score(0) == baseline, "swap changed the score");
   check(display_state(display).find("swapped=true right=1 hdr_output=sdr exposure=-0.5EV gain_left=1.5 gain_right=2 ") != std::string::npos, "swap keeps input gains");
   key(display, SDLK_TAB);
-  if (worker) check(score(1) != baseline, "second rendition used stale HLG levels");
+  if (worker) {
+    const auto second_scores = score(1);
+    check(second_scores[0] != baseline[0], "second rendition used stale HLG levels");
+    if (nr) {
+      check(baseline[1] != baseline[2] && baseline[1] == second_scores[1] && second_scores[1] == second_scores[2],
+            "CVQA scores did not follow HLG rendering or native PQ changed");
+    }
+  }
   check(display_state(display).find("swapped=true right=2 hdr_output=sdr exposure=-0.5EV gain_left=1.5 gain_right=0.75 sdr_white=100:203 hlg_peak=600:1000 hlg_gamma=1.10682:1.2") != std::string::npos,
         "Tab selects the active right input in file order");
   auto levels = display.displayed_hdr_levels();
@@ -222,9 +247,10 @@ int main(int argc, char** argv) {
     check(status.use_native_texture(Mode::Auto) && !status.use_native_texture(Mode::Sdr), "HDR return must respect forced SDR output");
     const auto normal = overlay::preview_colors(1), boosted = overlay::preview_colors(2);
     check(normal.text_mod < boosted.text_mod && boosted.text_mod < 255, "preview text boost must retain highlight headroom");
-    const auto* worker = argc == 2 ? argv[1] : nullptr;
-    const double automatic = exercise_preview(Mode::Auto, worker);
-    check(automatic == exercise_preview(Mode::Sdr, worker), "output selection changed PU21");
+    const auto* worker = argc >= 2 ? argv[1] : nullptr;
+    const bool nr = argc == 3 && std::string(argv[2]) == "--nr";
+    const auto automatic = exercise_preview(Mode::Auto, worker, nr);
+    check(automatic == exercise_preview(Mode::Sdr, worker, nr), "output selection changed frame scores");
     std::puts("test_hdr_preview_display: OK");
     return 0;
   } catch (const std::exception& e) {

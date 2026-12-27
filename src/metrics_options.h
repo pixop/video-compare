@@ -25,6 +25,7 @@ struct Options {
   std::map<std::string, std::pair<double, double>> ranges;
 
   bool external() const { return !selections.empty(); }
+  bool frame_nr() const;
   std::vector<std::string> expand(bool hdr, bool sequence) const;
 };
 

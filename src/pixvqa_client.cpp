@@ -18,6 +18,7 @@ using fipc::Record;
 using fipc::require;
 using std::to_string;
 using Clock = Process::Clock;
+const std::string cvqa = "cvqa-hdr-nr";
 
 struct FrameDeleter {
   void operator()(AVFrame* frame) const { av_frame_free(&frame); }
@@ -56,7 +57,9 @@ class Session {
       const auto hello = fipc::parse(pipe_.line(Clock::now() + timeouts_.startup));
       const std::initializer_list<const char*> extra = {
           "max-pixels", "alignment48", "min48-psnr", "min48-ssim", "min48-msssim"};
-      extended_ = hello.integer("minor", 1) == 1;
+      const auto minor = hello.integer("minor", 2);
+      extended_ = minor >= 1;
+      independent_ = minor >= 2;
       hello.check("READY", {"minor", "version", "build", "formats", "modes", "max-side", "max-bytes", "max-frames",
                             "devices", "metrics", "models", "loaded", "qcs", "transfer", "alignment", "min-psnr", "min-ssim", "min-msssim"},
                   extended_ ? extra : std::initializer_list<const char*>{});
@@ -83,30 +86,43 @@ class Session {
         }
       }
       worker_ = path + " " + hello.get("version") + " (" + hello.get("build") + "), formats=" + hello.get("formats") +
-                ", metrics=" + hello.get("metrics") + ", devices=" + hello.get("devices");
+                ", metrics=" + hello.get("metrics") + ", native-devices=" + hello.get("devices") +
+                ", configured-models=" + hello.get("models");
     }
     result.worker = worker_;
   }
 
+  void preload(Result& result) {
+    if (!independent_ || !options_.frame_nr()) return;
+    pipe_.send(fipc::encode("PRELOAD", {{"id", "0"}, {"metric", cvqa}, {"device", options_.device},
+                                        {"threads", to_string(options_.threads)}}), Clock::now() + timeouts_.transfer);
+    const auto reply = read("0", Clock::now() + timeouts_.load);
+    if (reply.op == "SKIP") {
+      reply.check("SKIP", {"id", "metric", "reason"});
+      require(reply.get("metric") == cvqa, "wrong preload metric");
+      result.model.unavailable = reply.get("reason");
+    } else {
+      loaded(reply, result.model);
+    }
+  }
+
   void score(const AVFrame& left, const AVFrame& right, Result& result) {
     const auto& ctx = result.context;
-    const auto& roi = ctx.region;
     const auto& a = result.left;
     const auto& b = result.right;
+    const fipc::Rect roi{ctx.region.x, ctx.region.y, ctx.region.w, ctx.region.h};
     const bool wide = left.format == AV_PIX_FMT_RGB48LE;
+    const auto selection = options_.expand(a.hdr() || b.hdr(), false);
+    const bool nr = independent_ && contains(selection, cvqa);
     require(!wide || extended_, "RGB48 requires a PixVQA worker with FIPC/3.1");
     require(extended_ || fipc::domain_error(a, b, "psnr").empty(), "different sample domains");
-    for (const auto* side : {&a, &b}) {
-      require(contains(transfers_, side->hdr() ? side->transfer : "sdr"), "worker lacks required transfer");
+    if (!nr) {
+      require(!roi.empty(), "independent pictures require a PixVQA worker with FIPC/3.2");
+      for (const auto* p : {&a, &b}) validate_picture(*p, wide);
+      validate_size(roi, wide);
     }
-    const auto pixels = static_cast<uint64_t>(roi.w) * roi.h;
-    const uint64_t bytes = pixels * (wide ? 6 : 3);
-    require(static_cast<uint64_t>(std::max(roi.w, roi.h)) <= max_side_ && pixels <= max_pixels_ && bytes <= max_bytes_,
-            "picture exceeds worker limits");
     const auto id = to_string(result.id);
-    const auto selection = options_.expand(a.hdr() || b.hdr(), false);
     const auto rendition = "right-" + to_string(ctx.right_index + 1);
-    auto deadline = Clock::now() + timeouts_.transfer;
     std::vector<fipc::Field> fields{
         {"id", id}, {"mode", "frame"}, {"count", "1"}, {"metrics", fipc::join(selection)},
         {"device", options_.device}, {"threads", to_string(options_.threads)},
@@ -116,98 +132,225 @@ class Session {
         {"reference", "left"}, {"timebase", "1:1000000"}, {"fps-num", "0"}, {"fps-den", "1"}, {"fps-confidence", "unknown"}};
     if (extended_) {
       fields.insert(fields.end(), {
-          {"canvas", to_string(left.width) + ":" + to_string(left.height)},
-          {"roi", fipc::Rect{roi.x, roi.y, roi.w, roi.h}.str()},
+          {"canvas", to_string(left.width) + ":" + to_string(left.height)}, {"roi", roi.str()},
           {"left-active", a.active.str()}, {"right-active", b.active.str()},
           {"left-nr", a.nr.str()}, {"right-nr", b.nr.str()},
           {"left-color", a.color()}, {"right-color", b.color()},
           {"left-levels", a.levels()}, {"right-levels", b.levels()}});
     }
-    pipe_.send(fipc::encode("BEGIN", fields), deadline);
-
-    auto remaining = selection;
-    bool partial = false;
-    for (;;) {
-      auto reply = read(id, deadline);
-      if (reply.op == "SKIP") {
-        reply.check("SKIP", {"id", "metric", "reason"});
-        const auto name = reply.get("metric");
-        consume(remaining, name);
-        result.scores.push_back({name, 0, false, reply.get("reason")});
-        partial = true;
-        continue;
-      }
-      if (remaining.empty()) {
-        done(reply, "0", "0", "unavailable");
-        return;
-      }
-      reply.check("ACCEPT", {"id", "metrics", "device"});
-      require(reply.get("metrics") == fipc::join(remaining), "wrong accepted metrics");
-      const auto& limits = wide ? min_side48_ : min_side_;
-      for (const auto& metric : remaining) {
-        require(contains(advertised_, metric) && limits.count(metric), "unadvertised or unsupported metric");
-        require(fipc::domain_error(a, b, metric).empty(), "worker accepted an incompatible sample domain");
-        require((wide || (roi.w % 2 == 0 && roi.h % 2 == 0)) && static_cast<uint64_t>(std::min(roi.w, roi.h)) >= limits.at(metric),
-                "worker accepted an invalid region");
-      }
-      result.device = reply.get("device");
-      require(result.device == "cpu" && (options_.device == "auto" || options_.device == "cpu"), "unexpected worker device");
-      break;
+    Plan plan;
+    plan.native = selection;
+    plan.nr = nr;
+    if (nr) {
+      consume(plan.native, cvqa);
+      if (options_.nr_sides != metrics::Sides::Right) plan.sides.push_back("left");
+      if (options_.nr_sides != metrics::Sides::Left) plan.sides.push_back("right");
+      fields.emplace_back("nr-sides", plan.side_list());
     }
+    pipe_.send(fipc::encode("BEGIN", fields), Clock::now() + timeouts_.transfer);
+    if (!negotiate(id, result, plan, roi, wide)) return;
 
-    deadline = Clock::now() + timeouts_.transfer;
     const auto comparison_pts = ctx.swapped ? pts(right) : pts(left);
     pipe_.send(fipc::encode("FRAME", {{"id", id}, {"index", "0"}, {"pts", comparison_pts},
                                       {"duration", to_string(std::max<int64_t>(0, ctx.duration_us))},
                                       {"left-pts", pts(left)}, {"right-pts", pts(right)}, {"left-key", result.left_key}, {"right-key", result.right_key},
-                                      {"left-bytes", to_string(bytes)}, {"right-bytes", to_string(bytes)}}), deadline);
-    send_picture(left, roi);
-    send_picture(right, roi);
+                                      {"left-bytes", to_string(plan.left.pixels() * (wide ? 6 : 3))},
+                                      {"right-bytes", to_string(plan.right.pixels() * (wide ? 6 : 3))}}),
+               Clock::now() + timeouts_.transfer);
+    send_picture(left, plan.left);
+    send_picture(right, plan.right);
 
-    deadline = Clock::now() + timeouts_.scoring;
+    const auto deadline = Clock::now() + (plan.sides.empty() ? timeouts_.scoring : timeouts_.inference);
     std::string clamp;
-    while (!remaining.empty()) {
+    while (!plan.empty()) {
       const auto reply = read(id, deadline);
+      require(reply.integer("index") == 0, "wrong sample index");
       Score score;
       score.name = reply.get("metric");
-      consume(remaining, score.name);
-      require(reply.integer("index") == 0, "wrong sample index");
-      if (reply.op == "ERROR") {
-        reply.check("ERROR", {"id", "index", "metric", "reason"});
-        score.unavailable = reply.get("reason");
-        partial = true;
-      } else {
-        if (fipc::pu21(score.name)) {
-          reply.check("SCORE", {"id", "index", "metric", "value", "clamp"});
-          score.clamp = reply.get("clamp");
-          require(contains({"none", "left", "right", "both"}, score.clamp), "invalid PU21 clamp status");
-          require(clamp.empty() || clamp == score.clamp, "inconsistent PU21 clamp status");
-          clamp = score.clamp;
+      if (nr && score.name == cvqa) {
+        score.side = reply.get("side");
+        consume(plan.sides, score.side);
+        if (reply.op == "ERROR") {
+          reply.check("ERROR", {"id", "index", "metric", "side", "reason"});
+          score.unavailable = reply.get("reason");
         } else {
-          reply.check("SCORE", {"id", "index", "metric", "value"});
+          reply.check("SCORE", {"id", "index", "metric", "side", "kind", "source", "effective",
+                                "raw", "value", "rss", "allocated", "reserved"});
+          const auto& p = score.side == "left" ? a : b;
+          score.effective = reply.get("effective");
+          require(reply.get("kind") == "single-frame" && reply.get("source") == p.transfer &&
+                  score.effective == fipc::effective_transfer(p), "wrong estimate type or transfer");
+          score.raw = parse_strict_double(reply.get("raw"));
+          score.value = parse_strict_double(reply.get("value"));
+          memory(reply, result.model);
         }
-        const auto& value = reply.get("value");
-        score.perfect = (score.name == "psnr" || score.name == "pu21-psnr") && value == "inf";
-        if (!score.perfect) {
-          score.value = parse_strict_double(value);
-          // PU21 has nominal peak 256 and can have negative PSNR on bright HDR.
-          if (score.name == "psnr") require(score.value >= 0, "invalid PSNR");
-          else if (score.name != "pu21-psnr") require(score.value >= -1.00001 && score.value <= 1.00001, "invalid similarity");
-        }
+      } else {
+        consume(plan.native, score.name);
+        native_score(reply, score, clamp);
       }
+      if (!score.unavailable.empty()) plan.partial = true;
       result.scores.push_back(std::move(score));
     }
     const auto ack = read(id, deadline);
     ack.check("ACK", {"id", "index"});
     require(ack.integer("index") == 0, "wrong acknowledgement");
-    pipe_.send(fipc::encode("END", {{"id", id}, {"count", "1"}}), deadline);
+    const auto finish = Clock::now() + timeouts_.transfer;
+    pipe_.send(fipc::encode("END", {{"id", id}, {"count", "1"}}), finish);
     const auto span = comparison_pts != "unknown" && ctx.duration_us > 0 ? to_string(ctx.duration_us) : "unknown";
-    done(read(id, deadline), "1", span, partial ? "partial" : "ok");
+    done(read(id, finish), "1", span, plan.partial ? "partial" : "ok");
   }
 
   void invalidate() { pipe_.close(false); }
 
  private:
+  struct Plan {
+    bool nr{false}, partial{false};
+    std::vector<std::string> native, sides;
+    fipc::Rect left, right;
+    bool empty() const { return native.empty() && sides.empty(); }
+    std::string side_list() const { return sides.empty() ? "none" : sides.size() == 2 ? "both" : sides.front(); }
+  };
+
+  static void memory(const Record& reply, ModelInfo& model) {
+    model.rss = reply.integer("rss");
+    model.allocated = reply.integer("allocated");
+    model.reserved = reply.integer("reserved");
+    require(model.allocated <= model.reserved, "invalid learned memory statistics");
+  }
+
+  void loaded(const Record& reply, ModelInfo& model) const {
+    reply.check("LOADED", {"id", "metric", "device", "warm", "fallback", "revision", "checkpoint", "profile",
+                           "rss", "allocated", "reserved"});
+    require(reply.get("metric") == cvqa && contains(advertised_, cvqa) && model.device.empty(), "unexpected loaded model");
+    const auto& device = reply.get("device");
+    require(contains({"cpu", "cuda", "mps"}, device) && (options_.device == "auto" || options_.device == device ||
+            (options_.device == "gpu" && device != "cpu")), "unexpected learned device");
+    require(reply.get("warm") == "yes" || reply.get("warm") == "no", "invalid model state");
+    for (const auto* key : {"revision", "checkpoint", "profile"}) {
+      const auto& hash = reply.get(key);
+      require(hash.size() == (std::string(key) == "revision" ? 40 : 64) &&
+              hash.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid model identifier");
+    }
+    model.device = device;
+    model.warm = reply.get("warm") == "yes";
+    model.fallback = reply.get("fallback");
+    model.revision = reply.get("revision");
+    model.checkpoint = reply.get("checkpoint");
+    model.profile = reply.get("profile");
+    memory(reply, model);
+  }
+
+  void validate_size(fipc::Rect r, bool wide) const {
+    require(r.fits() && static_cast<uint64_t>(std::max(r.w, r.h)) <= max_side_ &&
+            r.pixels() <= max_pixels_ && r.pixels() * (wide ? 6 : 3) <= max_bytes_, "picture exceeds worker limits");
+  }
+
+  void validate_picture(const fipc::Picture& p, bool wide) const {
+    require(contains(transfers_, p.hdr() ? p.transfer : "sdr"), "worker lacks required transfer");
+    require(p.unsupported(wide ? 16 : 8).empty(), "worker accepted an unsupported picture");
+  }
+
+  bool negotiate(const std::string& id, Result& result, Plan& plan, fipc::Rect roi, bool wide) {
+    auto deadline = Clock::now() + (plan.nr ? timeouts_.load : timeouts_.transfer);
+    for (;;) {
+      const auto reply = read(id, deadline);
+      if (reply.op == "SKIP") {
+        Score skipped;
+        skipped.name = reply.get("metric");
+        if (plan.nr && skipped.name == cvqa) {
+          reply.check("SKIP", {"id", "metric", "side", "reason"});
+          skipped.side = reply.get("side");
+          consume(plan.sides, skipped.side);
+        } else {
+          reply.check("SKIP", {"id", "metric", "reason"});
+          consume(plan.native, skipped.name);
+        }
+        skipped.unavailable = reply.get("reason");
+        result.scores.push_back(std::move(skipped));
+        plan.partial = true;
+        continue;
+      }
+      if (reply.op == "LOADED") {
+        require(!plan.sides.empty(), "unsolicited model load");
+        loaded(reply, result.model);
+        deadline = Clock::now() + timeouts_.transfer;
+        continue;
+      }
+      if (plan.empty()) {
+        require(result.model.device.empty(), "loaded a skipped metric");
+        done(reply, "0", "0", "unavailable");
+        return false;
+      }
+      const std::initializer_list<const char*> extra = {"nr-sides", "left-region", "right-region"};
+      reply.check("ACCEPT", {"id", "metrics", "device"}, plan.nr ? extra : std::initializer_list<const char*>{});
+      auto accepted = plan.native;
+      if (!plan.sides.empty()) accepted.push_back(cvqa);
+      require(reply.get("metrics") == fipc::join(accepted), "wrong accepted metrics");
+      const auto& limits = wide ? min_side48_ : min_side_;
+      for (const auto& metric : plan.native) {
+        require(contains(advertised_, metric) && limits.count(metric), "unadvertised or unsupported metric");
+        require(fipc::domain_error(result.left, result.right, metric).empty(), "worker accepted an incompatible sample domain");
+        require(!roi.empty() && (wide || (roi.w % 2 == 0 && roi.h % 2 == 0)) &&
+                static_cast<uint64_t>(std::min(roi.w, roi.h)) >= limits.at(metric), "worker accepted an invalid region");
+      }
+      if (!plan.native.empty()) {
+        result.device = reply.get("device");
+        require(result.device == "cpu" && (plan.nr || options_.device == "auto" || options_.device == "cpu"),
+                "unexpected worker device");
+      } else {
+        require(reply.get("device") == "none", "unexpected native device");
+      }
+      if (plan.nr) {
+        require(reply.get("nr-sides") == plan.side_list() && plan.sides.empty() == result.model.device.empty(),
+                "unexpected learned metric plan");
+      }
+      // Reconstruct both payloads from our snapshot. Never accept a worker's
+      // request for extra pixels, pitch padding or an unselected side.
+      auto region = [&](const fipc::Picture& p, const std::string& side) {
+        auto rect = plan.native.empty() ? fipc::Rect{} : roi;
+        if (contains(plan.sides, side)) {
+          require(fipc::nr_error(p, wide ? 16 : 8, rect).empty(), "invalid learned region or transfer");
+          rect = rect.joined(p.nr);
+        }
+        if (!rect.empty()) {
+          validate_picture(p, wide);
+          validate_size(rect, wide);
+          require(p.active.contains(rect), "payload includes padding");
+        }
+        if (plan.nr) require(reply.get(side + "-region") == rect.str(), "incorrect payload region");
+        return rect;
+      };
+      plan.left = region(result.left, "left");
+      plan.right = region(result.right, "right");
+      return true;
+    }
+  }
+
+  static void native_score(const Record& reply, Score& score, std::string& clamp) {
+    if (reply.op == "ERROR") {
+      reply.check("ERROR", {"id", "index", "metric", "reason"});
+      score.unavailable = reply.get("reason");
+      return;
+    }
+    if (fipc::pu21(score.name)) {
+      reply.check("SCORE", {"id", "index", "metric", "value", "clamp"});
+      score.clamp = reply.get("clamp");
+      require(contains({"none", "left", "right", "both"}, score.clamp), "invalid PU21 clamp status");
+      require(clamp.empty() || clamp == score.clamp, "inconsistent PU21 clamp status");
+      clamp = score.clamp;
+    } else {
+      reply.check("SCORE", {"id", "index", "metric", "value"});
+    }
+    const auto& value = reply.get("value");
+    score.perfect = (score.name == "psnr" || score.name == "pu21-psnr") && value == "inf";
+    if (!score.perfect) {
+      score.value = parse_strict_double(value);
+      // PU21 has nominal peak 256 and can have negative PSNR on bright HDR.
+      if (score.name == "psnr") require(score.value >= 0, "invalid PSNR");
+      else if (score.name != "pu21-psnr") require(score.value >= -1.00001 && score.value <= 1.00001, "invalid similarity");
+    }
+  }
+
   Record read(const std::string& id, Clock::time_point deadline) {
     auto reply = fipc::parse(pipe_.line(deadline));
     require(reply.get("id") == id, "wrong job id");
@@ -225,7 +368,8 @@ class Session {
     require(reply.get("count") == count && reply.get("span-us") == span && reply.get("status") == status, "unexpected final status");
   }
 
-  void send_picture(const AVFrame& frame, const SDL_Rect& roi) {
+  void send_picture(const AVFrame& frame, fipc::Rect roi) {
+    if (roi.empty()) return;
     const size_t bytes = frame.format == AV_PIX_FMT_RGB24 ? 3 : 6;
     const size_t row = static_cast<size_t>(roi.w) * bytes;
     const size_t pitch = frame.linesize[0];
@@ -240,7 +384,7 @@ class Session {
   const metrics::Options& options_;
   const Timeouts& timeouts_;
   Process pipe_;
-  bool extended_{false};
+  bool extended_{false}, independent_{false};
   uint64_t max_side_{0}, max_bytes_{0}, max_pixels_{0};
   std::vector<std::string> advertised_, transfers_;
   std::map<std::string, uint64_t> min_side_, min_side48_;
@@ -279,8 +423,11 @@ void Client::cancel() {
 bool Client::submit(const AVFrame* left, const AVFrame* right, FrameContext context, std::string& error) {
   const auto& roi = context.region;
   error.clear();
-  if (!valid(left, roi) || !valid(right, roi) || left->format != right->format ||
-      left->width != right->width || left->height != right->height) {
+  const bool nr = options_.frame_nr();
+  const bool empty = !roi.x && !roi.y && !roi.w && !roi.h;
+  if (!left || !right || left->format != right->format || left->width != right->width || left->height != right->height ||
+      (!(nr && empty) && (!valid(left, roi) || !valid(right, roi))) ||
+      (nr && (!valid(left, {0, 0, left->width, left->height}) || !valid(right, {0, 0, right->width, right->height})))) {
     error = "requires matching reference-counted RGB24 or RGB48LE frames and a valid region";
     return false;
   }
@@ -294,10 +441,11 @@ bool Client::submit(const AVFrame* left, const AVFrame* right, FrameContext cont
   const auto b = describe_picture(*right, context.fit, context.right_settings, visible ? &context.right_visible : nullptr);
   const fipc::Rect crop{roi.x, roi.y, roi.w, roi.h};
   for (const auto* side : {&a, &b}) {
-    if (!side->active.contains(crop)) {
+    if (!empty && !side->active.contains(crop)) {
       error = "region includes canvas padding";
       return false;
     }
+    if (nr) continue;  // A bad color tag need only disqualify one side.
     error = side->unsupported(left->format == AV_PIX_FMT_RGB24 ? 8 : 16);
     if (!error.empty()) {
       error = std::string(side == &a ? "reference " : "test ") + error;
@@ -360,6 +508,7 @@ void Client::run() {
     try {
       session.connect(*result);
       if (job) session.score(*job->left, *job->right, *result);
+      else session.preload(*result);
     } catch (const std::exception& e) {
       result->error = e.what();
       result->scores.clear();

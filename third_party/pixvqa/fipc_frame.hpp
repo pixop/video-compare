@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Pixop ApS. SPDX-License-Identifier: MIT
-// FIPC/3.1 comparison pictures. No FFmpeg, SDL or scoring dependencies.
+// FIPC/3.2 comparison pictures. No FFmpeg, SDL or scoring dependencies.
 #pragma once
 
 #include "fipc.hpp"
@@ -12,6 +12,20 @@ namespace fipc {
 
 struct Rect {
   int x = 0, y = 0, w = 0, h = 0;
+
+  bool empty() const { return !x && !y && !w && !h; }
+  uint64_t pixels() const { return static_cast<uint64_t>(w) * h; }
+  bool fits() const {
+    return w > 0 && h > 0 && static_cast<uint64_t>(std::max(w, h)) <= max_dimension && pixels() <= max_pixels;
+  }
+
+  // Both rectangles have already been checked against the same canvas.
+  Rect joined(Rect r) const {
+    if (empty()) return r;
+    if (r.empty()) return *this;
+    const int left = std::min(x, r.x), top = std::min(y, r.y);
+    return {left, top, std::max(x + w, r.x + r.w) - left, std::max(y + h, r.y + r.h) - top};
+  }
 
   bool contains(Rect r) const {
     return r.x >= x && r.y >= y && r.w > 0 && r.h > 0 &&
@@ -64,6 +78,20 @@ struct Picture {
     return {};
   }
 };
+
+inline std::string nr_error(const Picture& p, int depth, Rect paired) {
+  const auto error = p.unsupported(depth);
+  if (!error.empty()) return error;
+  if (p.nr.empty()) return "no-visible-content";
+  if (!p.active.contains(p.nr) || !paired.joined(p.nr).fits()) return "nr-region-too-large";
+  // Bound the intermediate image when the model resizes the short edge to 384.
+  if (std::max(p.nr.w, p.nr.h) > 32 * std::min(p.nr.w, p.nr.h)) return "extreme-aspect-ratio";
+  return {};
+}
+
+inline std::string effective_transfer(const Picture& p) {
+  return p.transfer == "hlg" ? "pq" : p.transfer;
+}
 
 inline bool pu21(const std::string& metric) {
   return metric == "pu21-psnr" || metric == "pu21-ssim" || metric == "pu21-msssim";
