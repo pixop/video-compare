@@ -618,6 +618,9 @@ void VideoCompare::filter_decoded_frame(const Side& side, AVFrameSharedPtr frame
       break;
     }
 
+    if (config_.metrics.external()) {
+      FrameMetadata::set_frame_rate(frame_filtered.get(), video_filterers_[side]->output_frame_rate());
+    }
     if (!filtered_frame_queues_[side]->push(std::move(frame_filtered))) {
       return;
     }
@@ -697,7 +700,7 @@ void VideoCompare::format_convert_video(const Side& side) {
         frame_pool.allocate(frame_converted.get(), width, height, format);
         (*format_converters_[side])(frame_filtered.get(), frame_converted.get());
         if (config_.metrics.external()) {
-          FrameMetadata::set_conversion_source(frame_converted.get(), frame_filtered.get());
+          FrameMetadata::set_conversion_source(frame_converted.get(), frame_filtered.get(), format_converters_[side]->active_flags());
         }
         if (config_.native_hdr) {
           hdr_metadata::validate_hdr_converted_frame(side.to_string(), *frame_converted);
@@ -1090,6 +1093,8 @@ struct SideState {
     return playback_timing::pts_distance(delta_pts_, other.delta_pts_) <= cadence_error_us() + other.cadence_error_us();
   }
 
+  metrics::History history_;
+  int64_t source_duration_ = 0;
   std::deque<AVFrameUniquePtr> frames_;
   AVFrameUniquePtr frame_{nullptr, avframe_deleter};
 
@@ -1105,6 +1110,40 @@ struct SideState {
   int last_filter_generation_ = -1;
   std::string last_filter_description_;
 };
+
+// Advancing every side fixes the comparison rate at the slowest output
+// clock. A harmonizing fps filter can make all of the outputs equally fast.
+static void finalize_comparison(std::map<Side, SideState>& states, SideState& left, AVRational multiplier) {
+  const SideState* clock = &left;
+  AVRational rate{0, 1};
+  for (const auto& entry : states) {
+    const auto& state = entry.second;
+    if (state.frames_.empty()) return;
+    auto candidate = FrameMetadata::get_frame_rate(state.frames_.front().get());
+    if (state.side_.is_right()) candidate = av_mul_q(candidate, multiplier);
+    if (candidate.num <= 0 || candidate.den <= 0) {
+      rate = {0, 1};
+      clock = &left;
+      break;
+    }
+    if (!rate.num || av_cmp_q(candidate, rate) < 0) {
+      rate = candidate;
+      clock = &state;
+    }
+  }
+  const fipc::Rate cadence{uint64_t(rate.num), uint64_t(rate.den),
+                            uint64_t(std::max<int64_t>(1, std::min<int64_t>(1000000, clock->timestamp_tick_us_)))};
+  int64_t duration = clock->source_duration_;
+  if (duration > 0 && clock->side_.is_right()) duration = av_rescale(duration, multiplier.den, multiplier.num);
+  if (duration <= 0) duration = rate.num ? av_rescale_q(1, av_inv_q(rate), AV_R_MICROSECONDS) : clock->delta_pts_;
+  for (auto& entry : states) {
+    auto& right = entry.second;
+    if (right.side_.is_right() && !right.frames_.empty()) {
+      right.history_.finalize(left.frames_.front().get(), right.frames_.front().get(), clock->pts_, duration,
+                              right.effective_time_shift_, cadence);
+    }
+  }
+}
 
 static void restore_after_failed_seek(const SideState& state, Demuxer& demuxer, VideoFilterer& filter, bool shared_right, bool rebuild) {
   const int64_t pts = state.frames_.empty() ? AV_NOPTS_VALUE : state.frames_.front()->pts;
@@ -1213,11 +1252,10 @@ void VideoCompare::compare() {
     double next_refresh_at = 0;
 
     const bool log_event_routing = env_flag_enabled("VIDEO_COMPARE_LOG_EVENT_ROUTING");
+    const bool external_metrics = config_.metrics.external();
     metrics::Jobs metric_jobs(config_, *display_);
 
     for (uint64_t frame_number = 0;; ++frame_number) {
-      // Results also arrive during pause, ahead of any repaint throttling.
-      metric_jobs.poll();
       // Set FPS message if needed
       if (display_->get_show_fps()) {
         display_->set_pending_message(fps_message);
@@ -1425,6 +1463,16 @@ void VideoCompare::compare() {
       const bool keyframe_seek = keyframe_resolve.status == playback_keyframe::KeyframeNavigationStatus::SeekReady;
       const bool physical_seek_required = seek_from_start || (seek_relative != 0.0F) || (shift_right_frames != 0) || force_seek_current_position;
 
+      const metrics::Window metric_window{right_ptr->history_, [&](size_t i) {
+        return std::make_pair(i < left.frames_.size() ? left.frames_[i].get() : nullptr,
+                              i < right_ptr->frames_.size() ? right_ptr->frames_[i].get() : nullptr);
+      }};
+      if (external_metrics) {
+        // Process shortcuts against the last displayed position, before
+        // either regular playback or loop playback can advance the cursor.
+        metric_jobs.input(metric_window, active_right_index_, keyframe_seek || physical_seek_required, has_unseekable_input);
+      }
+
       if (keyframe_seek || physical_seek_required) {
         resyncing = true;
         const int64_t previous_static_shift = static_right_time_shift;
@@ -1611,6 +1659,7 @@ void VideoCompare::compare() {
             }
 
             side_state.frames_.clear();
+            side_state.history_.clear();
           } else if (replacement_required) {
             throw std::runtime_error("Unable to rebuild frame for " + side_state.side_.to_string());
           } else {
@@ -1748,6 +1797,15 @@ void VideoCompare::compare() {
         pop_frame(reference);
       }
 
+      // Never block SDL on the scorer. Give a capture its buffered
+      // successors first, then hold advancement while credit runs out.
+      const bool analysis_limited = external_metrics && metric_jobs.pump(metric_window, false);
+      if (analysis_limited) {
+        skip_update = true;
+        timer_->reset();
+        SDL_WaitEventTimeout(nullptr, 4);
+      }
+
       // handle regular playback only
       if (!skip_update && display_->get_buffer_play_loop_mode() == Display::Loop::Off) {
         // A pause or failed seek at startup can leave us without a picture to hold.
@@ -1794,6 +1852,7 @@ void VideoCompare::compare() {
 
       auto update_frame_timing = [](SideState& side_state, const int64_t& time_shift) {
         if (side_state.frame_ != nullptr) {
+          side_state.source_duration_ = ffmpeg::frame_duration(side_state.frame_.get());
           // determine time-shifted PTS (note: new_pts only differs from frame->pts on the right side)
           const int64_t new_pts = side_state.frame_->pts - time_shift;
 
@@ -1856,6 +1915,7 @@ void VideoCompare::compare() {
         if (side.is_right()) {
           SideState& right_state = pair.second;
           manage_frame_buffer(right_state);
+          if (external_metrics && store_frames) right_state.history_.advance(std::min(left.frames_.size(), right_state.frames_.size()));
         }
       }
 
@@ -1872,6 +1932,16 @@ void VideoCompare::compare() {
 
       if (frame_offset >= 0 && !left.frames_.empty() && !right_ptr->frames_.empty()) {
         const bool is_playback_in_sync = all_in_sync();
+        if (external_metrics) {
+          if (is_playback_in_sync && !right_ptr->history_.finalized()) {
+            finalize_comparison(side_states, left, time_shift_.multiplier);
+          }
+          // Record each newly synchronized comparison, even if the UI
+          // drops this refresh. A stopped queue may still contain frames.
+          const bool drained = is_playback_in_sync && std::any_of(converted_frame_queues_.begin(), converted_frame_queues_.end(),
+              [](const auto& pair) { return pair.second->is_stopped() && pair.second->is_drained(); });
+          metric_jobs.pump(metric_window, end_of_file || drained);
+        }
 
         // A faster input can present several pictures within one slower frame.
         // Keep the 10 Hz throttle for startup, seeks and larger discontinuities.
@@ -1960,6 +2030,7 @@ void VideoCompare::compare() {
 
             const int64_t frame_duration = comparison_duration();
             const bool display_repaint_gate = display_->possibly_refresh(left_display_frame, right_display_frame, current_total_browsable, frame_duration);
+            if (external_metrics) right_ptr->history_.displayed(static_cast<size_t>(frame_offset));
             metric_jobs.process_request(left_display_frame, right_display_frame, active_right_index_, frame_duration);
             if (display_repaint_gate) {
               ui_refreshes++;

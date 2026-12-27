@@ -33,7 +33,71 @@ void describe_model(std::ostream& out, const pixvqa_ipc::ModelInfo& model, bool 
   }
 }
 
-std::string report(const pixvqa_ipc::Result& result, bool verbose) {
+bool same_rate(fipc::Rate a, fipc::Rate b) {
+  return a.num == b.num && a.den == b.den && a.tick_us == b.tick_us;
+}
+
+double elapsed_seconds(int64_t pts, int64_t origin) {
+  return static_cast<double>(uint64_t(pts) - uint64_t(origin)) / 1000000.0;
+}
+
+bool covered(const History::Position& pos, uint64_t frames, bool regular, double duration, int64_t origin) {
+  return regular ? pos.rate.seconds(frames) >= duration :
+                   elapsed_seconds(pos.pts, origin) + std::max<int64_t>(0, pos.duration) / 1000000.0 >= duration;
+}
+
+void describe_sequence(std::ostream& out, const pixvqa_ipc::Result& result, const Options& options) {
+  const auto& ctx = result.context;
+  out << " mode=" << (ctx.mode == pixvqa_ipc::Mode::Buffer ? "buffer" : "capture")
+      << " pairs=" << result.timeline.size() << " span-us=" << (result.span_us ? std::to_string(result.span_us) : "unknown");
+  if (options.builtin) out << " builtin=frame-only";
+  if (!options.qcs) out << " qcs=off";
+  if (ctx.mode == pixvqa_ipc::Mode::Capture) {
+    out << " requested-s=" << options.duration << " coverage="
+        << (result.timeline.empty() ? "unavailable" : result.short_eof ? "partial-eof" : "complete");
+  }
+  out << " fps=";
+  if (ctx.rate.num) out << ctx.rate.num << "/" << ctx.rate.den;
+  else out << "unknown";
+  if (!result.timeline.empty()) out << " start-us=" << result.timeline.front().pts << " last-us=" << result.timeline.back().pts;
+  if (options.frame_nr()) {
+    out << " cvqa-interval=" << options.cvqa_interval;
+    const auto step = ctx.rate.interval(options.cvqa_interval);
+    if (step) {
+      const auto seconds = ctx.rate.seconds(step);
+      out << " step=" << step << " spacing-s=" << seconds << " samples-per-s=" << 1.0 / seconds
+          << " intervals=" << result.timeline.size() / step << " tail-frames=" << result.timeline.size() % step;
+    }
+  }
+}
+
+void describe_consistency(std::ostream& out, const pixvqa_ipc::Result& result, const pixvqa_ipc::Score& score, bool verbose) {
+  if (!score.unavailable.empty() && score.qcs_unavailable.empty()) return;  // Skipped before ACCEPT.
+  out << " samples=" << score.samples.size() << " excluded=" << score.excluded;
+  if (!score.sample_error.empty()) out << " first-error=" << score.sample_error;
+  if (!score.samples.empty()) {
+    out << " min=" << (score.minimum_perfect ? "inf" : fipc::decimal(score.minimum))
+        << " worst-index=" << score.worst_index << " worst-pts-us=" << result.timeline.at(score.worst_index).pts;
+  }
+  if (score.qcs_unavailable != "disabled") {
+    if (score.qcs_unavailable.empty()) out << " QCS=" << fipc::decimal(score.qcs) << "%";
+    else out << " QCS=unavailable(" << score.qcs_unavailable << ")";
+    out << " bounds=" << score.bounds.first << ":" << score.bounds.second;
+  }
+  if (!verbose) return;
+  for (const auto& sample : score.samples) {
+    const auto& t = result.timeline.at(sample.index);
+    out << "\n    sample metric=" << score.name << " side=" << (score.side.empty() ? "pair" : score.side)
+        << " index=" << sample.index << " pts-us=" << t.pts << " duration-us=" << t.duration << " shift-us=" << t.shift
+        << " left-key=" << FrameMetadata::make_frame_key(t.left_pts, t.left_generation)
+        << " right-key=" << FrameMetadata::make_frame_key(t.right_pts, t.right_generation);
+    if (!score.side.empty()) out << " raw=" << fipc::decimal(sample.raw);
+    out << " value=" << (sample.perfect ? "inf" : fipc::decimal(sample.value));
+  }
+}
+
+std::string report(const pixvqa_ipc::Result& result, const Options& options, bool verbose) {
+  const bool sequence = result.context.mode != pixvqa_ipc::Mode::Frame;
   const auto& ctx = result.context;
   const auto& roi = ctx.region;
   const std::string rendition = "right-" + std::to_string(ctx.right_index + 1);
@@ -72,30 +136,35 @@ std::string report(const pixvqa_ipc::Result& result, bool verbose) {
   }
   if (!result.device.empty()) out << " " << result.device;
   describe_model(out, result.model, verbose);
-  bool setup = false;
+  if (sequence) describe_sequence(out, result, options);
+  bool short_window = false, setup = false;
   for (const auto& score : result.scores) {
-    out << " " << score.name;
+    out << (sequence ? "\n  " : " ") << score.name;
     if (!score.side.empty()) out << "[" << score.side << "]";
     out << "=";
     if (!score.unavailable.empty()) {
       out << "unavailable(" << score.unavailable << ")";
+      if (score.unavailable == "need-two-complete-intervals") short_window = true;
       if (score.name == "cvqa-hdr-nr" && (score.unavailable == "cvqa-not-configured" ||
           score.unavailable.find("missing-") == 0 || score.unavailable == "invalid-learned-config")) setup = true;
     } else if (score.perfect) {
       out << "inf";
     } else {
-      out << score.value;
+      if (sequence) out << fipc::decimal(score.value);
+      else out << score.value;
       if (!score.side.empty()) {
         const auto& picture = score.side == "left" ? result.left : result.right;
-        out << " (single-frame estimate, ";
+        out << (sequence ? " (pooled, " : " (single-frame estimate, ");
         if (picture.transfer == "hlg") out << "HLG → PQ, " << picture.peak << " nits";
         else out << (score.effective == "pq" ? "PQ" : "SDR");
         if (picture.nr.str() != picture.active.str()) out << ", crop=" << picture.nr.str();
-        if (verbose) out << ", raw=" << score.raw << ", effective=" << score.effective;
+        if (verbose) out << ", raw=" << fipc::decimal(score.raw) << ", effective=" << score.effective;
         out << ")";
       }
     }
+    if (sequence) describe_consistency(out, result, score, verbose);
   }
+  if (short_window) out << "\n  Need two complete CVQA intervals. Use a longer Alt+M capture or decrease cvqa-interval.";
   if (setup) out << " Check PixVQA's [cvqa-hdr-nr] setup in PIXVQA_LEARNED_CONFIG.";
   return out.str();
 }
@@ -130,7 +199,7 @@ void Jobs::process_request(const AVFrame* left, const AVFrame* right, size_t rig
   if (request == Display::MetricsRequest::None) return;
   const auto& options = config_.metrics;
   if (request != Display::MetricsRequest::Frame) {
-    display_.notify_user(options.external() ? "Sequence metrics are unavailable in this build. Use M for one frame."
+    display_.notify_user(options.external() ? "Wait for a synchronized pair and try again."
                                             : "Built-in metrics are frame-only. Use M or select PixVQA with --metrics.");
     return;
   }
@@ -141,6 +210,28 @@ void Jobs::process_request(const AVFrame* left, const AVFrame* right, size_t rig
     display_.print_builtin_metrics(left, right);
   }
   if (!options.external()) return;
+  const auto selected = options.expand(config_.native_hdr, false);
+  if (!selected.empty() && std::all_of(selected.begin(), selected.end(), [](const std::string& name) {
+        return name == "xpsnr" || name == "simplevqa";
+      })) {
+    report_problem("Temporal metrics need Ctrl+M (buffer) or Alt+M (capture) and a supporting worker.");
+    return;
+  }
+  pixvqa_ipc::FrameContext ctx;
+  ctx.duration_us = duration_us;
+  if (!prepare(left, right, right_index, ctx)) return;
+  std::string error;
+  if (client_->submit(left, right, ctx, error)) {
+    pending_ = true;
+    context_ = ctx;
+    display_.set_pending_message("Computing PixVQA frame metrics...");
+  } else {
+    report_problem(error);
+  }
+}
+
+bool Jobs::prepare(const AVFrame* left, const AVFrame* right, size_t right_index, pixvqa_ipc::FrameContext& ctx) {
+  const auto& options = config_.metrics;
   const auto requested = options.roi == Region::Full ? SDL_Rect{0, 0, left->width, left->height} : display_.get_visible_roi_in_single_frame_coordinates();
   auto roi = hdr_luminance_metrics::intersect_native_valid_metrics_roi(
       config_.conversion_fit, left->width, left->height, FrameMetadata::get_original_width(left, left->width), FrameMetadata::get_original_height(left, left->height),
@@ -148,14 +239,15 @@ void Jobs::process_request(const AVFrame* left, const AVFrame* right, size_t rig
   if (roi.w <= 0 || roi.h <= 0) {
     if (!options.frame_nr()) {
       report_problem("no overlapping picture content");
-      return;
+      return false;
     }
     roi = {};
   }
   if (!client_) start_client();
-  if (!client_) return;
-  std::string error;
-  pixvqa_ipc::FrameContext ctx{roi, right_index, display_.get_swap_left_right(), duration_us};
+  if (!client_) return false;
+  ctx.region = roi;
+  ctx.right_index = right_index;
+  ctx.swapped = display_.get_swap_left_right();
   ctx.fit = config_.conversion_fit;
   const auto& rendition = config_.right_videos.at(right_index);
   ctx.left_settings = ctx.swapped ? rendition.hdr : config_.left.hdr;
@@ -165,17 +257,174 @@ void Jobs::process_request(const AVFrame* left, const AVFrame* right, size_t rig
     ctx.left_visible = visible.first;
     ctx.right_visible = visible.second;
   }
-  if (client_->submit(left, right, ctx, error)) {
-    display_.set_pending_message("Computing PixVQA frame metrics...");
-  } else {
-    report_problem(error);
+  return true;
+}
+
+void Jobs::cancel(const std::string& reason) {
+  if (!pending_ || discarded_) return;
+  client_->cancel();
+  discarded_ = true;
+  capture_.open = false;
+  report_problem("cancelled (" + reason + ")");
+}
+
+void Jobs::input(const Window& window, size_t right_index, bool seeking, bool unseekable) {
+  const bool swapped = display_.get_swap_left_right();
+  if (pending_ && context_.mode == Mode::Capture &&
+      (seeking || context_.right_index != right_index || context_.swapped != swapped || fast_alignment_ != display_.get_fast_input_alignment())) {
+    cancel("seek, rendition or alignment changed");
   }
+  const auto request = display_.metrics_request();
+  if (request == Display::MetricsRequest::None || request == Display::MetricsRequest::Frame) {
+    poll();
+    if (!seeking && request == Display::MetricsRequest::Frame && config_.metrics.external()) {
+      pixvqa_ipc::PairView pair;
+      if (window.read(window.history.displayed(), swapped, pair)) process_request(pair.left, pair.right, right_index, pair.duration);
+    }
+    return;
+  }
+  display_.take_metrics_request();
+  const auto mode = request == Display::MetricsRequest::Buffer ? Mode::Buffer : Mode::Capture;
+  if (pending_ && context_.mode == mode) {
+    cancel("shortcut pressed again");
+    poll();
+    return;
+  }
+  poll();
+  if (pending_) return report_problem("previous request is still pending");
+  if (seeking) return report_problem("wait for synchronization after the seek");
+  const auto& history = window.history;
+  const auto first = mode == Mode::Buffer ? history.oldest() : history.displayed();
+  const auto last = mode == Mode::Buffer ? history.newest() : first;
+  const auto* start = history.get(first);
+  if (!start) return report_problem("no synchronized pair at this position");
+  if (last - first >= pixvqa_ipc::Client::max_sequence_pairs) return report_problem("reduce --frame-buffer-size or stream with Alt+M");
+  if (mode == Mode::Capture && start->pts == INT64_MIN) return report_problem("timed capture requires media timestamps");
+
+  std::vector<pixvqa_ipc::PairView> pairs;
+  for (auto serial = first; serial <= last; ++serial) {
+    const auto* pos = history.get(serial);
+    if (!pos || !same_rate(start->rate, pos->rate)) return report_problem("comparison rate changed within the buffer");
+    pairs.emplace_back();
+    if (!window.read(serial, swapped, pairs.back())) return report_problem("synchronized frames are no longer available");
+  }
+  pixvqa_ipc::FrameContext ctx;
+  ctx.mode = mode;
+  ctx.rate = start->rate;
+  if (!prepare(pairs.front().left, pairs.front().right, right_index, ctx)) return;
+  std::string error;
+  if (!client_->sequence(pairs, ctx, error)) return report_problem(error);
+  pending_ = true;
+  context_ = ctx;
+  fast_alignment_ = display_.get_fast_input_alignment();
+  last_status_.clear();
+  capture_ = {};
+  if (mode == Mode::Capture) {
+    capture_ = {true, start->rate.num != 0, unseekable, first, first + 1, start->pts, start->rate};
+    if (covered(*start, 1, capture_.regular, config_.metrics.duration, start->pts)) {
+      client_->finish(false);
+      capture_.open = false;
+    }
+  }
+  progress(mode == Mode::Buffer ? "buffer" : "capture");
+}
+
+void Jobs::progress(const std::string& status) {
+  const auto now = SDL_GetTicks();
+  if (last_status_ == status && now - last_progress_ < 1000) return;
+  if (!last_status_.empty() && now - last_progress_ < 250 && status == "capture") return;
+  const auto count = client_->processed();
+  std::ostringstream line;
+  line << "PixVQA " << status << " (" << count << " processed, "
+       << (context_.mode == Mode::Buffer ? "Ctrl+M" : "Alt+M") << " to cancel)";
+  display_.set_pending_message(line.str());
+  if (config_.verbose && status != last_status_ && status != "capture") std::cout << line.str() << std::endl;
+  last_status_ = status;
+  last_progress_ = now;
+}
+
+bool Jobs::pump(const Window& window, bool eof) {
+  if (!pending_ || discarded_ || context_.mode == Mode::Frame) return false;
+  auto& capture = capture_;
+  if (!capture.open) {
+    progress(context_.mode == Mode::Buffer ? "buffer" : "finishing capture");
+    return false;
+  }
+
+  const auto duration = config_.metrics.duration;
+  while (capture.next <= window.history.newest()) {
+    if (!client_->has_credit()) {
+      progress("analysis limiting playback");
+      return true;
+    }
+    const auto* pos = window.history.get(capture.next);
+    pixvqa_ipc::PairView pair;
+    if (!pos || !window.read(capture.next, context_.swapped, pair)) {
+      cancel("incomplete coverage, synchronized pair lost");
+      return false;
+    }
+    if (!same_rate(capture.rate, pos->rate) || pos->pts == INT64_MIN || pos->pts < capture.origin) {
+      cancel("comparison clock changed");
+      return false;
+    }
+    const auto index = capture.next - capture.first;
+    if (capture.regular && !capture.rate.matches(capture.origin, pos->pts, index)) {
+      if (capture.unseekable) {
+        cancel("incomplete coverage, discontinuous input timestamps");
+        return false;
+      }
+      capture.regular = false;
+    }
+    // A regular clock allows a precise half-open cut even when container
+    // timestamps are rounded to milliseconds. VFR uses actual media time.
+    const auto elapsed = elapsed_seconds(pos->pts, capture.origin);
+    if (!capture.regular && elapsed >= duration) {
+      client_->finish(false);
+      capture.open = false;
+      return false;
+    }
+    std::string error;
+    if (!client_->append(pair, error)) {
+      poll();
+      if (pending_) cancel(error);
+      return false;
+    }
+    ++capture.next;
+    if (covered(*pos, index + 1, capture.regular, duration, capture.origin)) {
+      client_->finish(false);
+      capture.open = false;
+      return false;
+    }
+  }
+  if (eof) {
+    client_->finish(true);
+    capture.open = false;
+    return false;
+  }
+  if (!client_->has_credit()) {
+    progress("analysis limiting playback");
+    return true;
+  }
+  if (!display_.get_play() || display_.get_buffer_play_loop_mode() != Display::Loop::Off) {
+    progress("capture waiting for forward playback");
+  } else {
+    progress("capture");
+  }
+  return false;
 }
 
 void Jobs::poll() {
   if (!client_) return;
   pixvqa_ipc::Result result;
   while (client_->poll(result)) {
+    if (result.id) {
+      pending_ = false;
+      capture_.open = false;
+      if (discarded_) {
+        discarded_ = false;
+        continue;
+      }
+    }
     if (!result.error.empty()) {
       report_problem(result.error);
       continue;
@@ -192,7 +441,16 @@ void Jobs::poll() {
       }
       continue;
     }
-    std::cout << report(result, config_.verbose) << std::endl;
+    std::cout << report(result, config_.metrics, config_.verbose) << std::endl;
+    if (result.context.mode != Mode::Frame) {
+      const bool short_window = std::any_of(result.scores.begin(), result.scores.end(), [](const pixvqa_ipc::Score& score) {
+        return score.unavailable == "need-two-complete-intervals";
+      });
+      if (short_window) display_.set_pending_message("Need two CVQA intervals. Try a longer Alt+M capture or a shorter cvqa-interval.");
+      else if (result.short_eof) display_.set_pending_message("PixVQA partial capture at EOF. See console.");
+      else display_.set_pending_message("PixVQA sequence report in console");
+      continue;
+    }
     bool estimated = false;
     for (const auto& score : result.scores) {
       if (!score.side.empty() && score.unavailable.empty()) estimated = true;

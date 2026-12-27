@@ -41,6 +41,7 @@ class FormatConverter : public SideAware {
   AVPixelFormat dest_pixel_format() const;
 
   void set_pending_flags(const int flags);
+  int active_flags() const { return active_flags_; }
 
   void operator()(AVFrame* src, AVFrame* dst);
 

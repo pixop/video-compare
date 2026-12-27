@@ -14,6 +14,9 @@ namespace FrameMetadata {
 std::string require_key(const AVFrame* frame);
 void set_key(AVFrame* frame, const std::string& key);
 
+AVRational get_frame_rate(const AVFrame* frame);
+void set_frame_rate(AVFrame* frame, AVRational rate);
+
 int get_filter_generation(const AVFrame* frame);
 void set_filter_generation(AVFrame* frame, int generation);
 
@@ -25,7 +28,8 @@ int get_original_height(const AVFrame* frame, int fallback);
 void set_original_dimensions(AVFrame* frame, int width, int height);
 
 // Before range expansion to packed comparison RGB.
-void set_conversion_source(AVFrame* converted, const AVFrame* filtered);
+void set_conversion_source(AVFrame* converted, const AVFrame* filtered, int flags = 0);
+int conversion_flags(const AVFrame* frame);
 AVPixelFormat source_format(const AVFrame* frame);
 AVColorRange source_range(const AVFrame* frame);
 

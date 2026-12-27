@@ -15,6 +15,7 @@ extern "C" {
 #endif
 #include "frame_metadata.h"
 #include "pixvqa/fipc.hpp"
+#include "metrics_history.h"
 #include "pixvqa_client.h"
 #include "video_frame_buffer_pool.h"
 
@@ -123,14 +124,26 @@ int worker() {
 
   const bool golden48 = mode == "golden48" || mode == "bad-clamp" || mode == "bad-domain";
   const bool learned = mode.compare(0, 3, "nr-") == 0;
-  const bool golden = mode == "golden" || golden48 || mode == "golden-nr";
-  std::ifstream fixture(learned || mode == "golden-nr" ? "tests/fixtures/fipc32.golden" :
+  const bool sequence = mode.compare(0, 3, "seq") == 0;
+  const bool golden = sequence || mode == "golden" || golden48 || mode == "golden-nr";
+  std::ifstream fixture(sequence ? "tests/fixtures/fipc33.golden" : learned || mode == "golden-nr" ? "tests/fixtures/fipc32.golden" :
                         golden48 || mode == "preview" ? "tests/fixtures/fipc31.golden" : "tests/fixtures/fipc3.golden");
   expect(bool(fixture), "cannot open shared FIPC/3 fixture");
   string record;
   while (std::getline(fixture, record)) {
     if (!record.empty() && record.back() == '\r') record.pop_back();
     auto body = record.substr(2);
+    if (sequence && record[0] == '<') {
+      const auto replace = [&](const string& from, const string& to) {
+        if (body.find(from) != string::npos) body.replace(body.find(from), from.size(), to);
+      };
+      if (mode == "seq-count") replace("samples=2", "samples=1");
+      if (mode == "seq-range") replace("lower=30", "lower=31");
+      if (mode == "seq-index") replace("ACK id=1 index=1", "ACK id=1 index=0");
+      if (mode == "seq-worst") replace("worst-index=0", "worst-index=1");
+      if (mode == "seq-qcs") replace("qcs=100", "qcs=101");
+      if (mode == "seq-schedule") replace("cvqa-step=0", "cvqa-step=1");
+    }
     if (learned && body.find("models=none") != string::npos) body.replace(body.find("models=none"), 11, "models=cvqa-hdr-nr");
     if (record[0] == '<') {
       if (mode == "bad-clamp" && body.find(" SCORE ") != string::npos) {
@@ -417,7 +430,134 @@ void check_levels(const string& path) {
   av_frame_free(&pq);
 }
 
+void check_sequence(const string& path, bool real) {
+  VideoFrameBufferPool pool;
+  AVFrame* a = av_frame_alloc();
+  AVFrame* b = av_frame_alloc();
+  for (auto* frame : {a, b}) {
+    pool.allocate(frame, 2, 2, AV_PIX_FMT_RGB24);
+    frame->width = frame->height = 2;
+    frame->format = AV_PIX_FMT_RGB24;
+    std::memset(frame->buf[0]->data, 0, frame->buf[0]->size);
+    frame->pts = frame == a ? 0 : 40000;
+    FrameMetadata::set_filter_generation(frame, 0);
+  }
+  FrameContext ctx{{0, 0, 2, 2}};
+  ctx.mode = Mode::Buffer;
+  ctx.rate = {25, 1, 1};
+  const PairView p{a, a, 0, 40000, 0}, q{b, b, 40000, 40000, 0};
+  const auto options = metrics::parse({"psnr"}, {"device=cpu:threads=1"}, {}, {path});
+  string error;
+  // Finalize only after a catch-up replacement. A held source frame
+  // can be valid at more than one comparison instant.
+  metrics::History history;
+  history.advance(1);
+  history.finalize(a, a, 0, 40000, 0, ctx.rate);
+  history.advance(2);
+  history.finalize(b, a, 40000, 40000, 300, ctx.rate);
+  history.finalize(b, a, 40000, 40000, 300, ctx.rate);
+  history.displayed(1);
+  expect(history.oldest() == 1 && history.newest() == 2 && history.displayed() == 1, "duplicate or lost comparison");
+  metrics::Window window{history, [&](size_t i) { return std::make_pair(i == 0 ? b : a, a); }};
+  PairView view;
+  expect(window.read(2, true, view) && view.left == a && view.right == b && view.shift == 300, "lost held frame or swap");
+  FrameMetadata::set_filter_generation(a, 2);
+  expect(!window.read(2, false, view), "slot alone established alignment");
+  FrameMetadata::set_filter_generation(a, 0);
+  history.advance(2);
+  expect(!window.read(1, false, view), "accepted an evicted slot");
+  history.clear();
+  expect(!window.read(2, false, view) && !history.displayed(), "history survived seek");
+  if (!real) scenario("seq");
+  {
+    Client client(options);
+    expect(!client.sequence({}, ctx, error), "empty snapshot accepted");
+    const auto saved_size = a->buf[0]->size;
+    a->buf[0]->size = SIZE_MAX;
+    expect(!client.sequence({p}, ctx, error) && error.find("Alt+M") != string::npos, "missing snapshot limit");
+    auto live = ctx;
+    live.mode = Mode::Capture;
+    expect(!client.sequence({p}, live, error) && error.find("512 MiB") != string::npos, "missing capture byte limit");
+    a->buf[0]->size = saved_size;
+    FrameMetadata::set_filter_generation(b, 1);
+    expect(!client.sequence({p, q}, ctx, error), "mixed filter generations accepted");
+    FrameMetadata::set_filter_generation(b, 0);
+    FrameMetadata::set_original_dimensions(b, 4, 2);
+    expect(!client.sequence({p, q}, ctx, error), "changed source geometry accepted");
+    FrameMetadata::set_original_dimensions(b, 2, 2);
+    expect(!client.sequence({q, p}, ctx, error), "backwards snapshot accepted");
+    expect(client.sequence({p, q}, ctx, error), "snapshot submit failed " + error);
+    const auto result = wait_result(client);
+    expect(result.error.empty() && result.span_us == 80000 && result.timeline.size() == 2 && result.timeline.back().pts == 40000,
+           "lost sequence clock " + result.error);
+    const auto& score = result.scores.at(0);
+    expect(score.perfect && score.minimum_perfect && score.worst_index == 0 && score.samples.size() == 2 &&
+           score.samples.back().index == 1 && score.qcs == 100 && !score.excluded, "wrong perfect-frame QCS");
+  }
+  if (!real) {
+    {
+      // Hold the handshake open. One pair can leave the queue, but the
+      // client must refuse a fourth, without cloning another AVFrame.
+      const int before = av_buffer_get_ref_count(a->buf[0]);
+      scenario("silent");
+      Client slow(options);
+      auto live = ctx;
+      live.mode = Mode::Capture;
+      expect(slow.sequence({p}, live, error), "capture did not start");
+      for (int i = 1; i < 3; ++i) {
+        const auto limit = Clock::now() + seconds(2);
+        while (!slow.has_credit() && Clock::now() < limit) SDL_Delay(1);
+        expect(slow.append({a, a, 40000 * i, 40000, 0}, error), "missing capture credit");
+      }
+      expect(!slow.has_credit() && !slow.append(q, error), "slow worker queue exceeded");
+      expect(av_buffer_get_ref_count(a->buf[0]) == before + 6, "unbounded capture references");
+      slow.cancel();
+      expect(wait_result(slow).error == "cancelled", "slow capture not cancelled");
+      const auto limit = Clock::now() + seconds(1);
+      while (av_buffer_get_ref_count(a->buf[0]) != before && Clock::now() < limit) SDL_Delay(1);
+      expect(av_buffer_get_ref_count(a->buf[0]) == before, "capture retained frames after cancellation");
+    }
+    for (const auto* mode : {"seq-count", "seq-range", "seq-index", "seq-worst", "seq-qcs", "seq-schedule", "preview"}) {
+      scenario(mode);
+      Client client(options);
+      expect(client.sequence({p, q}, ctx, error), "could not submit bad sequence");
+      const auto result = wait_result(client);
+      expect(!result.error.empty() && result.scores.empty(), string("invalid sequence accepted ") + mode);
+      if (string(mode) == "preview") expect(result.error.find("FIPC/3.3") != string::npos, "missing version guidance");
+    }
+  } else {
+    ctx.mode = Mode::Capture;
+    Client client(metrics::parse({"psnr"}, {"threads=1"}, {"psnr=10:19.5"}, {path}));
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      expect(!client.sequence({p, q}, ctx, error), "capture accepted two initial frames");
+      expect(client.sequence({p}, ctx, error), "capture failed " + error);
+      const auto deadline = Clock::now() + seconds(3);
+      while (!client.processed() && Clock::now() < deadline) SDL_Delay(1);
+      expect(client.processed() == 1 && client.has_credit(), "missing consume credit");
+      if (!attempt) {
+        client.cancel();
+        expect(wait_result(client).error == "cancelled", "lost paused cancellation");
+        continue;
+      }
+      expect(client.append({b, a, 40000, 40000, -40000}, error), "held frame rejected");
+      client.finish(true);
+      expect(!client.has_credit() && !client.append(q, error), "closed capture accepted appends");
+      const auto result = wait_result(client);
+      expect(result.error.empty() && result.short_eof && result.span_us == 80000 &&
+             result.timeline.at(1).shift == -40000 && result.timeline.at(1).right_pts == 0, "capture timing " + result.error);
+      expect(result.scores.at(0).qcs == 100 && result.scores.at(0).bounds == fipc::Bounds{10, 19.5}, "lost custom bounds");
+    }
+    ctx.mode = Mode::Buffer;
+    Client disabled(metrics::parse({"psnr"}, {"qcs=off"}, {}, {path}));
+    expect(disabled.sequence({p, q}, ctx, error), "disabled QCS submit");
+    expect(wait_result(disabled).scores.at(0).qcs_unavailable == "disabled", "QCS switch ignored");
+  }
+  av_frame_free(&a);
+  av_frame_free(&b);
+}
+
 void check_real(const string& path) {
+  check_sequence(path, true);
   check_golden48(path);
   check_levels(path);
   Client client(metrics::parse({"psnr,ssim,msssim,vmaf"}, {"threads=2"}, {}, {path}));
@@ -503,6 +643,7 @@ void check_fake(const string& path) {
   const Timeouts deadlines{milliseconds(750), milliseconds(500), milliseconds(500)};
   const auto options = metrics::parse({"psnr"}, {}, {}, {path});
   check_discovery();
+  check_sequence(path, false);
   check_learned(path);
   scenario("golden48");
   check_golden48(path);

@@ -79,6 +79,7 @@ class VideoFilterer : public SideAware {
   void discard_through(int64_t pts) { discard_through_pts_ = pts; }
   bool send(AVFrame* decoded_frame);
   bool receive(AVFrame* filtered_frame);
+  AVRational output_frame_rate() const;
 
   std::string filter_description() const;
   std::string resolved_filter_description() const;

@@ -455,6 +455,13 @@ void VideoFilterer::close_src() {
   av_buffersrc_close(buffersrc_ctx_, next_input_pts_, AV_BUFFERSRC_FLAG_PUSH);
 }
 
+AVRational VideoFilterer::output_frame_rate() const {
+  // The fps filter publishes its own rational clock. Unmodified graphs
+  // can leave this unset. Validate the estimate against the output PTS.
+  const auto filtered = av_buffersink_get_frame_rate(buffersink_ctx_);
+  return filtered.num > 0 && filtered.den > 0 ? filtered : demuxer_->guess_frame_rate();
+}
+
 bool VideoFilterer::receive(AVFrame* filtered_frame) {
   // Filters such as fps change the time base. Frame duration uses the same
   // units as the output PTS, while legacy packet duration uses the input clock.

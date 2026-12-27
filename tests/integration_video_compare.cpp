@@ -119,6 +119,7 @@ enum class Scenario {
   Baseline,
   FrameMetrics,
   HdrFrameMetrics,
+  HdrSequenceMetrics,
   EventInjection,
   HighDpiInput,
   Seek,
@@ -245,6 +246,8 @@ const char* scenario_name(const Scenario scenario) {
       return "frame-metrics";
     case Scenario::HdrFrameMetrics:
       return "hdr-frame-metrics";
+    case Scenario::HdrSequenceMetrics:
+      return "hdr-sequence-metrics";
     case Scenario::EventInjection:
       return "event-injection";
     case Scenario::HighDpiInput:
@@ -339,6 +342,7 @@ const char* stress_iteration_label() {
 }
 
 int watchdog_ticks_for(const Scenario scenario) {
+  if (scenario == Scenario::HdrSequenceMetrics) return std::getenv("PIXVQA_TEST_CVQA") ? 1550 : 160;
   if (scenario == Scenario::HdrFrameMetrics && std::getenv("PIXVQA_TEST_CVQA")) return 1250;
   // 100 ms per tick. Stress seeks serialize on drain/restart; 12 s is too tight.
   // crop-copy walks several crop/copy/undo/Shift+X rounds after the shared settle.
@@ -1171,7 +1175,45 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   // immediately after this thread is launched; wait for first frames.
   sleep_ms(1000);
 
-  if (scenario == Scenario::FrameMetrics || scenario == Scenario::HdrFrameMetrics) {
+  if (scenario == Scenario::HdrSequenceMetrics) {
+    auto browse = [](int offset) {
+      for (int i = 0; i < std::abs(offset); ++i) {
+        if (offset > 0) push_keydown(SDLK_A, SDL_SCANCODE_A, 0);
+        else push_keydown(SDLK_D, SDL_SCANCODE_D, 0);
+      }
+      sleep_ms(150);
+    };
+    const auto wait_for = [&](const char* text) {
+      for (int i = 0; i < watchdog_ticks * 5 && !finished.load() && !watchdog_fired.load(); ++i) {
+        if (capture.snapshot().find(text) != std::string::npos) return;
+        sleep_ms(20);
+      }
+    };
+    // Stream from the oldest displayed position. Already buffered
+    // successors alone cannot fill 1.6 s. Wait for forward playback.
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    sleep_ms(100);
+    browse(60);
+    push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
+    wait_for("capture waiting for forward playback");
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    wait_for("PixVQA #1 ");
+    sleep_ms(350);
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    sleep_ms(100);
+    // Ctrl+M must include frames newer than this cursor and preserve
+    // order even if we swap immediately afterwards.
+    browse(60);
+    browse(-16);
+    push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_CTRL);
+    sleep_ms(100);
+    push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
+    wait_for("PixVQA #2 ");
+    sleep_ms(120);
+    // The remaining 34 pairs can only yield partial coverage.
+    push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
+    wait_for("PixVQA #3 ");
+  } else if (scenario == Scenario::FrameMetrics || scenario == Scenario::HdrFrameMetrics) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(100);
     const auto wait_for = [&](const char* text) {
@@ -1912,7 +1954,17 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   reset_helper_counters();
 
   VideoCompareConfig config = make_config(resolved);
-  if (scenario == Scenario::HdrFrameMetrics) {
+  if (scenario == Scenario::HdrSequenceMetrics) {
+    const auto* worker = std::getenv("PIXVQA_BIN");
+    if (!worker) throw std::runtime_error("hdr-sequence-metrics requires PIXVQA_BIN");
+    config.native_hdr = config.use_10_bpc = config.verbose = true;
+    config.hdr_output.mode = hdr_output::Mode::Sdr;
+    config.left.tone_mapping_mode = config.right_videos.front().tone_mapping_mode = ToneMapping::Off;
+    config.frame_buffer_size = 50;
+    const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
+    const std::vector<std::string> bounds = nr ? std::vector<std::string>{"cvqa-hdr-nr=7:8"} : std::vector<std::string>{};
+    config.metrics = metrics::parse({nr ? "pu21-psnr,nr" : "pu21-psnr"}, {"duration=1.6:cvqa-interval=0.25:threads=4"}, bounds, {worker});
+  } else if (scenario == Scenario::HdrFrameMetrics) {
     const auto* worker = std::getenv("PIXVQA_BIN");
     if (!worker) throw std::runtime_error("hdr-frame-metrics requires PIXVQA_BIN");
     config.native_hdr = config.use_10_bpc = config.verbose = true;
@@ -2119,7 +2171,55 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   const std::string output = integration_stdout.snapshot();
   std::cout << output;
 
-  if (scenario == Scenario::HdrFrameMetrics) {
+  if (scenario == Scenario::HdrSequenceMetrics) {
+    const auto valid = [&](int id, const std::string& coverage, int count, int intervals, bool swapped) {
+      const auto pos = output.find("PixVQA #" + std::to_string(id) + " reference=" + (swapped ? "right-1[" : "left["));
+      if (pos == std::string::npos) return false;
+      const auto result = output.substr(pos, output.find("PixVQA #", pos + 1) - pos);
+      const auto header = result.substr(0, result.find('\n'));
+      if (header.find(coverage) == std::string::npos || header.find("pairs=" + std::to_string(count) + " ") == std::string::npos ||
+          header.find("fps=30/1 start-us=" + std::string(swapped ? "533000" : "0") + " ") == std::string::npos ||
+          result.find("pu21-psnr=") == std::string::npos || result.find("samples=" + std::to_string(count) + " excluded=0") == std::string::npos ||
+          result.find("QCS=unavailable") != std::string::npos || result.find("QCS=") == std::string::npos) return false;
+      if (!std::getenv("PIXVQA_TEST_CVQA")) return true;
+      if (header.find("step=8 spacing-s=0.266666667 samples-per-s=3.75 intervals=" + std::to_string(intervals) +
+                      " tail-frames=" + std::to_string(count % 8)) == std::string::npos) return false;
+
+      // The pinned file adapter on the independently rendered RGB8 PQ
+      // fixture gives these calibrated values. Pooling raw outputs and
+      // then calibrating gives a different result from QCS on the trace.
+      for (const auto& side : {std::string("left"), std::string("right")}) {
+        const bool hlg = (side == "left") != swapped;
+        const auto key = "cvqa-hdr-nr[" + side + "]=";
+        const auto at = result.find(key);
+        if (at == std::string::npos) return false;
+        const auto summary = result.substr(at, result.find('\n', at) - at);
+        const auto qcs = summary.find("QCS=");
+        if (summary.find(hlg ? "pooled, HLG → PQ, 1000 nits" : "pooled, PQ") == std::string::npos ||
+            summary.find("samples=" + std::to_string(intervals) + " excluded=0") == std::string::npos ||
+            summary.find(hlg ? "worst-index=12 " : "worst-index=4 ") == std::string::npos ||
+            summary.find("bounds=7:8") == std::string::npos || qcs == std::string::npos ||
+            std::abs(std::stod(summary.substr(key.size())) - (hlg ? 7.78863934 : 7.85103725)) > 1e-4 ||
+            std::abs(std::stod(summary.substr(qcs + 4)) - (hlg ? 78.83541032 : 85.10372518)) > 0.001) return false;
+        for (int k = 0; k < intervals; ++k) {
+          const auto sample = result.find("sample metric=cvqa-hdr-nr side=" + side + " index=" + std::to_string(4 + 8 * k) + " ");
+          if (sample == std::string::npos) return false;
+          const auto value = result.find(" value=", sample);
+          if (value >= result.find('\n', sample) ||
+              std::abs(std::stod(result.substr(value + 7)) - (hlg && (k & 1) ? 7.72567095 : 7.85103725)) > 1e-4) return false;
+        }
+      }
+      return true;
+    };
+    if (!valid(1, "coverage=complete", 48, 6, false) || !valid(2, "mode=buffer", 50, 6, false) ||
+        !valid(3, "coverage=partial-eof", 34, 4, true)) {
+      std::fprintf(stderr, "FAIL HLG sequence timing, pooling, QCS or side attribution\n");
+      exit_code = EXIT_FAILURE;
+    } else {
+      std::printf("PASS HLG buffer, streamed capture, partial EOF and QCS%s\n",
+                  std::getenv("PIXVQA_TEST_CVQA") ? " including CVQA-HDR-NR" : "");
+    }
+  } else if (scenario == Scenario::HdrFrameMetrics) {
     // Independent 600-nit calculation: gain 2 takes HLG 49151 to 57015
     // (275.8923 cd/m²). PQ 38060 is 203.1350 cd/m².
     const auto valid = [&](const std::string& prefix, const std::string& transfer) {
@@ -3316,6 +3416,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s event-injection LEFT RIGHT0 RIGHT1\n", argv0);
   std::fprintf(stderr, "  %s frame-metrics LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s hdr-frame-metrics HLG PQ\n", argv0);
+  std::fprintf(stderr, "  %s hdr-sequence-metrics HLG PQ\n", argv0);
   std::fprintf(stderr, "  %s high-dpi-input LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s still-seek LEFT RIGHT\n", argv0);
@@ -3373,6 +3474,9 @@ int main(int argc, char** argv) {
     }
     if (name == "frame-metrics" && files.size() == 2) {
       return run_scenario(Scenario::FrameMetrics, files);
+    }
+    if (name == "hdr-sequence-metrics" && files.size() == 2) {
+      return run_scenario(Scenario::HdrSequenceMetrics, files);
     }
     if (name == "hdr-frame-metrics" && files.size() == 2) {
       return run_scenario(Scenario::HdrFrameMetrics, files);

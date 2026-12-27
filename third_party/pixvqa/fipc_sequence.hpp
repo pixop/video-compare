@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Pixop ApS. SPDX-License-Identifier: MIT
+// FIPC/3.3 scheduling and timing. Shared by the sender and coordinator.
+#pragma once
+
+#include "fipc_frame.hpp"
+
+#include <cmath>
+
+namespace fipc {
+
+inline bool sequence_metric(const std::string& name) {
+  return pu21(name) || name == "psnr" || name == "ssim" || name == "msssim" || name == "cvqa-hdr-nr";
+}
+
+using Bounds = std::pair<double, double>;
+
+inline Bounds default_bounds(const std::string& metric) {
+  if (metric == "cvqa-hdr-nr") return {0, 10};
+  if (metric == "psnr" || metric == "pu21-psnr") return {30, 50};
+  return {0.8, 1};
+}
+
+inline std::string decimal(double value) {
+  std::ostringstream s;
+  s.imbue(std::locale::classic());
+  s << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
+  return s.str();
+}
+
+struct Rate {
+  uint64_t num = 0, den = 1, tick_us = 1;
+
+  // Mirror adapter.sampling_plan. Python rounds fps ties to even, then
+  // rounds the interval half up. Zero means no usable schedule.
+  uint64_t interval(double seconds) const {
+    if (!num || !den || !(seconds > 0)) return 0;
+    const auto whole = num / den, twice = 2 * (num % den);
+    const auto rounded = whole + (twice > den || (twice == den && (whole & 1)));
+    if (!rounded || seconds > double(max_frames) / rounded) return 0;
+    return std::max<uint64_t>(1, static_cast<uint64_t>(std::floor(seconds * rounded + 0.5)));
+  }
+
+  double seconds(uint64_t frames) const { return static_cast<double>(frames) * den / num; }
+
+  // Check every timestamp against the origin, not just against the
+  // previous delta. Two endpoints may round by half a source tick each.
+  bool matches(int64_t first, int64_t pts, uint64_t index) const {
+    if (!num || first == INT64_MIN || pts == INT64_MIN || pts < first) return false;
+    const auto elapsed = static_cast<uint64_t>(pts) - static_cast<uint64_t>(first);
+    return std::abs(static_cast<double>(elapsed) - seconds(index) * 1000000.0) <= tick_us + 1;
+  }
+};
+
+struct Schedule {
+  uint64_t step = 0;
+  bool midpoint(uint64_t index, uint64_t count) const {
+    return step && index % step == step / 2 && (!count || index / step < count / step);
+  }
+  bool complete(uint64_t index) const { return step && (index + 1) % step == 0; }
+  uint64_t sample_index(uint64_t last) const { return last + 1 - step + step / 2; }
+};
+
+}  // namespace fipc

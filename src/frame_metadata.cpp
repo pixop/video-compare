@@ -20,6 +20,8 @@ constexpr const char* RESOLVED_FILTERS = "resolved_filters";
 constexpr const char* ORIGINAL_WIDTH = "original_width";
 constexpr const char* ORIGINAL_HEIGHT = "original_height";
 constexpr const char* SOURCE_FORMAT = "video_compare_source_format";
+constexpr const char* RATE_NUM = "video_compare_rate_num";
+constexpr const char* RATE_DEN = "video_compare_rate_den";
 constexpr const char* SOURCE_RANGE = "video_compare_source_range";
 
 const char* find_cstr(const AVFrame* frame, const char* key) {
@@ -74,6 +76,15 @@ void set_key(AVFrame* frame, const std::string& key) {
   set_string(frame, KEY, key);
 }
 
+AVRational get_frame_rate(const AVFrame* frame) {
+  return {get_int(frame, RATE_NUM, 0), get_int(frame, RATE_DEN, 1)};
+}
+
+void set_frame_rate(AVFrame* frame, AVRational rate) {
+  set_int(frame, RATE_NUM, rate.num);
+  set_int(frame, RATE_DEN, rate.den);
+}
+
 int get_filter_generation(const AVFrame* frame) {
   return get_int(frame, FILTER_GENERATION, -1);
 }
@@ -105,7 +116,12 @@ void set_original_dimensions(AVFrame* frame, int width, int height) {
   set_int(frame, ORIGINAL_HEIGHT, height);
 }
 
-void set_conversion_source(AVFrame* converted, const AVFrame* filtered) {
+int conversion_flags(const AVFrame* frame) {
+  return get_int(frame, "video_compare_conversion_flags", 0);
+}
+
+void set_conversion_source(AVFrame* converted, const AVFrame* filtered, int flags) {
+  set_int(converted, "video_compare_conversion_flags", flags);
   set_int(converted, SOURCE_FORMAT, filtered->format);
   set_int(converted, SOURCE_RANGE, filtered->color_range);
 }

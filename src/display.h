@@ -539,6 +539,7 @@ class Display {
 
   // Copy frame to display
   bool possibly_refresh(const AVFrame* left_frame, const AVFrame* right_frame, const std::string& current_total_browsable, const int64_t frame_duration);
+  MetricsRequest metrics_request() const { return metrics_request_; }
   MetricsRequest take_metrics_request();
   void print_builtin_metrics(const AVFrame* left, const AVFrame* right);
 

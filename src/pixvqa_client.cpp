@@ -1,7 +1,11 @@
 #include "pixvqa_client.h"
 
 #include <algorithm>
+#include <array>
+#include <deque>
+#include <functional>
 #include <map>
+#include <SDL3/SDL_cpuinfo.h>
 #include <utility>
 extern "C" {
 #include <libavutil/avutil.h>
@@ -24,6 +28,21 @@ struct FrameDeleter {
   void operator()(AVFrame* frame) const { av_frame_free(&frame); }
 };
 using Frame = std::unique_ptr<AVFrame, FrameDeleter>;
+
+struct OwnedPair {
+  Frame left, right;
+  Timing timing{};
+};
+
+enum class Next { Pair, End, Cancel };
+using Source = std::function<Next(OwnedPair&)>;
+
+uint64_t span(const Timing& first, const Timing& last) {
+  if (first.pts == AV_NOPTS_VALUE || last.pts == AV_NOPTS_VALUE || last.duration <= 0) return 0;
+  const auto elapsed = static_cast<uint64_t>(last.pts) - static_cast<uint64_t>(first.pts);
+  require(last.pts >= first.pts && elapsed <= UINT64_MAX - last.duration, "invalid comparison span");
+  return elapsed + last.duration;
+}
 
 bool contains(const std::vector<std::string>& values, const std::string& value) {
   return std::find(values.begin(), values.end(), value) != values.end();
@@ -57,9 +76,10 @@ class Session {
       const auto hello = fipc::parse(pipe_.line(Clock::now() + timeouts_.startup));
       const std::initializer_list<const char*> extra = {
           "max-pixels", "alignment48", "min48-psnr", "min48-ssim", "min48-msssim"};
-      const auto minor = hello.integer("minor", 2);
+      const auto minor = hello.integer("minor", 3);
       extended_ = minor >= 1;
       independent_ = minor >= 2;
+      sequences_ = minor >= 3;
       hello.check("READY", {"minor", "version", "build", "formats", "modes", "max-side", "max-bytes", "max-frames",
                             "devices", "metrics", "models", "loaded", "qcs", "transfer", "alignment", "min-psnr", "min-ssim", "min-msssim"},
                   extended_ ? extra : std::initializer_list<const char*>{});
@@ -73,6 +93,9 @@ class Session {
       require(max_side_ && max_bytes_ && max_pixels_ && hello.integer("max-frames") && hello.integer("alignment") == 2, "invalid worker limits");
       if (extended_) require(contains(formats, "rgb48le") && hello.integer("alignment48") == 1, "invalid RGB48 profile");
       advertised_ = fipc::list(hello.get("metrics"));
+      modes_ = fipc::list(hello.get("modes"));
+      qcs_ = sequences_ ? fipc::list(hello.get("qcs")) : std::vector<std::string>{};
+      max_frames_ = hello.integer("max-frames");
       for (const auto* name : {"psnr", "ssim", "msssim"}) {
         const auto min = hello.integer(std::string("min-") + name, max_side_);
         const bool psnr = std::string(name) == "psnr";
@@ -106,13 +129,18 @@ class Session {
     }
   }
 
-  void score(const AVFrame& left, const AVFrame& right, Result& result) {
+  void score(Result& result, OwnedPair pair, uint64_t count, const Source& next, std::atomic<size_t>& processed) {
+    const auto& left = *pair.left;
     const auto& ctx = result.context;
     const auto& a = result.left;
     const auto& b = result.right;
     const fipc::Rect roi{ctx.region.x, ctx.region.y, ctx.region.w, ctx.region.h};
     const bool wide = left.format == AV_PIX_FMT_RGB48LE;
-    const auto selection = options_.expand(a.hdr() || b.hdr(), false);
+    const bool sequence = ctx.mode != Mode::Frame;
+    const auto mode = !sequence ? "frame" : ctx.mode == Mode::Buffer ? "buffer" : "capture";
+    require(!sequence || (sequences_ && contains(modes_, mode)), "sequence metrics require a PixVQA worker with FIPC/3.3");
+    require(count <= max_frames_, "buffer exceeds worker frame limit");
+    const auto selection = options_.expand(a.hdr() || b.hdr(), sequence);
     const bool nr = independent_ && contains(selection, cvqa);
     require(!wide || extended_, "RGB48 requires a PixVQA worker with FIPC/3.1");
     require(extended_ || fipc::domain_error(a, b, "psnr").empty(), "different sample domains");
@@ -124,12 +152,13 @@ class Session {
     const auto id = to_string(result.id);
     const auto rendition = "right-" + to_string(ctx.right_index + 1);
     std::vector<fipc::Field> fields{
-        {"id", id}, {"mode", "frame"}, {"count", "1"}, {"metrics", fipc::join(selection)},
+        {"id", id}, {"mode", mode}, {"count", to_string(count)}, {"metrics", fipc::join(selection)},
         {"device", options_.device}, {"threads", to_string(options_.threads)},
         {"width", to_string(roi.w)}, {"height", to_string(roi.h)}, {"format", wide ? "rgb48le" : "rgb24"},
         {"left", ctx.swapped ? rendition : "left"}, {"right", ctx.swapped ? "left" : rendition},
         {"left-trc", extended_ ? a.transfer : "sdr"}, {"right-trc", extended_ ? b.transfer : "sdr"},
-        {"reference", "left"}, {"timebase", "1:1000000"}, {"fps-num", "0"}, {"fps-den", "1"}, {"fps-confidence", "unknown"}};
+        {"reference", "left"}, {"timebase", "1:1000000"}, {"fps-num", to_string(ctx.rate.num)},
+        {"fps-den", to_string(ctx.rate.den)}, {"fps-confidence", ctx.rate.num ? "estimated" : "unknown"}};
     if (extended_) {
       fields.insert(fields.end(), {
           {"canvas", to_string(left.width) + ":" + to_string(left.height)}, {"roi", roi.str()},
@@ -141,75 +170,207 @@ class Session {
     Plan plan;
     plan.native = selection;
     plan.nr = nr;
+    plan.sequence = sequence;
     if (nr) {
       consume(plan.native, cvqa);
       if (options_.nr_sides != metrics::Sides::Right) plan.sides.push_back("left");
       if (options_.nr_sides != metrics::Sides::Left) plan.sides.push_back("right");
-      fields.emplace_back("nr-sides", plan.side_list());
+    }
+    if (nr || sequence) fields.emplace_back("nr-sides", plan.side_list());
+    if (sequence) {
+      std::vector<std::string> ranges;
+      for (const auto& range : options_.ranges) {
+        if (contains(selection, range.first)) {
+          ranges.push_back(range.first + ":" + fipc::decimal(range.second.first) + ":" + fipc::decimal(range.second.second));
+        }
+      }
+      fields.insert(fields.end(), {{"qcs", options_.qcs ? "on" : "off"}, {"ranges", ranges.empty() ? "none" : fipc::join(ranges)},
+                                   {"tick-us", to_string(ctx.rate.tick_us)}, {"cvqa-interval", fipc::decimal(options_.cvqa_interval)}});
     }
     pipe_.send(fipc::encode("BEGIN", fields), Clock::now() + timeouts_.transfer);
     if (!negotiate(id, result, plan, roi, wide)) return;
 
-    const auto comparison_pts = ctx.swapped ? pts(right) : pts(left);
-    pipe_.send(fipc::encode("FRAME", {{"id", id}, {"index", "0"}, {"pts", comparison_pts},
-                                      {"duration", to_string(std::max<int64_t>(0, ctx.duration_us))},
-                                      {"left-pts", pts(left)}, {"right-pts", pts(right)}, {"left-key", result.left_key}, {"right-key", result.right_key},
-                                      {"left-bytes", to_string(plan.left.pixels() * (wide ? 6 : 3))},
-                                      {"right-bytes", to_string(plan.right.pixels() * (wide ? 6 : 3))}}),
-               Clock::now() + timeouts_.transfer);
-    send_picture(left, plan.left);
-    send_picture(right, plan.right);
-
-    const auto deadline = Clock::now() + (plan.sides.empty() ? timeouts_.scoring : timeouts_.inference);
-    std::string clamp;
-    while (!plan.empty()) {
-      const auto reply = read(id, deadline);
-      require(reply.integer("index") == 0, "wrong sample index");
-      Score score;
-      score.name = reply.get("metric");
-      if (nr && score.name == cvqa) {
-        score.side = reply.get("side");
-        consume(plan.sides, score.side);
-        if (reply.op == "ERROR") {
-          reply.check("ERROR", {"id", "index", "metric", "side", "reason"});
-          score.unavailable = reply.get("reason");
-        } else {
-          reply.check("SCORE", {"id", "index", "metric", "side", "kind", "source", "effective",
-                                "raw", "value", "rss", "allocated", "reserved"});
-          const auto& p = score.side == "left" ? a : b;
-          score.effective = reply.get("effective");
-          require(reply.get("kind") == "single-frame" && reply.get("source") == p.transfer &&
-                  score.effective == fipc::effective_transfer(p), "wrong estimate type or transfer");
-          score.raw = parse_strict_double(reply.get("raw"));
-          score.value = parse_strict_double(reply.get("value"));
-          memory(reply, result.model);
-        }
-      } else {
-        consume(plan.native, score.name);
-        native_score(reply, score, clamp);
+    const auto first_accepted = result.scores.size();
+    if (sequence) {
+      for (const auto& metric : plan.native) {
+        result.scores.emplace_back();
+        result.scores.back().name = metric;
       }
-      if (!score.unavailable.empty()) plan.partial = true;
-      result.scores.push_back(std::move(score));
+      for (const auto& side : plan.sides) {
+        result.scores.emplace_back();
+        auto& score = result.scores.back();
+        score.name = cvqa;
+        score.side = side;
+      }
     }
-    const auto ack = read(id, deadline);
-    ack.check("ACK", {"id", "index"});
-    require(ack.integer("index") == 0, "wrong acknowledgement");
+
+    bool cancel = false;
+    for (uint64_t index = 0;; ++index) {
+      require(index < max_frames_, "worker frame limit reached");
+      exchange(id, index, count, roi, pair, plan, result);
+      result.timeline.push_back(pair.timing);
+      pair = {};  // Release both retained buffers before waiting for more input.
+      processed = index + 1;
+      if (count && index + 1 == count) break;
+      const auto status = next(pair);
+      if (status == Next::Pair) continue;
+      cancel = status == Next::Cancel;
+      break;
+    }
+    const auto frames = to_string(result.timeline.size());
+    result.span_us = span(result.timeline.front(), result.timeline.back());
     const auto finish = Clock::now() + timeouts_.transfer;
-    pipe_.send(fipc::encode("END", {{"id", id}, {"count", "1"}}), finish);
-    const auto span = comparison_pts != "unknown" && ctx.duration_us > 0 ? to_string(ctx.duration_us) : "unknown";
-    done(read(id, finish), "1", span, plan.partial ? "partial" : "ok");
+    if (cancel) {
+      pipe_.send(fipc::encode("CANCEL", {{"id", id}}), finish);
+    } else {
+      pipe_.send(fipc::encode("END", {{"id", id}, {"count", frames}}), finish);
+      if (sequence) {
+        for (size_t i = first_accepted; i < result.scores.size(); ++i) {
+          const auto reply = read(id, Clock::now() + timeouts_.inference);
+          summary(reply, result.scores[i], plan, result.timeline.size());
+        }
+      }
+    }
+    done(read(id, Clock::now() + timeouts_.transfer), frames, result.span_us ? to_string(result.span_us) : "unknown",
+         cancel ? "cancelled" : plan.partial ? "partial" : "ok");
   }
 
   void invalidate() { pipe_.close(false); }
 
  private:
   struct Plan {
-    bool nr{false}, partial{false};
+    bool nr{false}, partial{false}, sequence{false};
+    fipc::Schedule schedule;
     std::vector<std::string> native, sides;
     fipc::Rect left, right;
     bool empty() const { return native.empty() && sides.empty(); }
     std::string side_list() const { return sides.empty() ? "none" : sides.size() == 2 ? "both" : sides.front(); }
   };
+
+  void exchange(const std::string& id, uint64_t index, uint64_t count, fipc::Rect roi,
+                const OwnedPair& pair, Plan& plan, Result& result) {
+    const auto& left = *pair.left;
+    const auto& right = *pair.right;
+    const auto& t = pair.timing;
+    const bool wide = left.format == AV_PIX_FMT_RGB48LE;
+    const bool midpoint = !plan.sequence || plan.schedule.midpoint(index, count);
+    const auto paired = plan.native.empty() ? fipc::Rect{} : roi;
+    const auto lrect = midpoint ? plan.left : paired;
+    const auto rrect = midpoint ? plan.right : paired;
+    pipe_.send(fipc::encode("FRAME", {{"id", id}, {"index", to_string(index)}, {"pts", t.pts == AV_NOPTS_VALUE ? "unknown" : to_string(t.pts)},
+                                      {"duration", to_string(std::max<int64_t>(0, t.duration))},
+                                      {"left-pts", pts(left)}, {"right-pts", pts(right)}, {"left-key", FrameMetadata::make_frame_key(&left)}, {"right-key", FrameMetadata::make_frame_key(&right)},
+                                      {"left-bytes", to_string(lrect.pixels() * (wide ? 6 : 3))},
+                                      {"right-bytes", to_string(rrect.pixels() * (wide ? 6 : 3))}}),
+               Clock::now() + timeouts_.transfer);
+    send_picture(left, lrect);
+    send_picture(right, rrect);
+
+    auto native = plan.native;
+    auto sides = !plan.sequence || plan.schedule.complete(index) ? plan.sides : std::vector<std::string>{};
+    const auto deadline = Clock::now() + (sides.empty() ? timeouts_.scoring : timeouts_.inference);
+    std::string clamp;
+    while (!native.empty() || !sides.empty()) {
+      const auto reply = read(id, deadline);
+      const auto position = reply.integer("index");
+      Score score;
+      score.name = reply.get("metric");
+      if (plan.nr && score.name == cvqa) {
+        require(!sides.empty() && position == (plan.sequence ? plan.schedule.sample_index(index) : index), "wrong midpoint index");
+        score.side = reply.get("side");
+        consume(sides, score.side);
+        if (reply.op == "ERROR") {
+          reply.check("ERROR", {"id", "index", "metric", "side", "reason"});
+          score.unavailable = reply.get("reason");
+        } else {
+          reply.check("SCORE", {"id", "index", "metric", "side", "kind", "source", "effective",
+                                "raw", "value", "rss", "allocated", "reserved"});
+          const auto& p = score.side == "left" ? result.left : result.right;
+          score.effective = reply.get("effective");
+          require(reply.get("kind") == (plan.sequence ? "sample" : "single-frame") && reply.get("source") == p.transfer &&
+                  score.effective == fipc::effective_transfer(p), "wrong estimate type or transfer");
+          score.raw = parse_strict_double(reply.get("raw"));
+          score.value = parse_strict_double(reply.get("value"));
+          memory(reply, result.model);
+        }
+      } else {
+        require(position == index, "wrong sample index");
+        consume(native, score.name);
+        native_score(reply, score, clamp);
+      }
+      if (!score.unavailable.empty()) plan.partial = true;
+      if (!plan.sequence) {
+        result.scores.push_back(std::move(score));
+        continue;
+      }
+      const auto found = std::find_if(result.scores.begin(), result.scores.end(), [&](const Score& entry) {
+        return entry.name == score.name && entry.side == score.side;
+      });
+      require(found != result.scores.end() && found->unavailable.empty(), "unexpected trace");
+      if (score.unavailable.empty()) {
+        found->samples.push_back({position, score.value, score.raw, score.perfect});
+        found->effective = score.effective;
+        if (found->clamp.empty() || found->clamp == "none") found->clamp = score.clamp;
+        else if (score.clamp != "none" && score.clamp != found->clamp) found->clamp = "both";
+      } else {
+        ++found->excluded;
+        if (found->sample_error.empty()) found->sample_error = score.unavailable;
+      }
+    }
+    const auto ack = read(id, deadline);
+    ack.check("ACK", {"id", "index"});
+    require(ack.integer("index") == index, "wrong acknowledgement");
+  }
+
+  void summary(const Record& reply, Score& score, Plan& plan, uint64_t frames) const {
+    reply.check("SUMMARY", {"id", "metric", "side", "samples", "excluded", "value", "raw", "reason",
+                            "minimum", "worst-index", "qcs", "qcs-reason", "lower", "upper"});
+    const bool nr = score.name == cvqa;
+    const auto n = score.samples.size();
+    require(reply.get("metric") == score.name && reply.get("side") == (nr ? score.side : "pair"), "wrong summary metric");
+    require(n == reply.integer("samples") && score.excluded == reply.integer("excluded") &&
+            n + score.excluded == (nr ? frames / plan.schedule.step : frames), "wrong summary counts");
+    const auto custom = options_.ranges.find(score.name);
+    score.bounds = custom == options_.ranges.end() ? fipc::default_bounds(score.name) : custom->second;
+    require(parse_strict_double(reply.get("lower")) == score.bounds.first &&
+            parse_strict_double(reply.get("upper")) == score.bounds.second, "wrong QCS range");
+
+    if (n) {
+      const auto worst = std::min_element(score.samples.begin(), score.samples.end(), [](const Sample& a, const Sample& b) {
+        return !a.perfect && (b.perfect || a.value < b.value);
+      });
+      score.minimum_perfect = worst->perfect;
+      score.minimum = worst->value;
+      score.worst_index = worst->index;
+      require(reply.integer("worst-index") == worst->index &&
+              (worst->perfect ? reply.get("minimum") == "inf" : parse_strict_double(reply.get("minimum")) == worst->value),
+              "wrong worst sample");
+    } else {
+      require(reply.get("minimum") == "none" && reply.get("worst-index") == "none", "unexpected minimum");
+    }
+    const auto& reason = reply.get("reason");
+    if (reason != "none") {
+      require(reply.get("value") == "none" && reply.get("raw") == "none", "unexpected pooled score");
+      score.unavailable = reason;
+      plan.partial = true;
+    } else {
+      require(n && (!nr || (n >= 2 && !score.excluded)), "incomplete pooled score");
+      if (nr) score.raw = parse_strict_double(reply.get("raw"));
+      else require(reply.get("raw") == "none", "unexpected raw score");
+      score.perfect = score.minimum_perfect;
+      if (score.perfect) require(reply.get("value") == "inf", "invalid perfect score");
+      else score.value = parse_strict_double(reply.get("value"));
+    }
+    const auto& why = reply.get("qcs-reason");
+    if (why == "none") {
+      require(options_.qcs && n >= 2 && score.unavailable.empty(), "unexpected QCS");
+      score.qcs = parse_strict_double(reply.get("qcs"));
+      require(score.qcs >= 0 && score.qcs <= 100, "invalid QCS");
+    } else {
+      require(reply.get("qcs") == "none" && options_.qcs == (why != "disabled"), "inconsistent QCS status");
+      score.qcs_unavailable = why;
+    }
+  }
 
   static void memory(const Record& reply, ModelInfo& model) {
     model.rss = reply.integer("rss");
@@ -282,7 +443,8 @@ class Session {
         return false;
       }
       const std::initializer_list<const char*> extra = {"nr-sides", "left-region", "right-region"};
-      reply.check("ACCEPT", {"id", "metrics", "device"}, plan.nr ? extra : std::initializer_list<const char*>{});
+      const std::initializer_list<const char*> seq_extra = {"nr-sides", "left-region", "right-region", "cvqa-step"};
+      reply.check("ACCEPT", {"id", "metrics", "device"}, plan.sequence ? seq_extra : plan.nr ? extra : std::initializer_list<const char*>{});
       auto accepted = plan.native;
       if (!plan.sides.empty()) accepted.push_back(cvqa);
       require(reply.get("metrics") == fipc::join(accepted), "wrong accepted metrics");
@@ -300,7 +462,17 @@ class Session {
       } else {
         require(reply.get("device") == "none", "unexpected native device");
       }
-      if (plan.nr) {
+      if (plan.sequence) {
+        if (options_.qcs) {
+          for (const auto& name : accepted) require(contains(qcs_, name), "worker lacks requested QCS capability");
+        }
+        if (!plan.sides.empty()) {
+          plan.schedule.step = result.context.rate.interval(options_.cvqa_interval);
+          require(plan.schedule.step && plan.schedule.step <= max_frames_ / 2, "invalid sample interval");
+        }
+        require(reply.integer("cvqa-step") == plan.schedule.step, "wrong sample interval");
+      }
+      if (plan.nr || plan.sequence) {
         require(reply.get("nr-sides") == plan.side_list() && plan.sides.empty() == result.model.device.empty(),
                 "unexpected learned metric plan");
       }
@@ -317,7 +489,7 @@ class Session {
           validate_size(rect, wide);
           require(p.active.contains(rect), "payload includes padding");
         }
-        if (plan.nr) require(reply.get(side + "-region") == rect.str(), "incorrect payload region");
+        if (plan.nr || plan.sequence) require(reply.get(side + "-region") == rect.str(), "incorrect payload region");
         return rect;
       };
       plan.left = region(result.left, "left");
@@ -384,9 +556,9 @@ class Session {
   const metrics::Options& options_;
   const Timeouts& timeouts_;
   Process pipe_;
-  bool extended_{false}, independent_{false};
-  uint64_t max_side_{0}, max_bytes_{0}, max_pixels_{0};
-  std::vector<std::string> advertised_, transfers_;
+  bool extended_{false}, independent_{false}, sequences_{false};
+  uint64_t max_side_{0}, max_bytes_{0}, max_pixels_{0}, max_frames_{0};
+  std::vector<std::string> advertised_, transfers_, modes_, qcs_;
   std::map<std::string, uint64_t> min_side_, min_side48_;
   std::string worker_;
 };
@@ -394,9 +566,112 @@ class Session {
 }  // namespace
 
 struct Client::Job {
-  Frame left, right;
-  std::unique_ptr<Result> result;
+  std::unique_ptr<Result> result{std::make_unique<Result>()};
+  std::deque<OwnedPair> pending;
+  uint64_t count{0}, remaining_bytes{0};
+  int width{0}, height{0};
+  // Original dimensions and sampling can change even on a constant
+  // stretch canvas. Freeze the inputs before conversion, too.
+  using Geometry = std::array<int, 6>;
+  Geometry left_geometry{}, right_geometry{};
+  static Geometry geometry(const AVFrame* frame) {
+    return {{FrameMetadata::get_original_width(frame, frame->width), FrameMetadata::get_original_height(frame, frame->height),
+             frame->sample_aspect_ratio.num, frame->sample_aspect_ratio.den,
+             FrameMetadata::source_format(frame), FrameMetadata::conversion_flags(frame)}};
+  }
+  Timing first{}, last{};
+  bool closed{false}, short_eof{false};
+
+  bool retain(const PairView& view, const metrics::Options& options, std::string& error);
 };
+
+bool Client::Job::retain(const PairView& view, const metrics::Options& options, std::string& error) {
+  const auto& context = result->context;
+  const bool nr = options.frame_nr();
+  const auto& roi = context.region;
+  error.clear();
+  const auto* left = view.left;
+  const auto* right = view.right;
+  const bool empty = !roi.x && !roi.y && !roi.w && !roi.h;
+  if (!left || !right || left->format != right->format || left->width != right->width || left->height != right->height ||
+      (!(nr && empty) && (!valid(left, roi) || !valid(right, roi))) ||
+      (nr && (!valid(left, {0, 0, left->width, left->height}) || !valid(right, {0, 0, right->width, right->height})))) {
+    error = "requires matching reference-counted RGB24 or RGB48LE frames and a valid region";
+    return false;
+  }
+  if (std::max(roi.w, roi.h) > static_cast<int>(fipc::max_dimension) || static_cast<uint64_t>(roi.w) * roi.h > fipc::max_pixels) {
+    error = "comparison region is too large for PixVQA";
+    return false;
+  }
+
+  const bool visible = options.roi == metrics::Region::Visible;
+  const auto a = describe_picture(*left, context.fit, context.left_settings, visible ? &context.left_visible : nullptr);
+  const auto b = describe_picture(*right, context.fit, context.right_settings, visible ? &context.right_visible : nullptr);
+  const fipc::Rect crop{roi.x, roi.y, roi.w, roi.h};
+  for (const auto* side : {&a, &b}) {
+    if (!empty && !side->active.contains(crop)) {
+      error = "region includes canvas padding";
+      return false;
+    }
+    if (nr) continue;  // A bad color tag need only disqualify one side.
+    error = side->unsupported(left->format == AV_PIX_FMT_RGB24 ? 8 : 16);
+    if (!error.empty()) {
+      error = std::string(side == &a ? "reference " : "test ") + error;
+      return false;
+    }
+  }
+
+  const Timing t{view.pts, std::max<int64_t>(0, view.duration), view.shift, left->pts, right->pts,
+                 FrameMetadata::get_filter_generation(left), FrameMetadata::get_filter_generation(right)};
+  if (count >= max_sequence_pairs) {
+    error = "too many pairs. Reduce duration or buffer length";
+    return false;
+  }
+  if (!count) {
+    left_geometry = geometry(left);
+    right_geometry = geometry(right);
+    width = left->width;
+    height = left->height;
+    first = t;
+    result->left = a;
+    result->right = b;
+    result->left_key = FrameMetadata::make_frame_key(left);
+    result->right_key = FrameMetadata::make_frame_key(right);
+  } else {
+    auto same = [](const fipc::Picture& p, const fipc::Picture& q) {
+      return p.active.str() == q.active.str() && p.nr.str() == q.nr.str() && p.transfer == q.transfer && p.color() == q.color();
+    };
+    if (left->width != width || left->height != height || !same(a, result->left) || !same(b, result->right) ||
+        left_geometry != geometry(left) || right_geometry != geometry(right) ||
+        t.left_generation != first.left_generation || t.right_generation != first.right_generation ||
+        (t.pts != AV_NOPTS_VALUE && last.pts != AV_NOPTS_VALUE && t.pts < last.pts)) {
+      error = "comparison changed during the sequence";
+      return false;
+    }
+  }
+  if (context.mode != Mode::Frame) {
+    // Limit live retained bytes too, even if a small visible ROI is cut
+    // out of a much larger canvas. One pair in flight plus two queued.
+    if (context.mode == Mode::Capture) remaining_bytes = uint64_t{512} << 20;
+    for (const auto* frame : {left, right}) {
+      if (frame->buf[0]->size > remaining_bytes) {
+        error = context.mode == Mode::Capture ? "capture pair exceeds 512 MiB. Reduce the comparison dimensions" :
+                                                "snapshot exceeds memory limit. Use Alt+M to stream or reduce --frame-buffer-size";
+        return false;
+      }
+      remaining_bytes -= frame->buf[0]->size;
+    }
+  }
+  OwnedPair pair{Frame(av_frame_clone(left)), Frame(av_frame_clone(right)), t};
+  if (!pair.left || !pair.right) {
+    error = "could not retain frames";
+    return false;
+  }
+  pending.push_back(std::move(pair));
+  last = t;
+  ++count;
+  return true;
+}
 
 Client::Client(metrics::Options options, Timeouts timeouts)
     : options_(std::move(options)), timeouts_(timeouts), thread_([this] {
@@ -417,66 +692,82 @@ Client::~Client() {
 
 void Client::cancel() {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (busy_ && !completed_) interrupt_ = true;
+  if (!busy_) return;
+  if (completed_) {
+    completed_->scores.clear();
+    completed_->error = "cancelled";
+    return;
+  }
+  cancelled_ = true;
+  // A paused capture is between records, so CANCEL can preserve a warm
+  // worker. In the middle of I/O, interrupt the transfer and discard it.
+  if (!waiting_) interrupt_ = true;
+  wake_.notify_one();
 }
 
 bool Client::submit(const AVFrame* left, const AVFrame* right, FrameContext context, std::string& error) {
-  const auto& roi = context.region;
-  error.clear();
-  const bool nr = options_.frame_nr();
-  const bool empty = !roi.x && !roi.y && !roi.w && !roi.h;
-  if (!left || !right || left->format != right->format || left->width != right->width || left->height != right->height ||
-      (!(nr && empty) && (!valid(left, roi) || !valid(right, roi))) ||
-      (nr && (!valid(left, {0, 0, left->width, left->height}) || !valid(right, {0, 0, right->width, right->height})))) {
-    error = "requires matching reference-counted RGB24 or RGB48LE frames and a valid region";
+  context.mode = Mode::Frame;
+  context.rate = {};
+  const auto* clock = context.swapped ? right : left;
+  return start({{left, right, clock ? clock->pts : AV_NOPTS_VALUE, context.duration_us, 0}}, context, error);
+}
+
+bool Client::sequence(const std::vector<PairView>& pairs, FrameContext context, std::string& error) {
+  if (pairs.empty() || context.mode == Mode::Frame || (context.mode == Mode::Capture && pairs.size() != 1)) {
+    error = "expected a synchronized buffer or one capture start pair";
     return false;
   }
-  if (std::max(roi.w, roi.h) > static_cast<int>(fipc::max_dimension) || static_cast<uint64_t>(roi.w) * roi.h > fipc::max_pixels) {
-    error = "comparison region is too large for PixVQA";
-    return false;
-  }
+  return start(pairs, context, error);
+}
 
-  const bool visible = options_.roi == metrics::Region::Visible;
-  const auto a = describe_picture(*left, context.fit, context.left_settings, visible ? &context.left_visible : nullptr);
-  const auto b = describe_picture(*right, context.fit, context.right_settings, visible ? &context.right_visible : nullptr);
-  const fipc::Rect crop{roi.x, roi.y, roi.w, roi.h};
-  for (const auto* side : {&a, &b}) {
-    if (!empty && !side->active.contains(crop)) {
-      error = "region includes canvas padding";
-      return false;
-    }
-    if (nr) continue;  // A bad color tag need only disqualify one side.
-    error = side->unsupported(left->format == AV_PIX_FMT_RGB24 ? 8 : 16);
-    if (!error.empty()) {
-      error = std::string(side == &a ? "reference " : "test ") + error;
-      return false;
-    }
-  }
-
+bool Client::start(const std::vector<PairView>& pairs, FrameContext context, std::string& error) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (busy_) {
     error = "previous request is still pending";
     return false;
   }
   auto next = std::make_unique<Job>();
-  next->left.reset(av_frame_clone(left));
-  next->right.reset(av_frame_clone(right));
-  if (!next->left || !next->right) {
-    error = "could not retain frames";
-    return false;
-  }
-  next->result = std::make_unique<Result>();
-  next->result->id = next_id_++;
   next->result->context = context;
-  next->result->left = a;
-  next->result->right = b;
-  next->result->left_key = FrameMetadata::make_frame_key(left);
-  next->result->right_key = FrameMetadata::make_frame_key(right);
-  interrupt_ = false;
+  next->closed = context.mode != Mode::Capture;
+  if (context.mode == Mode::Buffer) {
+    const auto ram = SDL_GetSystemRAM();
+    next->remaining_bytes = uint64_t(ram > 0 ? std::min(ram / 4, 8192) : 2048) << 20;
+  }
+  for (const auto& pair : pairs) {
+    if (!next->retain(pair, options_, error)) return false;
+  }
+  next->result->id = next_id_++;
+  interrupt_ = cancelled_ = false;
+  processed_ = 0;
   job_ = std::move(next);
   busy_ = true;
   wake_.notify_one();
   return true;
+}
+
+bool Client::has_credit() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return job_ && !cancelled_ && !job_->closed && job_->pending.size() < 2;
+}
+
+bool Client::append(const PairView& pair, std::string& error) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!job_ || job_->closed || cancelled_ || job_->pending.size() >= 2) {
+    error = "capture cannot accept a pair";
+    return false;
+  }
+  if (!job_->retain(pair, options_, error)) return false;
+  wake_.notify_one();
+  return true;
+}
+
+void Client::finish(bool short_eof) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (job_ && !job_->closed) {
+    job_->closed = true;
+    job_->short_eof = short_eof;
+    wake_.notify_one();
+  }
 }
 
 bool Client::poll(Result& result) {
@@ -497,35 +788,63 @@ void Client::run() {
   Session session(options_, timeouts_, interrupt_);
   bool preloading = options_.preload;
   for (;;) {
-    std::unique_ptr<Job> job;
+    Job* job = nullptr;
+    OwnedPair first;
+    uint64_t count = 0;
     if (!preloading) {
       std::unique_lock<std::mutex> lock(mutex_);
       wake_.wait(lock, [&] { return stop_ || job_; });
       if (stop_) return;
-      job = std::move(job_);
+      job = job_.get();
+      first = std::move(job->pending.front());
+      job->pending.pop_front();
+      if (job->result->context.mode != Mode::Capture) count = job->count;
     }
-    auto result = preloading ? std::make_unique<Result>() : std::move(job->result);
+    const auto next = [&](OwnedPair& pair) {
+      std::unique_lock<std::mutex> lock(mutex_);
+      waiting_ = true;
+      wake_.wait(lock, [&] { return stop_ || cancelled_ || job->closed || !job->pending.empty(); });
+      waiting_ = false;
+      if (stop_ || cancelled_) return Next::Cancel;
+      if (job->pending.empty()) return Next::End;
+      pair = std::move(job->pending.front());
+      job->pending.pop_front();
+      return Next::Pair;
+    };
+    auto preload = preloading ? std::make_unique<Result>() : nullptr;
+    auto& result = preloading ? *preload : *job->result;
     try {
-      session.connect(*result);
-      if (job) session.score(*job->left, *job->right, *result);
-      else session.preload(*result);
+      session.connect(result);
+      if (preloading) session.preload(result);
+      else {
+        session.score(result, std::move(first), count, next, processed_);
+        if (result.context.mode == Mode::Buffer && result.timeline.empty()) {
+          // A short or unsupported snapshot can be rejected before ACCEPT.
+          result.timeline.push_back(job->first);
+          for (const auto& pair : job->pending) result.timeline.push_back(pair.timing);
+          result.span_us = span(job->first, job->last);
+        }
+      }
     } catch (const std::exception& e) {
-      result->error = e.what();
-      result->scores.clear();
+      result.error = e.what();
+      result.scores.clear();
       session.invalidate();
     }
-    job.reset();
+    // Release an interrupted snapshot outside the producer's lock.
+    std::unique_ptr<Job> retired;
     std::lock_guard<std::mutex> lock(mutex_);
     if (stop_) return;
     if (preloading) {
-      preload_ = std::move(result);
+      preload_ = std::move(preload);
       preloading = false;
     } else {
-      if (interrupt_) {
-        result->scores.clear();
-        result->error = "cancelled";
+      if (cancelled_) {
+        result.scores.clear();
+        result.error = "cancelled";
       }
-      completed_ = std::move(result);
+      result.short_eof = job->short_eof;
+      completed_ = std::move(job->result);
+      retired = std::move(job_);
     }
   }
 }

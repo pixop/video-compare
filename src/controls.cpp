@@ -34,6 +34,8 @@ static const std::vector<ControlSection> control_sections{
     {"Advanced",
      {{"P", "Print mouse position and pixel value under cursor to console"},
       {"M", "Print frame metrics to console (see --metrics)"},
+      {"Ctrl+M", "Score synchronized buffer with PixVQA, repeat to cancel"},
+      {"Alt+M", "Start timed PixVQA capture, repeat to cancel"},
       {"F", "Save both frames and the on-screen content as PNG images"},
       {"I", "Toggle fast/high-quality resizing for input alignment"},
       {"T", "Toggle nearest-neighbor/bilinear video texture filtering"},

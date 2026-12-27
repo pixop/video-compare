@@ -13,6 +13,7 @@
 #include <vector>
 #include "metrics_options.h"
 #include "pixvqa_picture.h"
+#include "pixvqa/fipc_sequence.hpp"
 
 struct AVFrame;
 
@@ -26,6 +27,21 @@ struct Timeouts {
   std::chrono::milliseconds inference{105000};
 };
 
+enum class Mode { Frame, Buffer, Capture };
+
+// A view is borrowed only during submission. Capture time is on the
+// synchronized timeline and independent of display order or redraws.
+struct PairView {
+  const AVFrame* left;
+  const AVFrame* right;
+  int64_t pts, duration, shift;
+};
+
+struct Timing {
+  int64_t pts, duration, shift, left_pts, right_pts;
+  int left_generation, right_generation;
+};
+
 struct FrameContext {
   SDL_Rect region{};
   size_t right_index{0};
@@ -34,6 +50,14 @@ struct FrameContext {
   ConversionFit fit{ConversionFit::Stretch};
   hdr_color::InputSettings left_settings{}, right_settings{};
   SDL_Rect left_visible{}, right_visible{};
+  Mode mode{Mode::Frame};
+  fipc::Rate rate{};
+};
+
+struct Sample {
+  uint64_t index;
+  double value, raw;
+  bool perfect;
 };
 
 struct Score {
@@ -44,6 +68,12 @@ struct Score {
   std::string clamp;
   std::string side, effective;
   double raw{0};
+  std::vector<Sample> samples;
+  uint64_t excluded{0}, worst_index{0};
+  double minimum{0}, qcs{0};
+  bool minimum_perfect{false};
+  fipc::Bounds bounds{};
+  std::string qcs_unavailable, sample_error;
 };
 
 struct ModelInfo {
@@ -61,6 +91,9 @@ struct Result {
   std::string device;
   ModelInfo model;
   std::vector<Score> scores;
+  std::vector<Timing> timeline;
+  uint64_t span_us{0};
+  bool short_eof{false};
   std::string error;
 };
 
@@ -74,11 +107,20 @@ class Client {
   // Keeps independent AVFrame references until the exchange has finished.
   // Never waits for a preceding job, the subprocess or the scoring thread.
   bool submit(const AVFrame* left, const AVFrame* right, FrameContext context, std::string& error);
+  // A buffer snapshot is sealed at submission. A live capture starts
+  // with one pair and can accept at most two additional unconsumed pairs.
+  bool sequence(const std::vector<PairView>& pairs, FrameContext context, std::string& error);
+  bool has_credit();
+  bool append(const PairView& pair, std::string& error);
+  void finish(bool short_eof);
+  size_t processed() const { return processed_.load(); }
+  static constexpr size_t max_sequence_pairs = 100000;
   bool poll(Result& result);
   void cancel();
 
  private:
   struct Job;
+  bool start(const std::vector<PairView>& pairs, FrameContext context, std::string& error);
   void run();
 
   const metrics::Options options_;
@@ -89,7 +131,8 @@ class Client {
   std::unique_ptr<Result> completed_, preload_;
   uint64_t next_id_{1};
   bool busy_{false};
-  bool stop_{false};
+  bool stop_{false}, waiting_{false}, cancelled_{false};
+  std::atomic<size_t> processed_{0};
   std::atomic<bool> interrupt_{false};
   std::thread thread_;
 };

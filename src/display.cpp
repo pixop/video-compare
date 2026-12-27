@@ -3977,7 +3977,7 @@ void Display::handle_event(const SDL_Event& event) {
 
             const std::string mode_name = mode_to_string(mode_);
             notify_user(string_sprintf("Display mode set to '%s'", to_upper_case(mode_name).c_str()));
-          } else {
+          } else if (!event_.key.repeat) {
             metrics_request_ = is_ctrl_down ? MetricsRequest::Buffer : is_alt_down ? MetricsRequest::Capture : MetricsRequest::Frame;
           }
           break;

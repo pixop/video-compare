@@ -1,4 +1,4 @@
-# Optional PixVQA frame metrics
+# Optional PixVQA metrics
 
 Press **M** to score the current comparison pair. The default is the
 existing built-in calculation. It needs no PixVQA installation and starts
@@ -53,7 +53,7 @@ on demand. Neither the video-compare build nor the native PixVQA scores
 require Python, PyTorch or a GPU. A CPU PixVQA executable can also use
 a CUDA-enabled PyTorch environment.
 
-Read `cvqa-hdr-nr[left]` and `cvqa-hdr-nr[right]` as **single-frame estimates**.
+For **M**, read `cvqa-hdr-nr[left]` and `cvqa-hdr-nr[right]` as **single-frame estimates**.
 For example, the same neutral patch in two encodings can produce
 
 ```text
@@ -76,16 +76,104 @@ peak memory in bytes, crop, raw prediction and effective transfer.
 Use `device=cpu` to avoid accelerator pressure. Close and reopen the
 player after changing the worker's configuration or model files.
 
+## Buffer and timed scoring
+
+Select external metrics and use a **FIPC/3.3** worker. These three shortcuts
+use the same converted comparison pictures. No additional CLI flags are
+needed to enable sequence scoring. With a selection such as
+`--metrics builtin,pu21,nr`, **M** includes both backends. Only PixVQA
+scores the sequences and the report labels `builtin=frame-only`.
+
+| Shortcut | What is measured |
+|---|---|
+| **M** | The displayed pair, including a browsed position. No QCS. |
+| **Ctrl+M** | All synchronized pairs still in the buffer, oldest first, including successors of the cursor. Each pair is visited once, even during a ping-pong loop. |
+| **Alt+M** | Start at the displayed pair and use buffered successors, then take newly synchronized pairs until the requested media duration is covered. |
+
+Repeat **Ctrl+M** or **Alt+M** to cancel its job. A capture that needs more
+pictures waits while paused or looping. Press **Space** to play forward.
+The requested interval includes its start and excludes its end. Playback
+speed, duplicate redraws and dropped screen refreshes do not change the
+sample schedule. At EOF, `coverage=partial-eof` identifies a shorter
+capture. Read the actual pair count and `span-us`, which includes the last
+frame's duration and can reflect container timestamp rounding.
+
+For a quick check on the default 50-frame buffer at 30 fps, allow at
+least 16 pairs to accumulate, then press **Ctrl+M**.
+
+```sh
+video-compare --hdr --metrics pu21-psnr,nr \
+  --metrics-options cvqa-interval=0.25:preload=on \
+  --qcs-range cvqa-hdr-nr=6:9 left-hlg.mkv right-hlg.mkv
+```
+
+For a ten-second assessment at the default one-second sample interval,
+press **Alt+M** during forward playback. Both HLG inputs are rendered to PQ
+using their own reference levels. A PQ input stays PQ.
+
+```sh
+video-compare --hdr --metrics nr --metrics-options duration=10:device=auto \
+  left-hlg.mkv right-pq.mkv
+```
+
+The snapshot retains the requested visual order, right rendition, crop,
+color settings and source keys even if you seek or swap later. A live
+capture cancels on seek, swap, rendition, synchronization, input alignment,
+filter generation or geometry change. Zooming during a job leaves its
+original crop intact. Progress and cancellation remain available when
+scoring limits playback. A gap on a non-seekable stream stops a timed
+capture with an incomplete-coverage warning.
+
+A snapshot may retain at most one quarter of installed RAM up to 8 GiB
+(2 GiB if RAM is unknown). For larger windows use **Alt+M** or lower
+`--frame-buffer-size`. Timed capture holds up to two queued pairs plus one
+in flight, with a 512 MiB limit per pair. Neither operation changes the
+default 50-frame history. Each sequence is limited to 100,000 pairs.
+
+### How to read QCS
+
+QCS is a percentage over the observed score distribution. Each unrounded
+score contributes 0% at or below the lower bound, 100% at or above the
+upper bound, and a proportional amount in between. The result is the mean
+of those contributions. It cannot tell you whether drops were clustered.
+Check the minimum, zero-based worst index and comparison timestamp for
+the first occurrence of the lowest value.
+
+| Metric | Default QCS bounds | Sequence score |
+|---|---|---|
+| PSNR, PU21-PSNR | 30 to 50 dB | Pool normalized mean squared errors, then convert to dB. A perfect pair contributes 100% to QCS. |
+| SSIM, MS-SSIM and PU21 variants | 0.8 to 1 | Average the per-pair similarities. |
+| CVQA-HDR-NR | 0 to 10 | Average raw FP32 outputs, then apply the model calibration once per visual side. Calculate QCS separately on that side's individually calibrated midpoint scores. |
+
+The bounds apply only to QCS. No sequence score is clipped. Use
+`--metrics-options qcs=off` for pooled scores alone. A regular clock and
+at least two valid observations are required for QCS. Independent native
+scores remain available on irregular or unknown clocks. Failed samples
+are counted in `excluded`. A missing or inconsistent CVQA sample
+invalidates both the pool and QCS for the affected side. Use `-v` for
+individual scores, timestamps, shifts, source keys and raw model outputs.
+
+CVQA uses complete intervals only. It follows PixVQA's file adapter by
+rounding the comparison rate to the nearest integer (ties to even),
+multiplying by `cvqa-interval`, then rounding half up to at least one
+frame. The midpoint is at offset `floor(step/2)`. The report shows the
+requested interval, frame step, effective spacing, samples per second,
+complete intervals and unused tail. At 30 fps a 50-frame buffer gives
+only one complete default interval, so CVQA needs a longer capture or an
+explicitly shorter interval. At 0.25 seconds the step is eight frames,
+giving 3.75 samples/s at indices 4, 12, 20, 28, 36 and 44 with a two-frame
+tail. The player never changes the interval automatically.
+
 ## Current scope
 
 Use a PixVQA executable that accepts `--frame-ipc-worker`. No-reference
-estimates require FIPC/3.2. The client also supports 3.1 for native RGB24
+frame estimates require FIPC/3.2 or newer. Sequence jobs require 3.3. The client also supports 3.1 for native RGB24
 and RGB48LE and 3.0 for SDR RGB24. The FIPC/2 experiments are incompatible.
 
 | Selection | Inputs and measurement |
 |---|---|
 | `psnr,ssim,msssim` | Converted comparison pixels with matching transfers and primaries. SDR/SDR, PQ/PQ and HLG/HLG are supported. |
-| `nr`, `cvqa-hdr-nr` | One independent estimate per selected visual side. SDR, native PQ and HLG rendered to PQ are supported. |
+| `nr`, `cvqa-hdr-nr` | One independent frame estimate or pooled sequence per selected visual side. SDR, native PQ and HLG rendered to PQ are supported. |
 | `pu21` | All three full-resolution display-light scores for PQ and HLG, including PQ/HLG comparisons. |
 | `pu21-psnr` | PU21-encoded RGB, pooled mean square error, nominal peak 256. Perfect agreement gives `inf`. A large HDR difference can give a negative dB value. |
 | `pu21-ssim`, `pu21-msssim` | PU21-encoded BT.2020 photometric luminance, with the same Gaussian windows and pooling as the PixVQA file CLI. |
@@ -94,9 +182,8 @@ With `--hdr` the comparison frames remain in the original transfer even
 when playback uses an SDR preview. Specify `--hdr-output sdr` to force
 that preview. The response to **M** is independent of preview exposure,
 HUD, magnification and subtraction. For mixed SDR/HDR material select
-`--metrics builtin` for PQ-luminance comparison. **Ctrl+M** and **Alt+M**
-are reserved for sequence actions. **Shift+M** and **Ctrl+Shift+M** still
-cycle display modes.
+`--metrics builtin` for PQ-luminance comparison. **Shift+M** and
+**Ctrl+Shift+M** still cycle display modes.
 
 ### How HLG is handled
 
@@ -122,7 +209,7 @@ travel with each HLG estimate.
 |---|---|
 | `--metrics LIST` | Comma-separated names. Default `builtin`. Use `auto` for transfer-based selection or list individual metrics. Names are case-sensitive. Duplicate selections run once. |
 | `--metrics-options SETTINGS` | Colon-separated `key=value` settings. |
-| `--qcs-range RANGES` | Validate sequence quality bounds such as `psnr=30:50,ssim=0.8:1`. No frame QCS is calculated. |
+| `--qcs-range RANGES` | Set sequence quality bounds such as `psnr=30:50,ssim=0.8:1`. No frame QCS is calculated. |
 | `--pixvqa PATH` | Explicit executable file. Implies `--metrics auto` if the selection was omitted. An explicit `builtin` selection still disables PixVQA. |
 
 The `auto` preset requests `psnr,ssim,msssim,vmaf` for two SDR frames
@@ -139,9 +226,9 @@ and SimpleVQA. Use `pu21,nr` for just the HDR and no-reference scores. `--libvma
 | `threads` | `0` | Automatic up to four logical CPUs for RGB24 and eight for RGB48LE. An explicit integer from 1 to 256 also sets the model's CPU thread budget. |
 | `roi` | `auto` | `auto` and `visible` compare the visible overlap. `full` uses the complete comparison area. NR uses each full active picture except with `visible`. All exclude known native-fit padding. |
 | `preload` | `off` | `on` starts the worker and warms the selected frame model asynchronously at playback startup. Default starts it on the first request. |
-| `duration`, `cvqa-interval` | `10`, `1` | Positive finite seconds reserved for timed capture and sequence sampling. |
+| `duration`, `cvqa-interval` | `10`, `1` | Requested media duration for **Alt+M** and CVQA interval for both sequence modes, in positive finite seconds. |
 | `nr-sides` | `both` | Select `both`, `left` or `right` in visual order for no-reference scoring. |
-| `qcs` | `on` | `on` or `off` reserved for eligible sequences. |
+| `qcs` | `on` | Enable or disable consistency reporting for eligible sequences. |
 
 Preferences in `video-compare.opt` come first, followed by explicit
 `-o/--options-file` profiles in order, then command-line arguments. Later
@@ -231,6 +318,15 @@ make bench-pixvqa-ipc PIXVQA_BIN=/path/to/pixvqa
 make check-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
 make bench-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
 ```
+
+The playback checks also drive **Alt+M** and **Ctrl+M** with lossless
+HLG and PQ fixtures. The 50-frame HLG input alternates two gray levels
+only at the six scheduled midpoints and is black elsewhere. The CVQA
+test checks every calibrated sample against the file adapter, including
+the swapped, partial capture starting at frame 16. With bounds 7 to 8,
+the HLG result is about 78.8354% QCS and the pooled score is about
+7.78864. This distinguishes averaging calibrated samples from applying
+the calibration to the raw mean.
 
 The benchmark separates pipe throughput from real CPU scoring on
 preallocated synthetic frames. A cold request includes process startup.

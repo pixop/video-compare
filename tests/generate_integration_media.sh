@@ -40,6 +40,16 @@ if [ "${2:-}" = "--metrics" ]; then
 
   generate_hdr_metrics_clip "$out_dir/metrics_hlg.mkv" 49151 arib-std-b67
   generate_hdr_metrics_clip "$out_dir/metrics_pq.mkv" 38060 smpte2084
+  # At 30 fps and 0.25 s the six complete intervals have midpoints
+  # 4,12,20,28,36,44. Every neighboring frame is deliberately black.
+  sequence_clip() {
+    ffmpeg -hide_banner -loglevel error -y \
+      -f lavfi -i "nullsrc=s=128x72:r=30:d=2,format=gbrp16le,geq=r='$2':g='$2':b='$2'" \
+      -frames:v 50 -pix_fmt gbrp16le -color_range pc -colorspace rgb -color_primaries bt2020 -color_trc "$3" \
+      -c:v ffv1 -level 3 -threads 2 "$1"
+  }
+  sequence_clip "$out_dir/metrics_sequence_hlg.mkv" "if(eq(mod(N,16),4),49151,if(eq(mod(N,16),12),32768,0))" arib-std-b67
+  sequence_clip "$out_dir/metrics_sequence_pq.mkv" 38060 smpte2084
   generate_clip "$out_dir/stress_left_25.mp4" 4
   generate_clip "$out_dir/stress_right_25.mp4" 4
   exit 0

@@ -82,7 +82,8 @@ check-pixvqa-cvqa: $(integration_bin) tests/test_hdr_preview_display$(EXE)
 	./tests/test_hdr_preview_display$(EXE) "$(PIXVQA_BIN)" --nr
 	@set -e; media=$$(mktemp -d); trap 'rm -rf "$$media"' EXIT; \
 	tests/generate_integration_media.sh "$$media" --metrics; \
-	PIXVQA_TEST_CVQA=1 PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-frame-metrics "$$media/metrics_hlg.mkv" "$$media/metrics_pq.mkv"
+	PIXVQA_TEST_CVQA=1 PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-frame-metrics "$$media/metrics_hlg.mkv" "$$media/metrics_pq.mkv"; \
+	PIXVQA_TEST_CVQA=1 PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-sequence-metrics "$$media/metrics_sequence_hlg.mkv" "$$media/metrics_sequence_pq.mkv"
 
 .PHONY: check-pixvqa-playback
 check-pixvqa-playback: check-pixvqa-ipc $(integration_bin) tests/test_hdr_preview_display$(EXE)
@@ -90,7 +91,8 @@ check-pixvqa-playback: check-pixvqa-ipc $(integration_bin) tests/test_hdr_previe
 	@set -e; media=$$(mktemp -d); trap 'rm -rf "$$media"' EXIT; \
 	tests/generate_integration_media.sh "$$media" --metrics; \
 	PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) frame-metrics "$$media/stress_left_25.mp4" "$$media/stress_right_25.mp4"; \
-	PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-frame-metrics "$$media/metrics_hlg.mkv" "$$media/metrics_pq.mkv"
+	PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-frame-metrics "$$media/metrics_hlg.mkv" "$$media/metrics_pq.mkv"; \
+	PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-sequence-metrics "$$media/metrics_sequence_hlg.mkv" "$$media/metrics_sequence_pq.mkv"
 
 tests/test_demuxer_keyframe_seekable$(EXE): $(decoder_test_objects)
 tests/test_demuxer_keyframe_seekable$(EXE): TEST_LIBS = $(LDLIBS)
