@@ -92,6 +92,10 @@ def validate_trace(summaries, samples):
             worst = min(valid, key=number)
             assert worst["value"] == s["minimum"] and worst["status"] == s["minimum_status"]
             assert worst["index"] == s["worst_index"] and worst["pts_us"] == s["worst_pts_us"]
+        if s["kind"] == "window" and valid:
+            assert s["metric"] == "simplevqa" and s["pooling"] == "mean-fp32"
+            assert int(s["spatial_samples"]) == len(valid)
+            assert abs(number(s) - math.fsum(map(number, valid))/len(valid)) < 2e-6
         if s["qcs_status"] != "ok":
             assert s["qcs"] in (None, "")
             continue
@@ -150,7 +154,7 @@ def offline(root, client):
         return folder
 
     stem = "left_right_metrics_0001"
-    for name in ("off", "cancel", "json", "csv", "both", "simple", "frame", "failed", "names", "disabled"):
+    for name in ("off", "cancel", "json", "csv", "both", "simple", "windows", "frame", "failed", "names", "disabled"):
         folder = root / name
         shutil.copytree(TESTS / "fixtures", folder / "tests" / "fixtures")
         if name == "disabled":
@@ -171,10 +175,18 @@ def offline(root, client):
         assert all(t not in path.read_text(encoding="utf-8") for t in ("private/", "token", "secret"))
         report = read_pair(path)
         status = report["job"]["status"]
-        if name in ("simple", "frame"):
+        if name in ("simple", "windows", "frame"):
             assert all(report["job"][k] is None for k in ("reference", "test", "roi_x", "roi_y", "roi_width", "roi_height"))
             assert all(side["nr_roi"] for side in report["inputs"].values())
-        if name == "simple":
+        if name == "windows":
+            job = report["job"]
+            assert job["simplevqa_sampling"] == "fixed" and job["simplevqa_step"] == job["simplevqa_window"] == 32
+            assert job["simplevqa_tail_frames"] == 1 and job["simplevqa_intervals"] == 2
+            assert [r["index"] for r in report["samples"]] == [0, 32]
+            score, = report["summaries"]
+            assert score["qcs"] == 56.25 and score["minimum"] == 2.25 and score["worst_pts_us"] == 1280000
+        elif name == "simple":
+            assert report["job"]["simplevqa_sampling"] == "legacy"
             assert report["summaries"][0]["spatial_samples"] == 8 and not report["options"]["qcs_enabled"]
             assert report["timeline"][-1]["shift_us"] == -25000
         elif name == "disabled":
@@ -323,7 +335,33 @@ def midpoints(folder):
     print("PASS custom QCS bounds, midpoint indices, swapped sides, tail frames and partial EOF")
 
 
-def playback(root, app):
+def simplevqa(root, run):
+    for quality in (2, 20):
+        subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=25",
+                        "-frames:v", "68", "-an", "-c:v", "mpeg4", "-q:v", str(quality), "-threads", "4",
+                        "-color_primaries", "bt709", "-colorspace", "bt709", "-color_trc", "bt709",
+                        root / f"sdr{quality}.mp4"], check=True)
+    folder = run("windows", "simplevqa", "sdr2.mp4", "sdr20.mp4")
+    buffer, capture = [read_pair(p) for p in sorted(folder.glob("*.json"))]
+    for key in ("timeline", "summaries", "samples"):
+        assert buffer[key] == capture[key], key
+    for report, mode in ((buffer, "buffer"), (capture, "capture")):
+        job = report["job"]
+        assert job["mode"] == mode and job["pairs"] == 64 and job["status"] == "complete"
+        assert job["simplevqa_sampling"] == "fixed" and job["simplevqa_step"] == 32
+        assert job["simplevqa_intervals"] == 2 and job["simplevqa_tail_frames"] == 0
+        assert {(s["metric"], s["side"]) for s in report["summaries"]} == {
+            ("vmaf", "pair"), (CVQA, "left"), (CVQA, "right"), ("simplevqa", "left"), ("simplevqa", "right")}
+        for s in report["summaries"]:
+            assert s["status"] == s["qcs_status"] == "ok"
+            if s["metric"] == "simplevqa":
+                assert (s["qcs_lower"], s["qcs_upper"]) == (3, 4)
+                windows = [r for r in report["samples"] if r["metric"] == "simplevqa" and r["side"] == s["side"]]
+                assert [(r["index"], r["pts_us"]) for r in windows] == [(0, 0), (32, 1280000)]
+    print("PASS 64-frame SDR SimpleVQA windows, CVQA, VMAF and custom QCS in both modes")
+
+
+def playback(root, app, windows=False):
     env = dict(os.environ, PIXVQA_TEST_CVQA="1", PIXVQA_TEST_EXPORT="1")
     env["PIXVQA_BIN"] = str(Path(env["PIXVQA_BIN"]).resolve())
     uhd = bool(env.get("PIXVQA_TEST_VMAF_UHD"))
@@ -345,6 +383,8 @@ def playback(root, app):
             subprocess.run([verifier, folder / "replies.fipc", *reports], check=True, timeout=30)
         return folder
 
+    if windows:
+        return simplevqa(root, run)
     generator = TESTS / "generate_integration_media.sh"
     subprocess.run([generator, root, "--vmaf"], check=True)
     reference = None
@@ -371,9 +411,12 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--client", type=Path)
     mode.add_argument("--playback", type=Path)
+    mode.add_argument("--simplevqa", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         if args.client:
             offline(Path(tmp), args.client.resolve())
+        elif args.simplevqa:
+            playback(Path(tmp), args.simplevqa.resolve(), windows=True)
         else:
             playback(Path(tmp), args.playback.resolve())

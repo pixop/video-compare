@@ -105,8 +105,7 @@ int learned_worker(const string& mode) {
 
 // The same test executable is a small out-of-process worker. Use real pipes
 // to exercise SDL's partial I/O, process exit, back pressure and reaping.
-// The learned side carries every picture for motion, followed by one pooled
-// record. An explicit SimpleVQA-only job must never request temporal QCS.
+// Test both the original pooled-only greeting and the window extension.
 int simple_worker(const string& mode) {
   const string memory = " rss=1024 allocated=256 reserved=512";
   const auto loaded = [&](const string& id, const string& warm) {
@@ -117,17 +116,33 @@ int simple_worker(const string& mode) {
   expect(preload.op == "PRELOAD" && preload.get("metric") == "simplevqa", "missing SimpleVQA preload");
   loaded("0", "no");
   const auto begin = fipc::parse(line());
-  expect(begin.get("metrics") == "simplevqa" && begin.get("deferred") == "on" && begin.get("qcs") == "off" &&
-         begin.get("nr-sides") == "right", "incorrect SimpleVQA selection");
+  const bool trace = mode != "sv-ok" && mode != "sv-count";
+  const int count = trace ? 65 : 8;
+  expect(begin.get("metrics") == "simplevqa" && begin.get("deferred") == "on" &&
+         begin.get("qcs") == (trace ? "on" : "off") && begin.get("nr-sides") == "right", "incorrect SimpleVQA selection");
+  expect(trace ? begin.get("simple-step") == "32" : !begin.fields.count("simple-step"), "wrong SimpleVQA cadence");
   loaded("1", "yes");
-  emit("FIPC/3 ACCEPT id=1 metrics=simplevqa device=none nr-sides=none left-region=0:0:0:0 right-region=0:0:2:2 cvqa-step=0 simple-sides=right");
-  for (int i = 0; i < 8; ++i) {
+  const string accepted = "FIPC/3 ACCEPT id=1 metrics=simplevqa device=none nr-sides=none left-region=0:0:0:0"
+                          " right-region=0:0:2:2 cvqa-step=0 simple-sides=right";
+  emit(accepted + (trace ? mode == "sv-step" ? " simple-step=30" : " simple-step=32" : ""));
+  if (mode == "sv-step") return 0;
+  for (int i = 0; i < count; ++i) {
     const auto frame = fipc::parse(line());
     expect(frame.integer("left-bytes") == 0 && frame.integer("right-bytes") == 12, "incorrect motion payload");
     for (int j = 0; j < 12; ++j) expect(std::cin.get() == 0, "unexpected motion pixels");
     emit("FIPC/3 ACK id=1 index=" + std::to_string(i));
   }
-  expect(line() == "FIPC/3 END id=1 count=8", "incorrect SimpleVQA end");
+  expect(line() == "FIPC/3 END id=1 count=" + std::to_string(count), "incorrect SimpleVQA end");
+  if (trace) {
+    emit("FIPC/3 SCORE id=1 index=0 metric=simplevqa side=right value=4.25");
+    emit("FIPC/3 SCORE id=1 index=" + string(mode == "sv-index" ? "31" : "32") +
+         " metric=simplevqa side=right value=2.25");
+    emit("FIPC/3 SUMMARY id=1 metric=simplevqa side=right samples=2 excluded=0 value=" +
+         string(mode == "sv-mean" ? "3.75" : "3.25") + " raw=none reason=none minimum=2.25 worst-index=32"
+         " qcs=56.25 qcs-reason=none lower=1 upper=5" + memory);
+    emit("FIPC/3 DONE id=1 count=65 span-us=2600000 status=ok");
+    return mode != "sv-trace" || line() == "FIPC/3 QUIT" ? 0 : 1;
+  }
   emit("FIPC/3 POOLED id=1 metric=simplevqa side=right samples=" + string(mode == "sv-count" ? "9" : "8") +
        " value=2.75 reason=none" + memory);
   emit("FIPC/3 DONE id=1 count=8 span-us=8000000 status=ok");
@@ -181,6 +196,10 @@ int worker() {
   while (std::getline(fixture, record)) {
     if (!record.empty() && record.back() == '\r') record.pop_back();
     auto body = record.substr(2);
+    if (mode == "sv-ok" || mode == "sv-count") {
+      // A 3.4 worker without the optional trace capability.
+      body.erase(body.find(",simplevqa transfer="), string(",simplevqa").size());
+    }
     if (sequence && record[0] == '<') {
       const auto replace = [&](const string& from, const string& to) {
         if (body.find(from) != string::npos) body.replace(body.find(from), from.size(), to);
@@ -537,19 +556,26 @@ void check_sequence(const string& path, bool real) {
            score.samples.front().index == 0 && score.samples.back().index == 1, "wrong deferred score");
   }
   if (!real) {
-    for (const string mode : {"sv-ok", "sv-count"}) {
+    for (const string mode : {"sv-ok", "sv-count", "sv-trace", "sv-index", "sv-mean", "sv-step"}) {
+      const bool trace = mode != "sv-ok" && mode != "sv-count";
       scenario(mode.c_str());
       Client client(metrics::parse({"simplevqa"}, {"preload=on:nr-sides=right"}, {}, {path}));
       const auto preload = wait_result(client);
       expect(!preload.id && preload.simple_model.device == "cpu", "SimpleVQA preload");
       auto slow = ctx;
-      slow.rate = {1, 1, 1};
+      slow.rate = {trace ? 25u : 1u, 1, 1};
       std::vector<PairView> pairs;
-      for (int i = 0; i < 8; ++i) pairs.push_back({a, a, i * 1000000, 1000000, 0});
+      const int duration = trace ? 40000 : 1000000;
+      for (int i = 0; i < (trace ? 65 : 8); ++i) pairs.push_back({a, a, i * duration, duration, 0});
       expect(client.sequence(pairs, slow, error), "SimpleVQA submission");
       const auto result = wait_result(client);
-      if (mode == "sv-count") {
-        expect(!result.error.empty() && result.scores.empty(), "incorrect spatial count accepted");
+      if (mode != "sv-ok" && mode != "sv-trace") {
+        expect(!result.error.empty() && result.scores.empty(), "incorrect window metadata accepted");
+      } else if (trace) {
+        expect(result.error.empty() && result.scores.size() == 1, "SimpleVQA trace " + result.error);
+        const auto& score = result.scores.front();
+        expect(score.windows && score.samples.size() == 2 && score.samples.back().index == 32 &&
+               score.value == 3.25 && score.worst_index == 32 && score.qcs == 56.25, "wrong window summary");
       } else {
         expect(result.error.empty() && result.scores.size() == 1 && result.simple_model.warm, "SimpleVQA " + result.error);
         const auto& score = result.scores.front();
@@ -812,12 +838,13 @@ void check_learned(const string& path) {
 // Run from a private test directory. Exercise the same worker, IPC thread
 // and writer as playback, including failures late in the exchange.
 void export_case(const string& path, const string& name) {
-  const bool simple = name == "simple";
+  const bool trace = name == "windows";
+  const bool simple = name == "simple" || trace;
   const bool frame = name == "frame";
   const bool manual = name == "seal";
   const bool single = name == "json" || name == "csv";
   const string format = name == "off" || manual ? "off" : single ? name : "both";
-  scenario(frame ? "nr-oom" : simple ? "sv-ok" : name == "cancel" ? "silent" :
+  scenario(frame ? "nr-oom" : trace ? "sv-trace" : simple ? "sv-ok" : name == "cancel" ? "silent" :
            name == "failed" ? "seq-end-index" : "seq-end");
   auto options = metrics::parse({frame ? "cvqa-hdr-nr" : simple ? "simplevqa" : "psnr,xpsnr"},
                                 {"device=cpu:threads=1:export=" + format + (simple ? ":preload=on:nr-sides=right" : "")}, {}, {path});
@@ -829,7 +856,7 @@ void export_case(const string& path, const string& name) {
     if (simple) expect(!wait_result(client).id, "expected preload");
     FrameContext ctx{{0, 0, 2, 2}};
     ctx.mode = name == "cancel" ? Mode::Capture : Mode::Buffer;
-    ctx.rate = {simple ? 1u : 25u, 1, 1};
+    ctx.rate = {simple && !trace ? 1u : 25u, 1, 1};
     ctx.left_file = "/private/left.mkv";
     ctx.right_file = "https://user:token@example.org/media/right.mkv?key=secret";
     if (name == "names") {
@@ -849,7 +876,8 @@ void export_case(const string& path, const string& name) {
     std::vector<PairView> pairs{{a, a, 0, 40000, 0}, {b, b, 40000, 40000, 0}};
     if (simple) {
       pairs.clear();
-      for (int i = 0; i < 8; ++i) pairs.push_back({a, a, i * 1000000, 1000000, -25000});
+      const int duration = trace ? 40000 : 1000000;
+      for (int i = 0; i < (trace ? 65 : 8); ++i) pairs.push_back({a, a, i * duration, duration, -25000});
     }
     if (name == "cancel") pairs.resize(1);
     string error;

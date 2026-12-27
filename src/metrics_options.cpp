@@ -47,6 +47,8 @@ void set_option(Options& out, const std::string& key, const std::string& value) 
     (key == "duration" ? out.duration : out.cvqa_interval) = seconds;
   } else if (key == "threads" && value.find_first_not_of("0123456789") == std::string::npos && value.size() <= 3 && std::stoi(value) <= 256) {
     out.threads = std::stoi(value);
+  } else if (key == "simplevqa-step" && (value == "32" || value == "native")) {
+    out.simple_step = value;
   } else if (key == "device" && contains({"auto", "cpu", "gpu", "cuda", "mps"}, value)) {
     out.device = value;
   } else if ((key == "qcs" || key == "preload") && (value == "on" || value == "off")) {
@@ -149,7 +151,7 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
   for (const auto& text : ranges) {
     for (const auto& pair : assignments("--qcs-range", text, ',')) {
       const auto& metric = pair.first;
-      if (metric == "simplevqa" || (!contains(sdr, metric) && !contains(hdr, metric))) {
+      if (!contains(sdr, metric) && !contains(hdr, metric)) {
         throw std::logic_error("--qcs-range requires a selected, QCS-eligible metric, got " + metric);
       }
       const auto bounds = split("--qcs-range", pair.second, ':');

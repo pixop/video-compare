@@ -136,6 +136,7 @@ enum class Scenario {
   HdrFrameMetrics,
   HdrSequenceMetrics,
   HdrVmaf,
+  SimpleVqa,
   EventInjection,
   HighDpiInput,
   Seek,
@@ -266,6 +267,8 @@ const char* scenario_name(const Scenario scenario) {
       return "hdr-sequence-metrics";
     case Scenario::HdrVmaf:
       return "hdr-vmaf";
+    case Scenario::SimpleVqa:
+      return "simplevqa";
     case Scenario::EventInjection:
       return "event-injection";
     case Scenario::HighDpiInput:
@@ -366,6 +369,7 @@ bool vmaf_uhd() {
 
 int watchdog_ticks_for(const Scenario scenario) {
   if (scenario == Scenario::HdrSequenceMetrics) return std::getenv("PIXVQA_TEST_CVQA") ? 1550 : 160;
+  if (scenario == Scenario::SimpleVqa) return 2100;
   if (scenario == Scenario::HdrVmaf) return std::getenv("PIXVQA_TEST_CVQA") ? 1900 : 600;
   if (scenario == Scenario::HdrFrameMetrics && std::getenv("PIXVQA_TEST_CVQA")) return 1250;
   // 100 ms per tick. Stress seeks serialize on drain/restart; 12 s is too tight.
@@ -1199,7 +1203,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   // immediately after this thread is launched; wait for first frames.
   sleep_ms(1000);
 
-  if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf) {
+  if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf || scenario == Scenario::SimpleVqa) {
     auto browse = [](int offset) {
       for (int i = 0; i < std::abs(offset); ++i) {
         if (offset > 0) push_keydown(SDLK_A, SDL_SCANCODE_A, 0);
@@ -1213,21 +1217,24 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
         sleep_ms(20);
       }
     };
-    if (scenario == Scenario::HdrVmaf) {
-      // Freeze the six-pair loop on its oldest frame. Both requests
-      // must see the same window and M must use a separate flush.
-      sleep_ms(vmaf_uhd() ? 4000 : 1500);
+    if (scenario == Scenario::HdrVmaf || scenario == Scenario::SimpleVqa) {
+      // Freeze the loop on its oldest frame. Both requests must see
+      // the same window and M must use a separate flush for VMAF.
+      const bool simple = scenario == Scenario::SimpleVqa;
+      sleep_ms(simple ? 4500 : vmaf_uhd() ? 4000 : 1500);
       push_keydown(SDLK_COMMA, SDL_SCANCODE_COMMA, 0);
       sleep_ms(120);
       push_keydown(SDLK_COMMA, SDL_SCANCODE_COMMA, 0);
       sleep_ms(120);
-      browse(8);
-      push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
-      wait_for("PixVQA #1 ");
+      browse(simple ? 66 : 8);
+      if (!simple) {
+        push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
+        wait_for("PixVQA #1 ");
+      }
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_CTRL);
-      wait_for("PixVQA #2 ");
+      wait_for(simple ? "PixVQA #1 " : "PixVQA #2 ");
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
-      wait_for("PixVQA #3 ");
+      wait_for(simple ? "PixVQA #2 " : "PixVQA #3 ");
     } else {
       // Stream from the oldest displayed position. Already buffered
       // successors alone cannot fill 1.6 s. Wait for forward playback.
@@ -1995,7 +2002,15 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   reset_helper_counters();
 
   VideoCompareConfig config = make_config(resolved);
-  if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf) {
+  if (scenario == Scenario::SimpleVqa) {
+    const auto* worker = std::getenv("PIXVQA_BIN");
+    if (!worker) throw std::runtime_error("SimpleVQA requires PIXVQA_BIN");
+    config.verbose = true;
+    config.frame_buffer_size = 64;
+    config.auto_loop_mode = Display::Loop::ForwardOnly;
+    config.metrics = metrics::parse({"vmaf,nr"}, {"duration=2.56:cvqa-interval=0.25:threads=4:roi=full"},
+                                    {"simplevqa=3:4"}, {worker});
+  } else if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf) {
     const auto* worker = std::getenv("PIXVQA_BIN");
     if (!worker) throw std::runtime_error("HDR sequence requires PIXVQA_BIN");
     config.native_hdr = config.use_10_bpc = config.verbose = true;
@@ -2222,7 +2237,18 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   const std::string output = integration_stdout.snapshot();
   std::cout << output;
 
-  if (scenario == Scenario::HdrVmaf) {
+  if (scenario == Scenario::SimpleVqa) {
+    for (const char* token : {"mode=buffer pairs=64 ", "mode=capture pairs=64 ", "simplevqa-sampling=fixed",
+                              "sample metric=simplevqa side=left index=0 pts-us=0 ",
+                              "sample metric=simplevqa side=right index=32 pts-us=1280000 ",
+                              "basis=window pooling=mean-fp32 samples=2 excluded=0",
+                              " predictions=[0:", ",32:"}) {
+      if (output.find(token) == std::string::npos) {
+        std::fprintf(stderr, "FAIL missing SimpleVQA result %s\n", token);
+        exit_code = EXIT_FAILURE;
+      }
+    }
+  } else if (scenario == Scenario::HdrVmaf) {
     // Independent limited 420p10 reconstruction scored by the pinned
     // libvmaf CLI. A fresh one-frame flush differs from index zero.
     struct Expected {
@@ -3522,6 +3548,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s hdr-frame-metrics HLG PQ\n", argv0);
   std::fprintf(stderr, "  %s hdr-sequence-metrics HLG PQ\n", argv0);
   std::fprintf(stderr, "  %s hdr-vmaf REF TEST\n", argv0);
+  std::fprintf(stderr, "  %s simplevqa REF TEST\n", argv0);
   std::fprintf(stderr, "  %s high-dpi-input LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s still-seek LEFT RIGHT\n", argv0);
@@ -3582,6 +3609,9 @@ int main(int argc, char** argv) {
     }
     if (name == "hdr-sequence-metrics" && files.size() == 2) {
       return run_scenario(Scenario::HdrSequenceMetrics, files);
+    }
+    if (name == "simplevqa" && files.size() == 2) {
+      return run_scenario(Scenario::SimpleVqa, files);
     }
     if (name == "hdr-vmaf" && files.size() == 2) {
       return run_scenario(Scenario::HdrVmaf, files);

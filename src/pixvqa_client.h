@@ -82,6 +82,7 @@ struct Score {
   double raw{0};
   std::vector<Sample> samples;
   std::vector<FailedSample> failures;
+  bool windows{false};  // SimpleVQA regression trace, as opposed to a legacy pooled-only score.
   uint64_t excluded{0}, worst_index{0}, spatial_samples{0};
   double minimum{0}, qcs{0};
   bool minimum_perfect{false};
@@ -117,6 +118,8 @@ struct Result {
   std::string worker, protocol, version, build;
   bool qcs_enabled{false};
   std::string qcs_ranges;
+  std::string simple_sampling;  // fixed, native, legacy or empty if not requested
+  fipc::SimpleSchedule simple;
   std::string device;
   ModelInfo model, simple_model;
   VmafInfo vmaf;

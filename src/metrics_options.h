@@ -25,6 +25,7 @@ struct Options {
   Sides nr_sides{Sides::Both};
   double duration{10.0};
   double cvqa_interval{1.0};
+  std::string simple_step;  // Empty selects 32 on capable workers, native on legacy workers.
   bool qcs{true};
   Export export_format{Export::Off};
   std::map<std::string, std::pair<double, double>> ranges;

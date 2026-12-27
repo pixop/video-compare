@@ -57,12 +57,12 @@ shared by both files. `job_id` counts requests within a player session.
 
 | JSON | CSV `record` | Contents |
 |---|---|---|
-| `job` | `job` | Player version, mode, status, failure message, coverage, media clock, start position, source mapping, canvas, paired crop and CVQA schedule |
+| `job` | `job` | Player version, mode, status, failure message, coverage, media clock, start position, source mapping, canvas, paired crop, CVQA schedule and SimpleVQA schedule |
 | `options` | `options` | Selected presets and expanded metrics, requested device, threads, preload, duration, interval, NR sides, region, QCS settings and output format |
 | `worker` | `worker` | Protocol, build and worker version when connected |
 | `inputs.left`, `inputs.right` | `input` with `side` | Original source and dimensions, first key, transfer, color tags, depth, gain, reference levels, active picture and independent crop |
 | `models` keyed by metric | `model` with `metric` | Model identity, asset digests, device and conversion or inference details reported by the worker |
-| `timeline[]` | `pair` | One row per comparison position, including positions without a CVQA sample |
+| `timeline[]` | `pair` | One row per comparison position, including positions without a sampled score |
 | `summaries[]` | `summary` | One row per metric and side with score, pooling, sample counts, minimum, QCS and reasons |
 | `samples[]` | `sample` | Individual measurements or indexed failures, each with its original pair timing and keys |
 
@@ -125,8 +125,23 @@ minimum.
   indices are 4, 12, 20 and so on. The pooled `value` is calibrated once
   from the mean `raw` prediction. QCS uses the calibrated `value` of each
   individual midpoint on that side.
-* SimpleVQA has `kind=pooled-only` and a `spatial_samples` count. It
-  supplies no per-frame trace, minimum or QCS.
+* SimpleVQA has `kind=window` on current workers. Each `value` is the
+  actual regression prediction at the window's starting `index`.
+  `duration_us` still describes the starting pair. The summary records
+  the FP32 mean, sample count, earliest minimum and QCS over at least
+  two complete windows. A single estimate has no QCS. See the [SDR
+  example](PIXVQA_IPC.md#xpsnr-and-simplevqa) for a 64-frame comparison.
+
+For SimpleVQA read `job.simplevqa_sampling` and `job.simplevqa_step`.
+The default `fixed` mode uses steps of 32 frames at any rate.
+`simplevqa_window` is the motion input length, `simplevqa_intervals`
+counts complete steps and `simplevqa_tail_frames` counts remaining
+frames. In `native` mode a motion window may overlap another interval
+or extend into a partial tail. `simplevqa_spacing_s` is derived from
+the nominal clock. Read the timeline for exact timestamps.
+`options.simplevqa_step` is the requested setting, with `auto` indicating
+the default. Older workers use `legacy` with `kind=pooled-only` and a
+`spatial_samples` count. They provide no predictions, minimum or QCS.
 
 `options.qcs` is the configured preference. `qcs_enabled` records the
 sequence request sent to the worker. `qcs_ranges` contains any overrides

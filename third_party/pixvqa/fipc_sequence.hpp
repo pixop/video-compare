@@ -18,6 +18,7 @@ inline bool sequence_metric(const std::string& name) {
 using Bounds = std::pair<double, double>;
 
 inline Bounds default_bounds(const std::string& metric) {
+  if (metric == "simplevqa") return {1, 5};
   if (metric == "cvqa-hdr-nr") return {0, 10};
   if (metric == "vmaf") return {70, 100};
   if (metric == "psnr" || metric == "pu21-psnr" || metric == "xpsnr") return {30, 50};
@@ -52,6 +53,19 @@ struct Rate {
     if (!num || first == INT64_MIN || pts == INT64_MIN || pts < first) return false;
     const auto elapsed = static_cast<uint64_t>(pts) - static_cast<uint64_t>(first);
     return std::abs(static_cast<double>(elapsed) - seconds(index) * 1000000.0) <= tick_us + 1;
+  }
+};
+
+// The standard adapter uses one interval per rounded second. The short
+// comparison mode uses complete, non-overlapping SlowFast inputs.
+constexpr uint64_t simple_window = 32;
+struct SimpleSchedule {
+  bool fixed = false;
+  uint64_t step = 0;
+  uint64_t minimum() const { return fixed ? 1 : 8; }
+
+  static SimpleSchedule make(Rate rate, bool fixed) {
+    return {fixed, fixed ? simple_window : rate.interval(1)};
   }
 };
 

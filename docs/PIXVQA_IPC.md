@@ -167,10 +167,11 @@ the first occurrence of the lowest value.
 | SSIM, MS-SSIM and PU21 variants | 0.8 to 1 | Average the per-pair similarities. |
 | VMAF | 70 to 100 | Average per-pair scores after the final motion features are available. |
 | XPSNR | 30 to 50 dB | Pool distortion with PixVQA's XPSNR meter. The per-pair average feeds QCS. |
+| SimpleVQA | 1 to 5 | Average the FP32 window predictions. Calculate QCS separately for each side. |
 | CVQA-HDR-NR | 0 to 10 | Average raw FP32 outputs, then apply the model calibration once per visual side. Calculate QCS separately on that side's individually calibrated midpoint scores. |
 
 The bounds apply only to QCS. No sequence score is clipped. Use
-`--metrics-options qcs=off` for pooled scores alone. A regular clock and
+`--metrics-options qcs=off` to retain predictions and omit QCS. A regular clock and
 at least two valid observations are required for QCS. Independent native
 scores remain available on irregular or unknown clocks. Failed samples
 are counted in `excluded`. A missing or inconsistent CVQA sample
@@ -238,22 +239,72 @@ backend's signed history. HLG and PQ stay in their own signal domains.
 XPSNR uses first-order differences below 32 integer fps and second-order
 differences from 32 fps. Mixed HLG/PQ pairs can use VMAF and PU21.
 
-For an SDR encode on the right, use **Alt+M** with
+For a short SDR comparison, put the reference on the left and the encode
+on the right. With a configured PixVQA worker, run
 
 ```sh
-video-compare --metrics simplevqa,xpsnr \
-  --metrics-options nr-sides=right:duration=10:device=cpu reference.mp4 encode.mp4
+video-compare -f 64 -a on --metrics vmaf,nr \
+  --metrics-options roi=full:cvqa-interval=0.25:duration=3:export=both \
+  reference.mp4 encode.mp4
 ```
+
+Press **Ctrl+M** once the first 64 synchronized pairs are looping. This
+scores VMAF on the pair, plus CompressedVQA-HDR (CVQA-HDR-NR) and
+SimpleVQA independently on each side. At 30 fps that gives 64 VMAF
+measurements, eight CVQA midpoints per side and two SimpleVQA windows
+per side. VMAF needs a supported crop. For SimpleVQA alone, choose
+`--metrics simplevqa`. Use `nr-sides=right` to score just the encode.
+
+To stream beyond the buffer, omit `-a on` and press **Alt+M** during
+forward playback. The example captures three seconds. A capture has the
+same sampling rules as a buffer. Use the same starting pair and pair
+count to compare modes. Press **M** for frame metrics only.
 
 Configure `[simplevqa]` in PixVQA's learned-metric config with the Python
 interpreter, pinned SimpleVQA checkout, checkpoint and locally cached
-SlowFast weights. The worker consumes the comparison pictures directly.
-It samples one 448×448 spatial input every rounded frame-rate interval
-and uses a 32-frame motion window at the same start. The minimum is eight
-complete intervals per selected SDR side, typically eight seconds.
-At 30 fps that means 240 pairs. A short job reports available and required
-duration. Motion windows that run past the end repeat the last real
-picture. SimpleVQA produces one pooled score per side and has no QCS. Other metrics in the same job retain their own QCS.
+SlowFast weights. The model uses SDR comparison pictures. Each prediction
+combines one 448×448 spatial input at the window start and motion features
+from 32 consecutive pictures.
+
+| Available pairs | Default SimpleVQA result per selected side |
+|---|---|
+| 1–31 | Unavailable. Other eligible metrics still run. |
+| 32–63 | One local estimate at index 0. QCS needs a second window. |
+| 64–95 | Two predictions at 0 and 32, their mean, minimum and QCS. |
+| 96 and above | One prediction per complete 32-frame window. |
+
+The default `simplevqa-step=32` starts at the first pair of each request.
+Changing the frame rate changes the time covered by a window. An
+incomplete tail contributes no prediction. For example, a 50-frame
+buffer uses frames 0–31 and leaves 18 frames unused. The player
+reports the step and tail. For two to eight predictions, the console
+also shows each start frame and score, e.g.
+`predictions=[0:3.28790045,32:3.35065985]`. Use `-v` or
+[export](PIXVQA_EXPORT.md) for the full series with timestamps at any
+length. The same 32 inputs use the same regression batch size even when
+later windows are present.
+
+For the original file-adapter cadence use
+`--metrics-options simplevqa-step=native`. It requires eight complete
+rounded-fps intervals, normally about eight seconds. Motion windows
+overlap below 32 fps and leave gaps above 32 fps. At the end, a short
+motion window repeats the last real picture. The model still only scores
+complete spatial intervals. Earlier workers without SimpleVQA in their
+QCS capability list retain this original pooled-only behavior. Explicit
+`simplevqa-step=32` or SimpleVQA QCS bounds require a current worker.
+
+Use 64 frames for a quick local check. For a close decision, repeat on
+another section or try `-f 128`. Keep the start frame, frame rate and
+input conversion the same across encodes. On 29 scene/rate pairs at
+1080p, the first 64 frames gave the lower x264 CRF a higher SimpleVQA
+score in 28 cases for CRF 16 vs 35, and 20 cases for CRF 24 vs 26.
+A short sample can miss a scene change or a brief defect.
+
+The default 1–5 QCS bounds are a configurable working range without
+model-specific calibration. When every prediction falls inside those
+bounds, QCS is a linear rescaling of the average. Review the minimum
+and start index for dips, or use a consistent target range such as
+`--qcs-range simplevqa=3:4`. Each metric has its own QCS scale.
 
 ## Current scope
 
@@ -267,7 +318,7 @@ for native RGB24 and RGB48LE and 3.0 for SDR RGB24. The FIPC/2 experiments are i
 | `psnr,ssim,msssim` | Converted comparison pixels with matching transfers and primaries. SDR/SDR, PQ/PQ and HLG/HLG are supported. |
 | `vmaf` | Automatic SDR or HDR model for exact 1080p or 2160p pairs at a known rate. |
 | `xpsnr` | Sequence only, matching transfers and primaries. |
-| `simplevqa` | One pooled result per eligible SDR side, sequence only. |
+| `simplevqa` | SDR sequences. One prediction per complete 32-frame window by default, plus the mean and eligible QCS. |
 | `nr` | CVQA-HDR-NR, plus SimpleVQA on SDR/SDR sequences. |
 | `cvqa-hdr-nr` | One independent frame estimate or pooled sequence per selected visual side. SDR, native PQ and HLG rendered to PQ are supported. |
 | `pu21` | All three full-resolution display-light scores for PQ and HLG, including PQ/HLG comparisons. |
@@ -324,6 +375,7 @@ a mixed pair. `--libvmaf-options` controls the built-in FFmpeg filter.
 | `roi` | `auto` | `auto` and `visible` compare the visible overlap. `full` uses the complete comparison area. NR uses each full active picture except with `visible`. All exclude known native-fit padding. |
 | `preload` | `off` | `on` starts the worker after the first synchronized pair and warms selected learned models on eligible inputs. |
 | `duration`, `cvqa-interval` | `10`, `1` | Requested media duration for **Alt+M** and CVQA interval for both sequence modes, in positive finite seconds. |
+| `simplevqa-step` | `32` | `32` for non-overlapping windows or `native` for one window per rounded second. |
 | `nr-sides` | `both` | Select `both`, `left` or `right` in visual order for no-reference scoring. |
 | `qcs` | `on` | Enable or disable consistency reporting for eligible sequences. |
 | `export` | `off` | Save `csv`, `json` or `both` for PixVQA jobs in the current working directory. |
@@ -332,8 +384,8 @@ Preferences in `video-compare.opt` come first, followed by explicit
 `-o/--options-file` profiles in order, then command-line arguments. Later
 lists replace earlier lists. Later settings and ranges override by key.
 Contradictory assignments in one value are errors. Bounds must be finite,
-strictly increasing and for selected QCS-eligible metrics. `simplevqa`
-has no per-sample QCS range. Explicit ranges conflict with `qcs=off`.
+strictly increasing and for selected QCS-eligible metrics. Explicit ranges
+conflict with `qcs=off`.
 
 Only the command line or an explicitly chosen profile may supply
 `--pixvqa` or enable exports. An automatic profile may specify `export=off`.
@@ -425,7 +477,13 @@ make bench-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
 # With both VMAF and CVQA available
 make check-pixvqa-exports PIXVQA_BIN=/path/to/pixvqa
 make check-pixvqa-exports-uhd PIXVQA_BIN=/path/to/pixvqa
+# With both learned models and VMAF
+make check-pixvqa-simplevqa PIXVQA_BIN=/path/to/pixvqa
 ```
+
+The SimpleVQA target compares the CSV and JSON files for a 64-pair
+1080p25 SDR buffer and a 2.56-second capture. It checks VMAF, CVQA,
+two SimpleVQA predictions per side and custom 3–4 QCS bounds.
 
 Use `make check-metrics-exports` for the Python 3 standard-library
 round-trip and publication tests included in `make check`. The two

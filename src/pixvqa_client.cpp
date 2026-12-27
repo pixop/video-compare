@@ -5,6 +5,7 @@
 #include <cmath>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <SDL3/SDL_cpuinfo.h>
 #include <utility>
@@ -203,6 +204,14 @@ class Session {
     if (wants_simple) {
       consume(plan.native, simple);
       plan.simple_sides = sides;
+      // The SimpleVQA QCS capability also negotiates the trace when the
+      // caller has disabled QCS. Old workers only understand POOLED.
+      plan.trace_simple = contains(qcs_, simple);
+      require(plan.trace_simple || (options_.simple_step != "32" && !options_.ranges.count(simple)),
+              "SimpleVQA windows or QCS ranges require an updated PixVQA worker");
+      result.simple = fipc::SimpleSchedule::make(ctx.rate, plan.trace_simple && options_.simple_step != "native");
+      result.simple_sampling = !plan.trace_simple ? "legacy" : result.simple.fixed ? "fixed" : "native";
+      if (plan.trace_simple) fields.emplace_back("simple-step", result.simple.fixed ? "32" : "native");
     }
     if (nr || sequence) fields.emplace_back("nr-sides", Plan::side_list(sides));
     if (plan.deferred) fields.emplace_back("deferred", "on");
@@ -213,8 +222,7 @@ class Session {
           ranges.push_back(range.first + ":" + fipc::decimal(range.second.first) + ":" + fipc::decimal(range.second.second));
         }
       }
-      // A single pooled SimpleVQA scalar has no temporal QCS.
-      result.qcs_enabled = options_.qcs && !(selection.size() == 1 && selection.front() == simple);
+      result.qcs_enabled = options_.qcs && (plan.trace_simple || selection.size() != 1 || selection.front() != simple);
       if (!ranges.empty()) result.qcs_ranges = fipc::join(ranges);
       fields.insert(fields.end(), {{"qcs", result.qcs_enabled ? "on" : "off"}, {"ranges", ranges.empty() ? "none" : result.qcs_ranges},
                                    {"tick-us", to_string(ctx.rate.tick_us)}, {"cvqa-interval", fipc::decimal(options_.cvqa_interval)}});
@@ -236,6 +244,7 @@ class Session {
           auto& score = result.scores.back();
           score.name = metric;
           score.side = side;
+          score.windows = metric == simple && plan.trace_simple;
         }
       }
     }
@@ -275,8 +284,12 @@ class Session {
       }
       if (sequence) {
         for (size_t i = first_accepted; i < result.scores.size(); ++i) {
-          const auto reply = read(id, Clock::now() + timeouts_.inference);
           auto& score = result.scores[i];
+          if (score.windows) {
+            simple_trace(id, score, plan, result);
+            continue;
+          }
+          const auto reply = read(id, Clock::now() + timeouts_.inference);
           if (score.name == simple) pooled(reply, score, plan, result);
           else summary(reply, score, plan, result.timeline.size());
         }
@@ -291,6 +304,7 @@ class Session {
  private:
   struct Plan {
     bool nr{false}, partial{false}, sequence{false}, deferred{false}, simple_requested{false}, exporting{false};
+    bool trace_simple{false};
     fipc::Schedule schedule;
     std::vector<std::string> native, sides, simple_sides;
     fipc::Rect left, right;
@@ -388,6 +402,48 @@ class Session {
     }
   }
 
+  void simple_trace(const std::string& id, Score& score, Plan& plan, Result& result) {
+    // At END the worker flushes one entire side before the next. The
+    // window is anchored at the spatial frame, including after a swap.
+    const auto step = result.simple.step;
+    const auto frames = result.timeline.size();
+    score.spatial_samples = frames / step;
+    for (uint64_t i = 0; i < score.spatial_samples; ++i) {
+      const auto reply = read(id, Clock::now() + (i ? timeouts_.transfer : timeouts_.inference));
+      const auto index = i * step;
+      require(reply.get("metric") == simple && reply.get("side") == score.side && reply.integer("index") == index,
+              "wrong SimpleVQA prediction");
+      Score window;
+      window.name = simple;
+      window.side = score.side;
+      if (reply.op == "ERROR") {
+        reply.check("ERROR", {"id", "index", "metric", "side", "reason"});
+        window.unavailable = reply.get("reason");
+      } else {
+        reply.check("SCORE", {"id", "index", "metric", "side", "value"});
+        window.value = parse_strict_double(reply.get("value"));
+      }
+      record_score(result, plan, index, std::move(window));
+    }
+    const auto reply = read(id, Clock::now() + timeouts_.inference);
+    memory(reply, result.simple_model);
+    summary(reply, score, plan, frames);
+    if (!score.unavailable.empty()) {
+      require(score.samples.empty(), "partial SimpleVQA regression trace");
+      return;
+    }
+    require(!score.excluded && score.samples.size() >= result.simple.minimum(), "incomplete SimpleVQA windows");
+    double total = 0, magnitude = 0;
+    for (const auto& sample : score.samples) {
+      total += sample.value;
+      magnitude += std::abs(sample.value);
+    }
+    // torch.mean reduces in FP32, in an order specific to the device.
+    const double n = score.samples.size();
+    require(std::abs(score.value - total / n) <= 32 * std::numeric_limits<float>::epsilon() * std::max(1., magnitude / n),
+            "inconsistent SimpleVQA mean");
+  }
+
   static void pooled(const Record& reply, Score& score, Plan& plan, Result& result) {
     reply.check("POOLED", {"id", "metric", "side", "samples", "value", "reason", "rss", "allocated", "reserved"});
     require(reply.get("metric") == simple && reply.get("side") == score.side, "wrong pooled metric");
@@ -406,13 +462,15 @@ class Session {
   }
 
   void summary(const Record& reply, Score& score, Plan& plan, uint64_t frames) const {
+    const std::initializer_list<const char*> stats = {"rss", "allocated", "reserved"};
     reply.check("SUMMARY", {"id", "metric", "side", "samples", "excluded", "value", "raw", "reason",
-                            "minimum", "worst-index", "qcs", "qcs-reason", "lower", "upper"});
+                            "minimum", "worst-index", "qcs", "qcs-reason", "lower", "upper"},
+                score.windows ? stats : std::initializer_list<const char*>{});
     const bool nr = score.name == cvqa;
     const auto n = score.samples.size();
-    require(reply.get("metric") == score.name && reply.get("side") == (nr ? score.side : "pair"), "wrong summary metric");
+    require(reply.get("metric") == score.name && reply.get("side") == (score.side.empty() ? "pair" : score.side), "wrong summary metric");
     require(n == reply.integer("samples") && score.excluded == reply.integer("excluded") &&
-            n + score.excluded == (nr ? frames / plan.schedule.step : frames), "wrong summary counts");
+            n + score.excluded == (score.windows ? score.spatial_samples : nr ? frames / plan.schedule.step : frames), "wrong summary counts");
     const auto custom = options_.ranges.find(score.name);
     score.bounds = custom == options_.ranges.end() ? fipc::default_bounds(score.name) : custom->second;
     require(parse_strict_double(reply.get("lower")) == score.bounds.first &&
@@ -532,6 +590,7 @@ class Session {
         if ((plan.nr && skipped.name == cvqa) || (plan.simple_requested && skipped.name == simple)) {
           reply.check("SKIP", {"id", "metric", "side", "reason"});
           skipped.side = reply.get("side");
+          skipped.windows = skipped.name == simple && plan.trace_simple;
           deadline = Clock::now() + timeouts_.load;
           consume(skipped.name == cvqa ? plan.sides : plan.simple_sides, skipped.side);
         } else {
@@ -564,7 +623,9 @@ class Session {
       const std::initializer_list<const char*> extra = {"nr-sides", "left-region", "right-region"};
       const std::initializer_list<const char*> seq_extra = {"nr-sides", "left-region", "right-region", "cvqa-step"};
       const std::initializer_list<const char*> simple_extra = {"nr-sides", "left-region", "right-region", "cvqa-step", "simple-sides"};
-      reply.check("ACCEPT", {"id", "metrics", "device"}, plan.simple_requested ? simple_extra :
+      const std::initializer_list<const char*> trace_extra = {
+          "nr-sides", "left-region", "right-region", "cvqa-step", "simple-sides", "simple-step"};
+      reply.check("ACCEPT", {"id", "metrics", "device"}, plan.trace_simple ? trace_extra : plan.simple_requested ? simple_extra :
                   plan.sequence ? seq_extra : plan.nr ? extra : std::initializer_list<const char*>{});
       auto accepted = plan.native;
       if (!plan.sides.empty()) accepted.push_back(cvqa);
@@ -606,10 +667,13 @@ class Session {
         require(reply.integer("cvqa-step") == plan.schedule.step, "wrong sample interval");
       }
       if (plan.simple_requested) {
-        const auto step = result.context.rate.interval(1);
+        const auto step = result.simple.step;
+        if (plan.trace_simple) {
+          require(reply.integer("simple-step") == (plan.simple_sides.empty() ? 0 : step), "wrong SimpleVQA step");
+        }
         require(reply.get("simple-sides") == Plan::side_list(plan.simple_sides) &&
                 plan.simple_sides.empty() == result.simple_model.device.empty() &&
-                (plan.simple_sides.empty() || (step && step <= max_frames_ / 8)), "unexpected SimpleVQA plan");
+                (plan.simple_sides.empty() || (step && step <= max_frames_ / result.simple.minimum())), "unexpected SimpleVQA plan");
       }
       if (plan.nr || plan.sequence) {
         require(reply.get("nr-sides") == Plan::side_list(plan.sides) && plan.sides.empty() == result.model.device.empty(),
@@ -837,14 +901,14 @@ Client::~Client() {
 }
 
 const char* Score::kind(Mode mode) const {
-  if (name == "simplevqa") return "pooled-only";
+  if (name == "simplevqa") return windows ? "window" : "pooled-only";
   if (mode != Mode::Frame) return name == "cvqa-hdr-nr" ? "sampled" : "per-frame";
   return name == "cvqa-hdr-nr" || name == "vmaf" ? "single-frame-estimate" : "frame";
 }
 
 const char* Score::pooling() const {
   if (name == "cvqa-hdr-nr") return "calibrated-raw-mean";
-  if (name == "simplevqa") return "sequence-regression";
+  if (name == "simplevqa") return windows ? "mean-fp32" : "sequence-regression";
   if (name == "psnr" || name == "pu21-psnr") return "mean-mse";
   if (name == "xpsnr") return "pooled-distortion";
   return "mean";
@@ -856,7 +920,8 @@ const char* Result::status() const {
   for (const auto& score : scores) {
     usable |= score.unavailable.empty() || !score.samples.empty();
     partial |= !score.unavailable.empty() || score.excluded != 0 ||
-               (!score.qcs_unavailable.empty() && score.qcs_unavailable != "disabled");
+               (!score.qcs_unavailable.empty() && score.qcs_unavailable != "disabled" &&
+                !(score.windows && score.qcs_unavailable == "need-two-samples" && score.samples.size() == 1));
   }
   return !usable ? "unavailable" : partial ? "partial" : "complete";
 }

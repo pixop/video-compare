@@ -65,6 +65,14 @@ void describe_sequence(std::ostream& out, const pixvqa_ipc::Result& result, cons
   if (ctx.rate.num) out << ctx.rate.num << "/" << ctx.rate.den;
   else out << "unknown";
   if (!result.timeline.empty()) out << " start-us=" << time_text(result.timeline.front().pts) << " last-us=" << time_text(result.timeline.back().pts);
+  if (!result.simple_sampling.empty()) {
+    out << " simplevqa-sampling=" << result.simple_sampling << " window=" << fipc::simple_window;
+    const auto step = result.simple.step;
+    if (step) {
+      out << " step=" << step << " intervals=" << result.timeline.size() / step
+          << " tail-frames=" << result.timeline.size() % step;
+    }
+  }
   if (options.frame_nr()) {
     out << " cvqa-interval=" << options.cvqa_interval;
     const auto step = ctx.rate.interval(options.cvqa_interval);
@@ -89,6 +97,20 @@ void describe_consistency(std::ostream& out, const pixvqa_ipc::Result& result, c
     else out << " QCS=unavailable(" << score.qcs_unavailable << ")";
     out << " bounds=" << fipc::decimal(score.bounds.first) << ":" << fipc::decimal(score.bounds.second);
   }
+  if (score.windows && result.simple.fixed && score.qcs_unavailable == "need-two-samples") {
+    out << " (64 frames needed for QCS)";
+  }
+  // Keep the summary short even for long captures. The verbose trace
+  // and exports always contain the entire series with timestamps.
+  if (score.windows && score.samples.size() > 1 && score.samples.size() <= 8) {
+    out << " predictions=[";
+    for (size_t i = 0; i < score.samples.size(); ++i) {
+      const auto& sample = score.samples[i];
+      if (i) out << ",";
+      out << sample.index << ":" << sample.value;
+    }
+    out << "]";
+  }
   if (!verbose) return;
   for (const auto& sample : score.samples) {
     const auto& t = result.timeline.at(sample.index);
@@ -96,7 +118,7 @@ void describe_consistency(std::ostream& out, const pixvqa_ipc::Result& result, c
         << " index=" << sample.index << " pts-us=" << time_text(t.pts) << " duration-us=" << t.duration << " shift-us=" << t.shift
         << " left-key=" << FrameMetadata::make_frame_key(t.left_pts, t.left_generation)
         << " right-key=" << FrameMetadata::make_frame_key(t.right_pts, t.right_generation);
-    if (!score.side.empty()) out << " raw=" << fipc::decimal(sample.raw);
+    if (score.name == "cvqa-hdr-nr") out << " raw=" << fipc::decimal(sample.raw);
     out << " value=" << (sample.perfect ? "inf" : fipc::decimal(sample.value));
   }
 }
@@ -173,7 +195,7 @@ std::string report(const pixvqa_ipc::Result& result, const Options& options, boo
   describe_model(out, result.model, verbose);
   describe_model(out, result.simple_model, verbose, true);
   if (sequence) describe_sequence(out, result, options);
-  bool short_window = false, short_simple = false, cvqa_setup = false, simple_setup = false, full_roi = false;
+  bool short_window = false, short_simple = false, short_fixed = false, cvqa_setup = false, simple_setup = false, full_roi = false;
   for (const auto& score : result.scores) {
     out << (sequence ? "\n  " : " ") << score.name;
     if (!score.side.empty()) out << "[" << score.side << "]";
@@ -181,6 +203,7 @@ std::string report(const pixvqa_ipc::Result& result, const Options& options, boo
     if (!score.unavailable.empty()) {
       out << "unavailable(" << score.unavailable << ")";
       if (score.unavailable == "need-two-complete-intervals") short_window = true;
+      if (score.unavailable == "need-32-frames") short_fixed = true;
       if (score.unavailable == "need-eight-spatial-samples") short_simple = true;
       if (score.unavailable == "vmaf-needs-1080p-or-2160p" && options.roi != Region::Full) {
         const auto& a = result.left.active;
@@ -205,17 +228,23 @@ std::string report(const pixvqa_ipc::Result& result, const Options& options, boo
         if (picture.transfer == "hlg") out << "HLG → PQ, " << picture.peak << " nits";
         else out << (score.effective == "pq" ? "PQ" : "SDR");
         if (!verbose || picture.nr.str() != picture.active.str()) out << ", crop=" << picture.nr.str();
-        if (score.name == "simplevqa") out << ", spatial-samples=" << score.spatial_samples;
-        else if (verbose) out << ", raw=" << fipc::decimal(score.raw) << ", effective=" << score.effective;
+        if (score.name == "simplevqa") {
+          out << ", spatial-samples=" << score.spatial_samples;
+          if (score.windows && result.simple.fixed && score.spatial_samples == 1) out << ", single window";
+        } else if (verbose) {
+          out << ", raw=" << fipc::decimal(score.raw) << ", effective=" << score.effective;
+        }
         out << ")";
       }
     }
-    if (sequence && score.name != "simplevqa" && (score.unavailable.empty() || !score.qcs_unavailable.empty())) {
+    if (sequence && (score.name != "simplevqa" || score.windows) && (score.unavailable.empty() || !score.qcs_unavailable.empty())) {
       out << " basis=" << score.kind(ctx.mode) << " pooling=" << score.pooling();
       describe_consistency(out, result, score, verbose);
     }
   }
   if (full_roi) out << "\n  VMAF requires an exact 1920x1080 or 3840x2160 crop. Try --metrics-options roi=full.";
+  if (short_fixed) out << "\n  SimpleVQA needs 32 consecutive SDR frames. For QCS use at least 64.";
+  if (result.simple_sampling == "legacy") out << "\n  This PixVQA worker supports only native, pooled SimpleVQA. Update it for 32-frame windows and QCS.";
   if (short_simple && ctx.rate.interval(1)) {
     const auto step = ctx.rate.interval(1);
     out << "\n  SimpleVQA has " << result.timeline.size()/step << " of 8 complete spatial samples ("
@@ -602,6 +631,7 @@ void Jobs::poll() {
     const auto name = "PixVQA job " + std::to_string(result.id);
     std::string message;
     if (!result.export_error.empty()) message = name + " export failed. See console.";
+    else if (lacks("need-32-frames")) message = "SimpleVQA needs 32 frames. Use 64 for QCS.";
     else if (lacks("need-eight-spatial-samples")) message = "SimpleVQA needs eight samples. Try a longer Alt+M capture.";
     else if (lacks("need-two-complete-intervals")) message = "Need two CVQA intervals. Try a longer Alt+M capture.";
     else if (result.short_eof) message = name + " partial at EOF";

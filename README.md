@@ -188,10 +188,18 @@ estimate. Configure learned models and Python in PixVQA.
 With PixVQA selected, **Ctrl+M** scores the synchronized buffer and
 **Alt+M** captures ten seconds of media from the displayed pair. Repeat
 the shortcut to cancel. Both report sequence scores and eligible QCS.
-XPSNR and SDR SimpleVQA require a sequence. SimpleVQA needs eight complete
-spatial intervals and gives a pooled score without QCS. CVQA needs
-two complete intervals. At 30 fps use **Alt+M** or set
-`--metrics-options cvqa-interval=0.25` for a 50-frame buffer.
+XPSNR and SDR SimpleVQA require a sequence. Each complete 32-frame window
+gives one SimpleVQA prediction per selected SDR side. Use 64 frames for
+two predictions and QCS, or `simplevqa-step=native` for the original
+eight-interval minimum. CVQA needs two complete intervals.
+
+For a short [SDR benchmark](docs/PIXVQA_IPC.md#xpsnr-and-simplevqa), wait
+for the 64-frame loop and press **Ctrl+M**. This compares VMAF with
+both no-reference models and exports their predictions.
+
+    video-compare -f 64 -a on --metrics vmaf,nr --metrics-options roi=full:cvqa-interval=0.25:export=both reference.mp4 encode.mp4
+
+Other examples
 
     video-compare --metrics psnr,ssim,msssim reference.mp4 encode.mp4
     video-compare --hdr --metrics vmaf,pu21-psnr --metrics-options roi=full reference-hlg.mkv encode-pq.mkv

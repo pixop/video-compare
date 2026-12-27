@@ -243,6 +243,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
   const bool cvqa = std::find(selected.begin(), selected.end(), "cvqa-hdr-nr") != selected.end();
   const auto step = sequence && cvqa ? rate.interval(o.cvqa_interval) : 0;
   const size_t count = r.timeline.size();
+  const auto simple_step = r.simple.step;
   const string rendition = "right-" + to_string(ctx.right_index + 1);
   const string a = ctx.swapped ? rendition : "left", b = ctx.swapped ? "left" : rendition;
   const auto coverage = !r.error.empty() ? "failed" : !r.processed ? "unavailable" : r.short_eof ? "partial-eof" : "complete";
@@ -261,12 +262,18 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
       {"roi_x", paired ? Value(roi.x) : Value{}}, {"roi_y", paired ? Value(roi.y) : Value{}},
       {"roi_width", paired ? Value(roi.w) : Value{}}, {"roi_height", paired ? Value(roi.h) : Value{}},
       {"cvqa_step", step ? Value(step) : Value{}}, {"cvqa_spacing_s", step ? Value(rate.seconds(step)) : Value{}},
-      {"cvqa_intervals", step ? Value(count / step) : Value{}}, {"cvqa_tail_frames", step ? Value(count % step) : Value{}}
+      {"cvqa_intervals", step ? Value(count / step) : Value{}}, {"cvqa_tail_frames", step ? Value(count % step) : Value{}},
+      {"simplevqa_sampling", optional(r.simple_sampling)}, {"simplevqa_step", simple_step ? Value(simple_step) : Value{}},
+      {"simplevqa_window", simple_step ? Value(fipc::simple_window) : Value{}},
+      {"simplevqa_spacing_s", simple_step && rate.num ? Value(rate.seconds(simple_step)) : Value{}},
+      {"simplevqa_intervals", simple_step ? Value(count / simple_step) : Value{}},
+      {"simplevqa_tail_frames", simple_step ? Value(count % simple_step) : Value{}}
   });
   out.metadata("options", {
       {"selection", fipc::join(o.selections)}, {"metrics", fipc::join(selected)}, {"builtin_frame", o.builtin},
       {"device", o.device}, {"threads", o.threads}, {"preload", o.preload}, {"duration_s", o.duration},
-      {"cvqa_interval_s", o.cvqa_interval}, {"qcs", o.qcs}, {"qcs_enabled", r.qcs_enabled}, {"qcs_ranges", optional(r.qcs_ranges)},
+      {"cvqa_interval_s", o.cvqa_interval}, {"simplevqa_step", o.simple_step.empty() ? "auto" : o.simple_step},
+      {"qcs", o.qcs}, {"qcs_enabled", r.qcs_enabled}, {"qcs_ranges", optional(r.qcs_ranges)},
       {"roi", o.roi == Region::Full ? "full" : o.roi == Region::Visible ? "visible" : "auto"},
       {"nr_sides", o.nr_sides == Sides::Both ? "both" : o.nr_sides == Sides::Left ? "left" : "right"},
       {"export", o.export_format == Export::Json ? "json" : o.export_format == Export::Csv ? "csv" : "both"}
@@ -305,7 +312,8 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
   const bool sequence = r.context.mode != Mode::Frame;
   const bool simple = s.name == "simplevqa", cvqa = s.name == "cvqa-hdr-nr";
   const bool valid = s.unavailable.empty();
-  const bool trace = sequence && !simple;
+  const bool pooled_only = simple && !s.windows;
+  const bool trace = sequence && !pooled_only;
   const bool minimum = trace && !s.samples.empty();
   const bool qcs = trace && o.qcs && valid && s.qcs_unavailable.empty() && s.samples.size() >= 2;
   const auto qcs_status = !trace ? "not-applicable" : !o.qcs ? "disabled" : qcs ? "ok" : "unavailable";
@@ -318,8 +326,8 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
           {"status", value_status(s.perfect, s.unavailable)}, {"reason", optional(s.unavailable)},
           {"value", valid && !s.perfect ? Value(s.value) : Value{}}, {"raw", valid && cvqa ? Value(s.raw) : Value{}},
           {"device", evaluated ? optional(device) : Value{}}, {"effective_transfer", effective_transfer(r, s)},
-          {"pooling", sequence ? Value(s.pooling()) : Value{}}, {"samples", simple ? Value{} : Value(s.samples.size())},
-          {"excluded", simple ? Value{} : Value(s.excluded)}, {"spatial_samples", simple && evaluated ? Value(s.spatial_samples) : Value{}},
+          {"pooling", sequence ? Value(s.pooling()) : Value{}}, {"samples", pooled_only ? Value{} : Value(s.samples.size())},
+          {"excluded", pooled_only ? Value{} : Value(s.excluded)}, {"spatial_samples", simple && evaluated ? Value(s.spatial_samples) : Value{}},
           {"minimum_status", !trace ? "not-applicable" : !minimum ? "unavailable" : s.minimum_perfect ? "positive-infinity" : "ok"},
           {"minimum", minimum && !s.minimum_perfect ? Value(s.minimum) : Value{}},
           {"worst_index", minimum ? Value(s.worst_index) : Value{}},

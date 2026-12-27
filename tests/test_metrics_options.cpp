@@ -48,11 +48,15 @@ int main() {
   expect(parse({"simplevqa"}, {}, {}, {}).external(), "simplevqa without QCS ranges");
   expect(parse({"all,pu21"}, {}, {"xpsnr=20:45,pu21-psnr=30:50"}, {}).expand(true, true).size() == 9, "all preset");
   for (const char* value : {"", "auto,", ",auto", "psnr,,ssim", "unknown", "Auto", "builtin, vmaf"}) invalid({value});
-  for (const char* value : {"", "threads=257", "threads=-1", "threads=", "device=both", "qcs=1", "roi=left", "preload=auto",
+  const auto sv = parse({"simplevqa"}, {"simplevqa-step=native"}, {"simplevqa=2.5:4"}, {});
+  expect(sv.simple_step == "native" && sv.ranges.at("simplevqa").first == 2.5, "native step and SimpleVQA bounds");
+  expect(parse({"nr"}, {"simplevqa-step=32"}, {}, {}).simple_step == "32", "fixed SimpleVQA");
+  invalid({"cvqa-hdr-nr"}, {}, {"simplevqa=1:5"});
+  for (const char* value : {"", "simplevqa-step=16", "simplevqa-step=1.0", "threads=257", "threads=-1", "threads=", "device=both", "qcs=1", "roi=left", "preload=auto",
                             "device=cpu:device=cuda", "duration=NaN", "duration=0", "duration=1e999", "duration=inf", "duration=0x1",
                             "cvqa-interval=-1", "nr-sides=test", "duration=5:", "python=app", "qcs=on=off"}) invalid({"auto"}, {value});
   for (const char* value : {"", "vmaf=3:3", "psnr=3:1", "ssim=0:nan", "psnr=1:2:3", "psnr=1:", "psnr=:1",
-                            "ssim=-inf:1", "psnr=1:2,psnr=2:3", "simplevqa=5:10", "nr=1:2", "blah=0:1"}) invalid({"all"}, {}, {value});
+                            "ssim=-inf:1", "psnr=1:2,psnr=2:3", "simplevqa=5:5", "nr=1:2", "blah=0:1"}) invalid({"all"}, {}, {value});
   invalid({"psnr"}, {"qcs=off"}, {"psnr=0:1"});
   invalid({"psnr"}, {}, {"ssim=0:1"});
   invalid({}, {}, {}, {""});
