@@ -8,6 +8,12 @@
 
 namespace fipc {
 
+// MOS uses the source height supplied for this side, never the canvas or ROI.
+inline const char* cvqa_mos_method(uint64_t height) {
+  if (height == 1080 || height == 2160) return "anchor";
+  return height < 1080 || height > 2160 ? "extrapolated" : "interpolated";
+}
+
 // Returned in metric order at END after validating the complete timeline.
 inline bool deferred(const std::string& name) { return name == "vmaf" || name == "xpsnr"; }
 

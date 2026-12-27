@@ -33,10 +33,15 @@ extern "C" {
 #include <vector>
 
 #ifdef TEST_WRAP_SEEK
+namespace {
+Uint32 first_sdl_window_id();
+}
+
 // Capture the speed label actually sent to SDL_ttf, including after Tab.
 static std::atomic<int> seek_calls{0};
 static bool saw_seek_warning = false;
 static bool saw_capture_hint = false;
+static bool saw_mos_comparison = false;
 
 // Read the actual right-hand image immediately before SDL presents the HStack.
 static bool capture_pictures = false;
@@ -106,8 +111,17 @@ extern "C" SDL_Surface* __real_TTF_RenderText_Blended_Wrapped(TTF_Font*, const c
 extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended_Wrapped(TTF_Font* font, const char* text, size_t length, SDL_Color color, int width) {
   auto* surface = __real_TTF_RenderText_Blended_Wrapped(font, text, length, color, width);
   observe_hud_text(text);
-  if (std::strstr(text, "Space to play") && std::strstr(text, "Alt+M to cancel") && surface && surface->w <= width) {
-    saw_capture_hint = true;
+  const bool hint = std::strstr(text, "Space to play") && std::strstr(text, "Alt+M to cancel");
+  const bool comparison = std::strstr(text, "Left  CVQA est. MOS ") && std::strstr(text, "Right  CVQA est. MOS ") &&
+                          std::strstr(text, "  |  SimpleVQA ");
+  if (surface && (hint || comparison)) {
+    int window_width = 0, natural_width = 0, natural_height = 0;
+    if (SDL_GetWindowSizeInPixels(SDL_GetWindowFromID(first_sdl_window_id()), &window_width, nullptr) &&
+        TTF_GetStringSizeWrapped(font, text, length, 0, &natural_width, &natural_height) &&
+        surface->w <= window_width - 16 && (natural_width > window_width - 16 || surface->h == natural_height)) {
+      if (hint) saw_capture_hint = true;
+      if (comparison) saw_mos_comparison = true;
+    }
   }
   return surface;
 }
@@ -2242,12 +2256,18 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
                               "sample metric=simplevqa side=left index=0 pts-us=0 ",
                               "sample metric=simplevqa side=right index=32 pts-us=1280000 ",
                               "basis=window pooling=mean-fp32 samples=2 excluded=0",
-                              " predictions=[0:", ",32:"}) {
+                              " predictions=[0:", ",32:", " estimated-mos=", " mos-version="}) {
       if (output.find(token) == std::string::npos) {
         std::fprintf(stderr, "FAIL missing SimpleVQA result %s\n", token);
         exit_code = EXIT_FAILURE;
       }
     }
+#ifdef TEST_WRAP_SEEK
+    if (!saw_mos_comparison) {
+      std::fprintf(stderr, "FAIL missing or clipped CVQA MOS and SimpleVQA comparison\n");
+      exit_code = EXIT_FAILURE;
+    }
+#endif
   } else if (scenario == Scenario::HdrVmaf) {
     // Independent limited 420p10 reconstruction scored by the pinned
     // libvmaf CLI. A fresh one-frame flush differs from index zero.

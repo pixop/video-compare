@@ -75,6 +75,9 @@ def validate_trace(summaries, samples):
     assert all((s["metric"], s["side"]) in identities for s in samples)
     for s in summaries:
         rows = [r for r in samples if (r["metric"], r["side"]) == (s["metric"], s["side"])]
+        assert all(r.get("estimated_mos") in (None, "") for r in rows)
+        if s["metric"] != CVQA or s["kind"] != "sampled" or s["status"] != "ok":
+            assert s["estimated_mos"] in (None, "") and not s["mos_method"] and not s["mos_version"]
         valid = [r for r in rows if r["status"] != "unavailable"]
         indices = [int(r["index"]) for r in rows]
         assert indices == sorted(set(indices))
@@ -251,6 +254,15 @@ def offline(root, client):
     print("PASS report round-trip, mixed results, infinity, pooled-only, interruptions, I/O errors and collisions")
 
 
+def check_mos(report, summary):
+    height = report["inputs"][summary["side"]]["height"]
+    assert summary["mos_height"] == height
+    assert summary["mos_method"] == ("anchor" if height in (1080, 2160) else
+                                     "interpolated" if 1080 < height < 2160 else "extrapolated")
+    assert summary["mos_version"] and not summary["mos_reason"]
+    assert 1 <= summary["estimated_mos"] <= 5
+
+
 def jobs(folder):
     assert not list(folder.glob("*.part"))
     assert len(list(folder.glob("*.csv"))) == len(list(folder.glob("*.json"))) == 3
@@ -268,6 +280,7 @@ def jobs(folder):
             if job["mode"] == "frame":
                 assert s["kind"] == "single-frame-estimate" and not s["qcs"]
                 continue
+            check_mos(report, s)
             step = job["cvqa_step"]
             assert s["kind"] == "sampled" and s["samples"] == job["cvqa_intervals"] == job["pairs"] // step
             assert job["cvqa_tail_frames"] == job["pairs"] % step
@@ -354,11 +367,30 @@ def simplevqa(root, run):
             ("vmaf", "pair"), (CVQA, "left"), (CVQA, "right"), ("simplevqa", "left"), ("simplevqa", "right")}
         for s in report["summaries"]:
             assert s["status"] == s["qcs_status"] == "ok"
+            if s["metric"] == CVQA:
+                check_mos(report, s)
             if s["metric"] == "simplevqa":
                 assert (s["qcs_lower"], s["qcs_upper"]) == (3, 4)
                 windows = [r for r in report["samples"] if r["metric"] == "simplevqa" and r["side"] == s["side"]]
                 assert [(r["index"], r["pts_us"]) for r in windows] == [(0, 0), (32, 1280000)]
     print("PASS 64-frame SDR SimpleVQA windows, CVQA, VMAF and custom QCS in both modes")
+
+    # Different source heights on the same canvas. Both NR metrics should
+    # survive even when VMAF cannot score the selected geometry.
+    for height in (720, 1440):
+        subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", root / "sdr20.mp4",
+                        "-vf", f"scale=-2:{height}", "-c:v", "mpeg4", "-q:v", "8", "-threads", "4",
+                        "-color_primaries", "bt709", "-colorspace", "bt709", "-color_trc", "bt709",
+                        root / f"source{height}.mp4"], check=True)
+    mixed = run("mos", "simplevqa", "source720.mp4", "source1440.mp4")
+    buffer, capture = [read_pair(p) for p in sorted(mixed.glob("*.json"))]
+    for report in (buffer, capture):
+        results = {s["side"]: s for s in report["summaries"] if s["metric"] == CVQA}
+        for side, height in (("left", 720), ("right", 1440)):
+            assert results[side]["mos_height"] == height
+            check_mos(report, results[side])
+    assert buffer["summaries"] == capture["summaries"]
+    print("PASS independent 720p and 1440p CVQA MOS on a common canvas in both modes")
 
 
 def playback(root, app, windows=False):

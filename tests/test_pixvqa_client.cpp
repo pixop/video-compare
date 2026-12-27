@@ -66,6 +66,36 @@ int learned_worker(const string& mode) {
     const auto& sides = begin.get("nr-sides");
     loaded(id, "yes");
     if (mode == "nr-device") return 0;
+    if (mode.compare(0, 7, "nr-mos-") == 0) {
+      const bool legacy = mode == "nr-mos-old";
+      expect(legacy ? !begin.fields.count("mos-left-height") && !begin.fields.count("mos-right-height") :
+             begin.get("mos-left-height") == "720" && begin.get("mos-right-height") == "1440", "MOS negotiation");
+      emit("FIPC/3 ACCEPT" + id + " metrics=cvqa-hdr-nr device=none nr-sides=right"
+           " left-region=0:0:0:0 right-region=0:0:2:2 cvqa-step=1");
+      for (const string index : {"0", "1"}) {
+        const auto frame = fipc::parse(line());
+        expect(frame.integer("left-bytes") == 0 && frame.integer("right-bytes") == 12, "wrong MOS payload");
+        char pixels[12];
+        expect(bool(std::cin.read(pixels, sizeof(pixels))), "truncated MOS pixels");
+        emit("FIPC/3 SCORE" + id + " index=" + index + " metric=cvqa-hdr-nr side=right kind=sample"
+             " source=bt709 effective=bt709 raw=0.25 value=7.5" + memory);
+        emit("FIPC/3 ACK" + id + " index=" + index);
+      }
+      expect(line() == "FIPC/3 END" + id + " count=2", "incorrect MOS end");
+      string mos;
+      if (mode == "nr-mos-unavailable") {
+        mos = " estimated-mos=none mos-version=none mos-height=1440 mos-method=none mos-reason=calibration-unavailable";
+      } else if (!legacy && mode != "nr-mos-missing") {
+        mos = string(" estimated-mos=") + (mode == "nr-mos-range" ? "5.01" : "3.25") +
+              " mos-height=" + (mode == "nr-mos-height" ? "1080" : "1440") +
+              " mos-method=" + (mode == "nr-mos-method" ? "anchor" : "interpolated") +
+              " mos-version=fixture mos-reason=none";
+      }
+      emit("FIPC/3 SUMMARY" + id + " metric=cvqa-hdr-nr side=right samples=2 excluded=0 raw=0.25 value=7.5"
+           " reason=none minimum=7.5 worst-index=0 qcs=75 qcs-reason=none lower=0 upper=10" + mos);
+      emit("FIPC/3 DONE" + id + " count=2 span-us=80000 status=ok");
+      return 0;
+    }
     const auto left = sides == "right" ? "0:0:0:0" : begin.get("left-nr");
     const auto right = sides == "left" ? "0:0:0:0" : begin.get("right-nr");
     emit("FIPC/3 ACCEPT" + id + " metrics=cvqa-hdr-nr device=none nr-sides=" + sides +
@@ -189,13 +219,15 @@ int worker() {
   const bool deferred = mode.compare(0, 7, "seq-end") == 0;
   const bool sv = mode.compare(0, 3, "sv-") == 0;
   const bool vm = mode.compare(0, 3, "vm-") == 0;
-  std::ifstream fixture(deferred || sv || vm ? "tests/fixtures/fipc34.golden" : sequence ? "tests/fixtures/fipc33.golden" : learned || mode == "golden-nr" ? "tests/fixtures/fipc32.golden" :
+  const bool mos = mode.compare(0, 7, "nr-mos-") == 0;
+  std::ifstream fixture(deferred || sv || vm || mos ? "tests/fixtures/fipc34.golden" : sequence ? "tests/fixtures/fipc33.golden" : learned || mode == "golden-nr" ? "tests/fixtures/fipc32.golden" :
                         golden48 || mode == "preview" ? "tests/fixtures/fipc31.golden" : "tests/fixtures/fipc3.golden");
   expect(bool(fixture), "cannot open shared FIPC/3 fixture");
   string record;
   while (std::getline(fixture, record)) {
     if (!record.empty() && record.back() == '\r') record.pop_back();
     auto body = record.substr(2);
+    if (mode == "nr-mos-old") body.erase(body.find(",cvqa-mos"), string(",cvqa-mos").size());
     if (mode == "sv-ok" || mode == "sv-count") {
       // A 3.4 worker without the optional trace capability.
       body.erase(body.find(",simplevqa transfer="), string(",simplevqa").size());
@@ -556,6 +588,30 @@ void check_sequence(const string& path, bool real) {
            score.samples.front().index == 0 && score.samples.back().index == 1, "wrong deferred score");
   }
   if (!real) {
+    FrameMetadata::set_original_dimensions(a, 1280, 720);
+    FrameMetadata::set_original_dimensions(b, 2560, 1440);
+    for (const string mode : {"nr-mos-ok", "nr-mos-old", "nr-mos-unavailable", "nr-mos-height", "nr-mos-range",
+                              "nr-mos-method", "nr-mos-missing"}) {
+      scenario(mode.c_str());
+      Client client(metrics::parse({"cvqa-hdr-nr"}, {"nr-sides=right:cvqa-interval=0.04"}, {}, {path}));
+      expect(client.sequence({{a, b, 0, 40000, 0}, {a, b, 40000, 40000, 0}}, ctx, error), "MOS submission");
+      const auto result = wait_result(client);
+      if (mode != "nr-mos-ok" && mode != "nr-mos-old" && mode != "nr-mos-unavailable") {
+        expect(!result.error.empty() && result.scores.empty(), "invalid MOS accepted " + mode);
+        continue;
+      }
+      expect(result.error.empty() && result.scores.size() == 1, "failed MOS summary " + mode + " " + result.error);
+      const auto& score = result.scores.front();
+      expect(score.value == 7.5 && score.qcs == 75, "MOS changed the CVQA scale");
+      if (mode == "nr-mos-ok") {
+        expect(score.mos_height == 1440 && score.estimated_mos == 3.25 && score.mos_method == "interpolated" &&
+               score.mos_version == "fixture" && score.mos_unavailable.empty(), "lost MOS estimate");
+      } else {
+        expect(score.mos_method.empty() && score.mos_unavailable ==
+               (mode == "nr-mos-old" ? "worker-unsupported" : "calibration-unavailable"), "missing MOS diagnostic");
+      }
+    }
+    for (auto* frame : {a, b}) FrameMetadata::set_original_dimensions(frame, 2, 2);
     for (const string mode : {"sv-ok", "sv-count", "sv-trace", "sv-index", "sv-mean", "sv-step"}) {
       const bool trace = mode != "sv-ok" && mode != "sv-count";
       scenario(mode.c_str());

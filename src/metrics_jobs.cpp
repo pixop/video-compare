@@ -123,6 +123,27 @@ void describe_consistency(std::ostream& out, const pixvqa_ipc::Result& result, c
   }
 }
 
+// Keep the full scores and protocol diagnostics in the console. The
+// transient message pairs the two independent estimates in visual order.
+std::string mos_lines(const pixvqa_ipc::Result& result) {
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(2);
+  for (const auto& score : result.scores) {
+    if (score.mos_method.empty()) continue;
+    const bool left = score.side == "left";
+    out << (left ? "\nLeft" : "\nRight") << "  CVQA est. MOS " << score.estimated_mos
+        << " (" << score.mos_method << ", " << score.mos_height << "p";
+    if ((left ? result.left : result.right).transfer == "hlg") out << ", HLG → PQ";
+    out << ")";
+    for (const auto& other : result.scores) {
+      if (other.name == "simplevqa" && other.side == score.side && other.unavailable.empty()) {
+        out << "  |  SimpleVQA " << other.value;
+      }
+    }
+  }
+  return out.str();
+}
+
 std::string report(const pixvqa_ipc::Result& result, const Options& options, bool verbose) {
   const bool sequence = result.context.mode != pixvqa_ipc::Mode::Frame;
   const auto& ctx = result.context;
@@ -222,6 +243,12 @@ std::string report(const pixvqa_ipc::Result& result, const Options& options, boo
       if (sequence) out << fipc::decimal(score.value);
       else out << score.value;
       if (!sequence && score.name == "vmaf") out << " (single-frame estimate)";
+      if (!score.mos_method.empty()) {
+        out << " estimated-mos=" << fipc::decimal(score.estimated_mos) << " (" << score.mos_method << ", " << score.mos_height << "p)";
+        if (verbose) out << " mos-version=" << score.mos_version;
+      } else if (!score.mos_unavailable.empty()) {
+        out << " estimated-mos=unavailable(" << score.mos_unavailable << ")";
+      }
       if (!score.side.empty()) {
         const auto& picture = score.side == "left" ? result.left : result.right;
         out << (sequence ? " (pooled, " : " (single-frame estimate, ");
@@ -643,7 +670,7 @@ void Jobs::poll() {
       const auto format = config_.metrics.export_format;
       message += format == Export::Both ? " (CSV + JSON saved)" : format == Export::Csv ? " (CSV saved)" : " (JSON saved)";
     }
-    display_.set_pending_message(message);
+    display_.set_pending_message(message + mos_lines(result));
   }
   if (preloading_ && !pending_) progress("preparing worker");
   else if (pending_ && !discarded_ && context_.mode == Mode::Frame) progress("frame");

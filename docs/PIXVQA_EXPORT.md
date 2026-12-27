@@ -125,12 +125,29 @@ minimum.
   indices are 4, 12, 20 and so on. The pooled `value` is calibrated once
   from the mean `raw` prediction. QCS uses the calibrated `value` of each
   individual midpoint on that side.
+* A pooled CVQA summary also carries `estimated_mos` (1–5),
+  `mos_height` (that side's source height before canvas scaling),
+  `mos_method` (`anchor`, `interpolated` or `extrapolated`),
+  `mos_version` and `mos_reason`. At heights 1080 and 2160 the mapping
+  uses the original anchors. Other heights are experimental. The
+  effective transfer for rendered HLG is PQ. Read `inputs[side].transfer`
+  for the original signal. A failed pool or unavailable mapping leaves
+  the estimate null. A skipped metric keeps its own `reason`.
+  `worker-unsupported` means an older worker returned the CVQA score
+  alone. Older reports can omit these fields. The new CSV columns are
+  appended, with empty cells on unrelated rows.
 * SimpleVQA has `kind=window` on current workers. Each `value` is the
   actual regression prediction at the window's starting `index`.
   `duration_us` still describes the starting pair. The summary records
   the FP32 mean, sample count, earliest minimum and QCS over at least
   two complete windows. A single estimate has no QCS. See the [SDR
   example](PIXVQA_IPC.md#xpsnr-and-simplevqa) for a 64-frame comparison.
+
+For a [side-by-side comparison](PIXVQA_IPC.md#comparing-cvqa-estimated-mos-with-simplevqa),
+match successful summaries by `export_id` and visual `side`. Read
+`estimated_mos` from `cvqa-hdr-nr` and `value` from `simplevqa`.
+Both are model predictions with different scales and training.
+Keep using CVQA's original `value` for its QCS and quality thresholds.
 
 For SimpleVQA read `job.simplevqa_sampling` and `job.simplevqa_step`.
 The default `fixed` mode uses steps of 32 frames at any rate.

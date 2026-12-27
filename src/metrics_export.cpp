@@ -137,7 +137,8 @@ const char* const columns[] = {
     "metric", "side", "kind", "index", "pts_us", "duration_us", "shift_us", "left_pts_us", "right_pts_us",
     "left_key", "right_key", "status", "reason", "value", "raw", "device", "pooling", "effective_transfer",
     "samples", "excluded", "spatial_samples", "minimum_status", "minimum", "worst_index", "worst_pts_us",
-    "qcs_status", "qcs_reason", "qcs", "qcs_lower", "qcs_upper", "clamp", "field", "data"};
+    "qcs_status", "qcs_reason", "qcs", "qcs_lower", "qcs_upper", "clamp", "field", "data",
+    "estimated_mos", "mos_height", "mos_method", "mos_version", "mos_reason"};
 
 class Report {
  public:
@@ -325,6 +326,9 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
   return {{"metric", s.name}, {"side", s.side.empty() ? "pair" : s.side}, {"kind", s.kind(r.context.mode)},
           {"status", value_status(s.perfect, s.unavailable)}, {"reason", optional(s.unavailable)},
           {"value", valid && !s.perfect ? Value(s.value) : Value{}}, {"raw", valid && cvqa ? Value(s.raw) : Value{}},
+          {"estimated_mos", !s.mos_method.empty() ? Value(s.estimated_mos) : Value{}},
+          {"mos_height", s.mos_height ? Value(s.mos_height) : Value{}}, {"mos_method", optional(s.mos_method)},
+          {"mos_version", optional(s.mos_version)}, {"mos_reason", optional(s.mos_unavailable)},
           {"device", evaluated ? optional(device) : Value{}}, {"effective_transfer", effective_transfer(r, s)},
           {"pooling", sequence ? Value(s.pooling()) : Value{}}, {"samples", pooled_only ? Value{} : Value(s.samples.size())},
           {"excluded", pooled_only ? Value{} : Value(s.excluded)}, {"spatial_samples", simple && evaluated ? Value(s.spatial_samples) : Value{}},

@@ -152,6 +152,48 @@ early yields a partial capture. Both jobs have their own files. See the
 [report format and QCS example](PIXVQA_EXPORT.md) for parsing, missing
 values, file naming and failure handling.
 
+## Comparing CVQA estimated MOS with SimpleVQA
+
+With a current PixVQA worker, **Ctrl+M** and **Alt+M** automatically
+report `estimated-mos` beside each successful pooled CVQA result. Use
+`nr` for both no-reference models on SDR. For example, to compare the
+first two 32-frame SimpleVQA windows with CVQA on the same input frames, run
+
+```sh
+video-compare -f 64 -a on --metrics nr \
+  --metrics-options roi=full:cvqa-interval=0.25:export=both \
+  reference.mp4 encode.mp4
+```
+
+Press **Ctrl+M** when the first 64 pairs loop. The completion message
+pairs CVQA estimated MOS with the native SimpleVQA score for each visual
+side. Compare the same scene and starting frame across encodes. The
+scores have similar nominal 1–5 scales, with different training data
+and sampling. Their numeric gaps can vary with content and compression.
+Use each model's ranking separately. Use `--metrics vmaf,nr` to include
+VMAF at a supported size.
+
+For HDR, add `--hdr`. CVQA accepts PQ and HLG rendered to PQ.
+SimpleVQA requires SDR. The console records the HLG rendering conditions.
+The mapping runs once on the calibrated pool, even with `qcs=off`.
+The original CVQA score, midpoint scores, QCS and SimpleVQA predictions
+are unchanged. **M** gives a single-frame estimate without MOS.
+
+| Method | Source height before scaling to the comparison canvas |
+| --- | --- |
+| `anchor` | 1080 or 2160. Uses the existing PixVQA calibration. |
+| `interpolated` | Between 1080 and 2160. Uses log-height interpolation. |
+| `extrapolated` | Below 1080 or above 2160. Uses a bounded adjustment. |
+
+These are model estimates. The two extended methods are provisional.
+The height comes from each side after any input filters, independently
+of the visible crop and the other input's size. Scaling and cropping
+can still change the pixels scored by the model. Use `roi=full` for
+repeatable comparisons. A worker without the optional `cvqa-mos`
+capability reports the ordinary CVQA score and the player shows
+`estimated-mos=unavailable(worker-unsupported)`. Update both PixVQA
+and its Python adapter for this feature.
+
 ## How to read QCS
 
 QCS is a percentage over the observed score distribution. Each unrounded

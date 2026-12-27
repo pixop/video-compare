@@ -159,6 +159,7 @@ class Session {
     const auto selection = options_.expand(a.hdr() || b.hdr(), sequence);
     const bool wants_cvqa = independent_ && contains(selection, cvqa);
     const bool wants_simple = sequence && deferred_ && contains(selection, simple);
+    const bool wants_mos = sequence && wants_cvqa && contains(modes_, "cvqa-mos");
     const bool nr = wants_cvqa || wants_simple;
     require(!wide || extended_, "RGB48 requires a PixVQA worker with FIPC/3.1");
     require(extended_ || fipc::domain_error(a, b, "psnr").empty(), "different sample domains");
@@ -200,6 +201,12 @@ class Session {
     if (wants_cvqa) {
       consume(plan.native, cvqa);
       plan.sides = sides;
+      if (wants_mos) {
+        // Use the frozen pre-canvas heights in visual order, independent
+        // of the size of the selected ROI and the other source.
+        fields.emplace_back("mos-left-height", to_string(result.left_source.height));
+        fields.emplace_back("mos-right-height", to_string(result.right_source.height));
+      }
     }
     if (wants_simple) {
       consume(plan.native, simple);
@@ -244,6 +251,10 @@ class Session {
           auto& score = result.scores.back();
           score.name = metric;
           score.side = side;
+          if (metric == cvqa) {
+            if (wants_mos) score.mos_height = side == "left" ? result.left_source.height : result.right_source.height;
+            else score.mos_unavailable = "worker-unsupported";
+          }
           score.windows = metric == simple && plan.trace_simple;
         }
       }
@@ -461,11 +472,30 @@ class Session {
     }
   }
 
+  static void read_mos(const Record& reply, Score& score) {
+    const auto height = score.mos_height;
+    require(reply.integer("mos-height") == static_cast<uint64_t>(height), "wrong MOS source height");
+    const auto& why = reply.get("mos-reason");
+    if (why != "none") {
+      require(reply.get("estimated-mos") == "none" && reply.get("mos-method") == "none" &&
+              reply.get("mos-version") == "none" && why == (score.unavailable.empty() ? "calibration-unavailable" : score.unavailable),
+              "inconsistent MOS status");
+      score.mos_unavailable = why;
+      return;
+    }
+    score.estimated_mos = parse_strict_double(reply.get("estimated-mos"));
+    score.mos_method = reply.get("mos-method");
+    score.mos_version = reply.get("mos-version");
+    require(score.unavailable.empty() && score.estimated_mos >= 1 && score.estimated_mos <= 5 && score.mos_method == fipc::cvqa_mos_method(height) &&
+            score.mos_version != "none" && score.mos_version.size() <= 96, "invalid estimated MOS");
+  }
+
   void summary(const Record& reply, Score& score, Plan& plan, uint64_t frames) const {
     const std::initializer_list<const char*> stats = {"rss", "allocated", "reserved"};
+    const std::initializer_list<const char*> mos = {"estimated-mos", "mos-height", "mos-method", "mos-version", "mos-reason"};
     reply.check("SUMMARY", {"id", "metric", "side", "samples", "excluded", "value", "raw", "reason",
                             "minimum", "worst-index", "qcs", "qcs-reason", "lower", "upper"},
-                score.windows ? stats : std::initializer_list<const char*>{});
+                score.windows ? stats : score.mos_height ? mos : std::initializer_list<const char*>{});
     const bool nr = score.name == cvqa;
     const auto n = score.samples.size();
     require(reply.get("metric") == score.name && reply.get("side") == (score.side.empty() ? "pair" : score.side), "wrong summary metric");
@@ -507,6 +537,7 @@ class Session {
         require(std::abs(score.value - sum / n) < 1e-6, "inconsistent VMAF mean");
       }
     }
+    if (score.mos_height) read_mos(reply, score);
     const auto& why = reply.get("qcs-reason");
     if (why == "none") {
       require(options_.qcs && n >= 2 && score.unavailable.empty(), "unexpected QCS");

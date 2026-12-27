@@ -3137,7 +3137,10 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     } else {
       auto* font = large ? big_font_ : small_font_;
       if (!large) TTF_GetStringSizeWrapped(font, text, length, 0, &width, &height);
-      const int wrap = width > 0 && width < available ? width + 1 : available;
+      // A width close to the measured line length can wrap the last
+      // word before an explicit newline. Use newline-only wrapping when
+      // the measured lines already fit the window.
+      const int wrap = width > 0 && width <= available ? 0 : available;
       const auto alignment = TTF_GetFontWrapAlignment(font);
       TTF_SetFontWrapAlignment(font, TTF_HORIZONTAL_ALIGN_CENTER);
       surface = TTF_RenderText_Blended_Wrapped(font, text, length, overlay_colors_.text, wrap);

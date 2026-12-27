@@ -80,6 +80,11 @@ struct Score {
   std::string clamp;
   std::string side, effective;
   double raw{0};
+  // Companion estimate for a pooled CVQA result. Zero height means the
+  // worker did not negotiate MOS. Never substitute this value for QCS.
+  int mos_height{0};
+  double estimated_mos{0};
+  std::string mos_method, mos_version, mos_unavailable;
   std::vector<Sample> samples;
   std::vector<FailedSample> failures;
   bool windows{false};  // SimpleVQA regression trace, as opposed to a legacy pooled-only score.
