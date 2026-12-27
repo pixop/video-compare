@@ -91,6 +91,32 @@ void sequence() {
   expect(metrics::console_report(result, options, false).find("QCS") == std::string::npos, "QCS disabled");
 }
 
+void perceptual() {
+  Result result;
+  result.scores = {{"cvvdp", 8.746}};
+  result.left.transfer = result.right.transfer = "hlg";
+  result.cvvdp_display = "standard_hdr_hlg";
+  metrics::Options options;
+  const auto text = metrics::console_report(result, options, false);
+  contains(text, "ColorVideoVDP(8.75 JOD)");
+  expect(text.find("PQ") == std::string::npos, "false HLG conversion");
+  const auto message = metrics::result_message(result, options);
+  contains(message, "ColorVideoVDP 8.75 JOD");
+  expect(message.find("estimate") == std::string::npos, "image score is a native prediction");
+  result.cvvdp_display = "standard_hdr_pq";
+  contains(metrics::console_report(result, options, false), "HLG → PQ");
+  result.context.mode = Mode::Capture;
+  result.timeline.resize(6);
+  result.scores = {{"hdr-chipqa", 115.838}};
+  result.scores.front().side = "left";
+  const auto pooled = metrics::console_report(result, options, false);
+  contains(pooled, "HDR-ChipQA(115.84) [experimental HLG]");
+  contains(metrics::result_message(result, options), "experimental HLG");
+  expect(pooled.find("QCS") == std::string::npos, "no artificial HDR-ChipQA samples");
+  result.cvvdp_model.unavailable = "missing-runtime";
+  contains(metrics::preload_message(result, false), "ColorVideoVDP");
+}
+
 void errors() {
   Result result;
   result.context.mode = Mode::Buffer;
@@ -120,6 +146,7 @@ int main() {
   try {
     frame();
     sequence();
+    perceptual();
     errors();
     std::cout << "PASS PixVQA console and display messages\n";
   } catch (const std::exception& e) {

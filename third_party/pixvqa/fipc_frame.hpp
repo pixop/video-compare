@@ -97,11 +97,27 @@ inline bool pu21(const std::string& metric) {
   return metric == "pu21-psnr" || metric == "pu21-ssim" || metric == "pu21-msssim";
 }
 
+// The standard HLG display defines its own peak and gamma. For custom
+// renderings, and for mixed HLG/PQ inputs, use a common PQ display instead.
+inline std::string cvvdp_display(const Picture& a, const Picture& b, const std::string& requested) {
+  if (a.hdr() != b.hdr()) return {};
+  if (!a.hdr()) {
+    if (requested == "auto") return "standard_fhd";
+    return requested == "standard_fhd" || requested == "standard_4k" ? requested : "";
+  }
+  const auto native_hlg = [](const Picture& p) {
+    return p.transfer == "hlg" && p.peak == 1000 && p.gamma > 1.199999 && p.gamma < 1.200001;
+  };
+  if (native_hlg(a) && native_hlg(b) && (requested == "auto" || requested == "standard_hdr_hlg"))
+    return "standard_hdr_hlg";
+  return requested == "auto" || requested == "standard_hdr_pq" ? "standard_hdr_pq" : "";
+}
+
 // Applies after the worker has checked the individual pictures.
 inline std::string domain_error(const Picture& a, const Picture& b, const std::string& metric) {
   if (a.hdr() != b.hdr()) return "mixed-sdr-hdr-use-builtin";
   // VMAF consumes PQ on both sides after HLG display conversion.
-  if (metric == "vmaf" && a.hdr()) return {};
+  if ((metric == "vmaf" || metric == "cvvdp") && a.hdr()) return {};
   if (pu21(metric)) return a.hdr() ? "" : "requires-hdr-pair";
   if (a.transfer != b.transfer || a.primaries != b.primaries) return "different-sample-domains";
   return {};

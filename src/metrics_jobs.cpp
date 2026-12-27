@@ -153,7 +153,7 @@ void Jobs::measure_frame(const AVFrame* left, const AVFrame* right, int64_t dura
                                  position ? position->duration : duration_us, position ? position->shift : 0};
   const auto selected = options.expand(config_.native_hdr, false);
   if (!selected.empty() && std::all_of(selected.begin(), selected.end(), [](const std::string& name) {
-        return name == "xpsnr" || name == "simplevqa";
+        return name == "xpsnr" || name == "simplevqa" || name == "hdr-chipqa";
       })) {
     report_problem("Use Ctrl+M for the buffer or Alt+M for a timed capture");
   } else {
@@ -436,7 +436,8 @@ void Jobs::poll() {
       }
       report_failure(result.error);
     } else if (!result.id) {
-      const bool unavailable = !result.model.unavailable.empty() || !result.simple_model.unavailable.empty();
+      const bool unavailable = !result.model.unavailable.empty() || !result.simple_model.unavailable.empty() ||
+                               !result.cvvdp_model.unavailable.empty();
       (unavailable ? std::cerr : std::cout) << preload_message(result, config_.verbose) << std::flush;
       if (!pending_) display_.set_pending_message(unavailable ? "Could not load a model. See console for details." : "PixVQA ready");
     } else {

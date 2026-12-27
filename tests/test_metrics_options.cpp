@@ -29,6 +29,10 @@ int main() {
   expect(parse({"vmaf"}, {"export=csv"}, {}, {}).export_format == Export::Csv, "CSV export");
   expect(parse({"nr"}, {"export=csv", "device=cpu:export=json"}, {}, {}).export_format == Export::Json, "JSON override");
   expect(parse({"auto"}, {"export=both", "export=off"}, {}, {}).export_format == Export::Off, "disable export");
+  expect(parse({"auto"}, {"vmaf-distance=5h"}, {}, {}).vmaf_distance == "5h", "VMAF distance");
+  expect(parse({"vmaf"}, {"vmaf-distance=1.5h", "vmaf-distance=3h"}, {}, {}).vmaf_distance == "3h", "VMAF override");
+  invalid({"vmaf"}, {"vmaf-distance=2h"});
+  invalid({"psnr"}, {"vmaf-distance=3h"});
   invalid({"auto"}, {"export=on"});
   invalid({"auto"}, {"export=csv:export=json"});
   invalid({"builtin"}, {"export=both"});
@@ -46,7 +50,14 @@ int main() {
              opts.duration == 0.125 && opts.cvqa_interval == 2 && opts.nr_sides == metrics::Sides::Right, "settings precedence");
   expect(opts.ranges.at("psnr").first == 25 && opts.ranges.at("ssim").first == -1, "range precedence");
   expect(parse({"simplevqa"}, {}, {}, {}).external(), "simplevqa without QCS ranges");
-  expect(parse({"all,pu21"}, {}, {"xpsnr=20:45,pu21-psnr=30:50"}, {}).expand(true, true).size() == 9, "all preset");
+  expect(parse({"all,pu21"}, {}, {"xpsnr=20:45,pu21-psnr=30:50"}, {}).expand(true, true).size() == 11, "all preset");
+  const auto perceptual = parse({"cvvdp,hdr-chipqa"}, {"cvvdp-display=standard_hdr_pq"}, {"cvvdp=5:10"}, {});
+  expect(perceptual.sequence_nr() && !perceptual.frame_nr() && perceptual.cvvdp_display == "standard_hdr_pq", "perceptual metrics");
+  expect(parse({"all"}, {}, {}, {}).expand(false, true).size() == 9, "all SDR sequence metrics");
+  expect(parse({"nr"}, {}, {}, {}).expand(true, true) == Names{"cvqa-hdr-nr"}, "nr stays lightweight");
+  invalid({"cvvdp"}, {"cvvdp-display=pq"});
+  invalid({"auto"}, {"cvvdp-display=standard_fhd"});
+  invalid({"all"}, {}, {"hdr-chipqa=0:10"});
   for (const char* value : {"", "auto,", ",auto", "psnr,,ssim", "unknown", "Auto", "builtin, vmaf"}) invalid({value});
   const auto sv = parse({"simplevqa"}, {"simplevqa-step=native"}, {"simplevqa=2.5:4"}, {});
   expect(sv.simple_step == "native" && sv.ranges.at("simplevqa").first == 2.5, "native step and SimpleVQA bounds");

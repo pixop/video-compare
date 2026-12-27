@@ -150,6 +150,7 @@ enum class Scenario {
   HdrFrameMetrics,
   HdrSequenceMetrics,
   HdrVmaf,
+  HdrPerceptual,
   SimpleVqa,
   EventInjection,
   HighDpiInput,
@@ -279,6 +280,8 @@ const char* scenario_name(const Scenario scenario) {
       return "hdr-frame-metrics";
     case Scenario::HdrSequenceMetrics:
       return "hdr-sequence-metrics";
+    case Scenario::HdrPerceptual:
+      return "hdr-perceptual";
     case Scenario::HdrVmaf:
       return "hdr-vmaf";
     case Scenario::SimpleVqa:
@@ -383,7 +386,7 @@ bool vmaf_uhd() {
 
 int watchdog_ticks_for(const Scenario scenario) {
   if (scenario == Scenario::HdrSequenceMetrics) return std::getenv("PIXVQA_TEST_CVQA") ? 1550 : 160;
-  if (scenario == Scenario::SimpleVqa) return 2100;
+  if (scenario == Scenario::SimpleVqa || scenario == Scenario::HdrPerceptual) return 2100;
   if (scenario == Scenario::HdrVmaf) return std::getenv("PIXVQA_TEST_CVQA") ? 1900 : 600;
   if (scenario == Scenario::HdrFrameMetrics && std::getenv("PIXVQA_TEST_CVQA")) return 1250;
   // 100 ms per tick. Stress seeks serialize on drain/restart; 12 s is too tight.
@@ -1217,7 +1220,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   // immediately after this thread is launched; wait for first frames.
   sleep_ms(1000);
 
-  if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf || scenario == Scenario::SimpleVqa) {
+  if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual || scenario == Scenario::SimpleVqa) {
     auto browse = [](int offset) {
       for (int i = 0; i < std::abs(offset); ++i) {
         if (offset > 0) push_keydown(SDLK_A, SDL_SCANCODE_A, 0);
@@ -1231,7 +1234,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
         sleep_ms(20);
       }
     };
-    if (scenario == Scenario::HdrVmaf || scenario == Scenario::SimpleVqa) {
+    if (scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual || scenario == Scenario::SimpleVqa) {
       // Freeze the loop on its oldest frame. Both requests must see
       // the same window and M must use a separate flush for VMAF.
       const bool simple = scenario == Scenario::SimpleVqa;
@@ -1248,6 +1251,10 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_CTRL);
       wait_for(simple ? "PixVQA #1 " : "PixVQA #2 ");
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
+      if (scenario == Scenario::HdrPerceptual && std::getenv("PIXVQA_TEST_LIVE")) {
+        wait_for("Capture paused");
+        push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+      }
       wait_for(simple ? "PixVQA #2 " : "PixVQA #3 ");
     } else {
       // Stream from the oldest displayed position. Already buffered
@@ -2024,13 +2031,21 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     config.auto_loop_mode = Display::Loop::ForwardOnly;
     config.metrics = metrics::parse({"vmaf,nr"}, {"duration=2.56:cvqa-interval=0.25:threads=4:roi=full"},
                                     {"simplevqa=3:4"}, {worker});
-  } else if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf) {
+  } else if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual) {
     const auto* worker = std::getenv("PIXVQA_BIN");
     if (!worker) throw std::runtime_error("HDR sequence requires PIXVQA_BIN");
     config.native_hdr = config.use_10_bpc = config.verbose = true;
     config.hdr_output.mode = hdr_output::Mode::Sdr;
     config.left.tone_mapping_mode = config.right_videos.front().tone_mapping_mode = ToneMapping::Off;
-    if (scenario == Scenario::HdrVmaf) {
+    if (scenario == Scenario::HdrPerceptual) {
+      config.frame_buffer_size = 6;
+      config.auto_loop_mode = Display::Loop::ForwardOnly;
+      if (std::getenv("PIXVQA_TEST_HLG_600")) config.left.hdr.levels.hlg = hdr_color::HlgReference(600);
+      const auto* selection = std::getenv("PIXVQA_TEST_METRICS");
+      const auto* options = std::getenv("PIXVQA_TEST_SETTINGS");
+      config.metrics = metrics::parse({selection ? selection : "cvvdp"}, {"duration=0.2:threads=4:roi=full", options ? options : "device=auto"},
+                                      {"cvvdp=2:10"}, {worker});
+    } else if (scenario == Scenario::HdrVmaf) {
       config.frame_buffer_size = 6;
       config.auto_loop_mode = Display::Loop::ForwardOnly;
       // Exactly two pictures per CVQA interval at either rate.
@@ -2268,6 +2283,14 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       exit_code = EXIT_FAILURE;
     }
 #endif
+  } else if (scenario == Scenario::HdrPerceptual) {
+    for (const auto* token : {"PixVQA #1 ", "PixVQA #2 ", "PixVQA #3 ", "mode=buffer pairs=6 ", "mode=capture ",
+                             "cvvdp-display=standard_hdr_", "basis=jod-equivalent pooling=cvvdp-jod", "sample metric=cvvdp side=pair index=5 "}) {
+      if (output.find(token) == std::string::npos) {
+        std::fprintf(stderr, "FAIL missing ColorVideoVDP result %s\n", token);
+        exit_code = EXIT_FAILURE;
+      }
+    }
   } else if (scenario == Scenario::HdrVmaf) {
     // Independent limited 420p10 reconstruction scored by the pinned
     // libvmaf CLI. A fresh one-frame flush differs from index zero.
@@ -3568,6 +3591,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s frame-metrics LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s hdr-frame-metrics HLG PQ\n", argv0);
   std::fprintf(stderr, "  %s hdr-sequence-metrics HLG PQ\n", argv0);
+  std::fprintf(stderr, "  %s hdr-perceptual REF TEST\n", argv0);
   std::fprintf(stderr, "  %s hdr-vmaf REF TEST\n", argv0);
   std::fprintf(stderr, "  %s simplevqa REF TEST\n", argv0);
   std::fprintf(stderr, "  %s high-dpi-input LEFT RIGHT\n", argv0);
@@ -3633,6 +3657,9 @@ int main(int argc, char** argv) {
     }
     if (name == "simplevqa" && files.size() == 2) {
       return run_scenario(Scenario::SimpleVqa, files);
+    }
+    if (name == "hdr-perceptual" && files.size() == 2) {
+      return run_scenario(Scenario::HdrPerceptual, files);
     }
     if (name == "hdr-vmaf" && files.size() == 2) {
       return run_scenario(Scenario::HdrVmaf, files);

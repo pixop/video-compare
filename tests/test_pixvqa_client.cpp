@@ -180,8 +180,18 @@ int simple_worker(const string& mode) {
 }
 
 // Reject inconsistent model metadata before transferring any picture.
-int invalid_vmaf_worker(const string& mode) {
+int invalid_paired_model(const string& mode) {
   const auto begin = fipc::parse(line());
+  if (mode == "vm-display" || mode == "vm-no-display") {
+    expect(begin.get("metrics") == "cvvdp" && begin.get("cvvdp-display") == "auto", "missing display negotiation");
+    if (mode == "vm-display") {
+      // The submitted pair contains two default HLG pictures.
+      emit("FIPC/3 CVVDP id=1 display=standard_hdr_pq device=cpu warm=no fallback=none revision=" +
+           string(40, 'b') + " rss=1024 allocated=0 reserved=0");
+    }
+    emit("FIPC/3 ACCEPT id=1 metrics=cvvdp device=cpu");
+    return std::cin.get() == EOF ? 0 : 1;
+  }
   expect(begin.get("metrics") == "vmaf" && begin.get("deferred") == "on", "missing VMAF negotiation");
   const string color = "limited:bt2020:pq:bt2020nc";
   if (mode != "vm-missing") {
@@ -231,7 +241,10 @@ int worker() {
     if (mode == "nr-mos-old") body.erase(body.find(",cvqa-mos"), string(",cvqa-mos").size());
     if (mode == "sv-ok" || mode == "sv-count") {
       // A 3.4 worker without the optional trace capability.
-      body.erase(body.find(",simplevqa transfer="), string(",simplevqa").size());
+      body.erase(body.find(",simplevqa", body.find(" qcs=")), string(",simplevqa").size());
+    }
+    if (mode == "vm-old") {
+      for (const string token : {",vmaf-distance", ",cvvdp,hdr-chipqa", ",cvvdp"}) body.erase(body.find(token), token.size());
     }
     if (sequence && record[0] == '<') {
       const auto replace = [&](const string& from, const string& to) {
@@ -278,7 +291,8 @@ int worker() {
   if (golden) return 0;
   if (learned) return learned_worker(mode);
   if (sv) return simple_worker(mode);
-  if (vm) return invalid_vmaf_worker(mode);
+  if (mode == "vm-old") return 0;
+  if (vm) return invalid_paired_model(mode);
 
   int serial = 0;
   for (;;) {
@@ -763,6 +777,20 @@ void check_vmaf(const string& path, bool real) {
   const auto options = metrics::parse({"vmaf"}, {"threads=2:device=cuda"}, {}, {path});
   string error;
   if (!real) {
+    scenario("vm-old");
+    Client old(metrics::parse({"vmaf,cvvdp,hdr-chipqa"}, {"vmaf-distance=5h"}, {}, {path}));
+    expect(old.submit(frames[0], frames[1], ctx, error), "old worker submit");
+    const auto unavailable = wait_result(old);
+    expect(unavailable.error.empty() && unavailable.scores.size() == 3, "missing older worker result");
+    for (const auto& score : unavailable.scores)
+      expect(score.unavailable == "update-pixvqa", "older worker substituted another model");
+    for (const char* mode : {"vm-display", "vm-no-display"}) {
+      scenario(mode);
+      Client client(metrics::parse({"cvvdp"}, {"device=cpu"}, {}, {path}));
+      expect(client.submit(frames[0], frames[1], ctx, error), "ColorVideoVDP metadata test submit");
+      const auto reply = wait_result(client);
+      expect(reply.error.find("ColorVideoVDP") != string::npos && reply.scores.empty(), "invalid display accepted");
+    }
     for (const char* mode : {"vm-missing", "vm-sdr", "vm-color"}) {
       scenario(mode);
       Client client(options);
@@ -805,6 +833,13 @@ void check_vmaf(const string& path, bool real) {
                result.timeline.at(1).pts == 50333 && score.qcs_unavailable.empty() && score.bounds == fipc::Bounds{70, 100} &&
                std::abs(score.value - expected) < 1e-6, "wrong VMAF trace, clock or pool");
       }
+    }
+    if (expected >= 0) {
+      Client alternate(metrics::parse({"vmaf"}, {"threads=2:vmaf-distance=5h"}, {}, {path}));
+      ctx.mode = Mode::Frame;
+      expect(alternate.submit(frames[0], frames[1], ctx, error), "5H VMAF frame submit");
+      const auto frame = wait_result(alternate, 30000);
+      expect(frame.error.empty() && frame.vmaf.model == "hdr_vmaf_v1.1.8_5d0h", "wrong VMAF viewing distance");
     }
   }
   for (auto*& f : frames) av_frame_free(&f);

@@ -8,8 +8,8 @@ or score each video independently without a reference.
 
 Install [PixVQA](https://github.com/pixop/pixvqa) separately. Use a build with
 [frame worker support](PIXVQA_IPC.md#current-scope) and put `pixvqa` on your `PATH`, or pass the path to the
-executable with `--pixvqa /path/to/pixvqa`. For CVQA-HDR-NR and SimpleVQA, enable
-the optional learned models when you install PixVQA. Both can run on CPU.
+executable with `--pixvqa /path/to/pixvqa`. Enable the optional models you need
+when installing PixVQA. All four Python models can run on CPU.
 
 Try an SDR pair first. This example needs no learned models.
 
@@ -52,6 +52,19 @@ using each input's peak and system gamma. Preview exposure does not affect score
   sample intervals for a sequence score. The default is one second per
   interval. For short buffers, try
   `--metrics-options roi=full:cvqa-interval=0.25`.
+
+## Compare HDR at other sizes
+
+```sh
+video-compare --hdr --metrics cvvdp,hdr-chipqa \
+  --metrics-options roi=full:duration=2 reference.mkv encode.mkv
+```
+
+**M** gives a ColorVideoVDP image score in JOD. **Ctrl+M** and **Alt+M**
+use motion across the buffer or capture and also give one HDR-ChipQA score
+per side. HDR-ChipQA needs five frames and its HLG support is experimental.
+Use `--metrics cvvdp` for the pair alone. See [display selection and
+scoring](PIXVQA_IPC.md#colorvideovdp-and-hdr-chipqa).
 
 ## Score a short SDR clip
 

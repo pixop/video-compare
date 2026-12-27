@@ -15,7 +15,7 @@ inline const char* cvqa_mos_method(uint64_t height) {
 }
 
 // Returned in metric order at END after validating the complete timeline.
-inline bool deferred(const std::string& name) { return name == "vmaf" || name == "xpsnr"; }
+inline bool deferred(const std::string& name) { return name == "vmaf" || name == "xpsnr" || name == "cvvdp"; }
 
 inline bool sequence_metric(const std::string& name) {
   return deferred(name) || pu21(name) || name == "psnr" || name == "ssim" || name == "msssim" || name == "cvqa-hdr-nr";
@@ -25,7 +25,7 @@ using Bounds = std::pair<double, double>;
 
 inline Bounds default_bounds(const std::string& metric) {
   if (metric == "simplevqa") return {1, 5};
-  if (metric == "cvqa-hdr-nr") return {0, 10};
+  if (metric == "cvqa-hdr-nr" || metric == "cvvdp") return {0, 10};
   if (metric == "vmaf") return {70, 100};
   if (metric == "psnr" || metric == "pu21-psnr" || metric == "xpsnr") return {30, 50};
   return {0.8, 1};

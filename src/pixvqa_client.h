@@ -94,6 +94,7 @@ struct Score {
   fipc::Bounds bounds{};
   std::string qcs_unavailable, sample_error;
 
+  bool pooled_only() const { return name == "hdr-chipqa" || (name == "simplevqa" && !windows); }
   const char* kind(Mode mode) const;
   const char* pooling() const;
 };
@@ -126,7 +127,8 @@ struct Result {
   std::string simple_sampling;  // fixed, native, legacy or empty if not requested
   fipc::SimpleSchedule simple;
   std::string device;
-  ModelInfo model, simple_model;
+  ModelInfo model, simple_model, cvvdp_model, chip_model;
+  std::string cvvdp_display;
   VmafInfo vmaf;
   std::vector<Score> scores;
   std::vector<Timing> timeline;

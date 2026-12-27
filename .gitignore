@@ -50,6 +50,8 @@ licenses/FFMPEG-SOURCE.txt
 *.mov
 *.py
 !/tests/check_metrics_exports.py
+!/tests/check_perceptual.py
+/tests/__pycache__/
 *.csv
 *_metrics_*.part
 *.avi

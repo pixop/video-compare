@@ -96,6 +96,12 @@ text when comparing to JSON. Signed numeric columns retain their sign.
   shortened capture. Compare `requested_s` with `span_us`, including the
   last frame duration. `pairs` counts timeline entries. `submitted_pairs`
   and `processed_pairs` distinguish queued and acknowledged work.
+* `options.vmaf_distance` and `options.cvvdp_display` record the requested
+  settings, including `auto`. See `models.vmaf.id` and `models.cvvdp.display`
+  for the resolved choices. ColorVideoVDP also records the revision, device,
+  fallback and whether each side was converted from HLG to PQ.
+* `models.hdr-chipqa` records the extractor revision, scaler and SVR hashes,
+  and `experimental_hlg`. Check each side's `effective_transfer`.
 * For HDR VMAF check `models.vmaf.id`, `sha256`, `color_ref`, `color_dist`
   and the two `hlg_to_pq_*` flags. CVQA includes checkpoint and profile
   digests. Cross-check each input's original `transfer` with the score's
@@ -119,6 +125,12 @@ minimum.
 * For a sequence, VMAF reports the mean of per-frame scores. PSNR pools
   mean squared error before converting to decibels. See the [pooling
   rules](PIXVQA_IPC.md#how-to-read-qcs) for other paired metrics.
+* ColorVideoVDP reports JOD. Sequence samples have `kind=jod-equivalent`
+  and support QCS. The summary uses `pooling=cvvdp-jod` and comes from
+  the model's temporal pooling. Use the summary for the video score.
+* HDR-ChipQA has `kind=pooled-only` and `pooling=sequence-regression`.
+  It supplies one unbounded score for each accepted side, with no sample
+  rows, minimum or QCS.
 * CVQA reports `kind=sampled`. `cvqa_step` and `cvqa_spacing_s` describe
   the actual cadence. `cvqa_intervals` counts complete intervals and
   `cvqa_tail_frames` the unused tail. At 30 fps and `cvqa-interval=0.25`,

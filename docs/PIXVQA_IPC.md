@@ -194,6 +194,7 @@ of the first occurrence of the lowest value.
 |---|---|---|
 | PSNR, PU21-PSNR | 30 to 50 dB | Pool normalized mean squared errors, then convert to dB. A perfect pair contributes 100% to QCS. |
 | SSIM, MS-SSIM and PU21 variants | 0.8 to 1 | Average the per-pair similarities. |
+| ColorVideoVDP | 0 to 10 JOD | QCS uses the JOD-equivalent trace. The video score uses the model's own temporal pooling. |
 | VMAF | 70 to 100 | Average per-pair scores after the final motion features are available. |
 | XPSNR | 30 to 50 dB | Pool distortion with PixVQA's XPSNR meter. The per-pair average feeds QCS. |
 | SimpleVQA | 1 to 5 | Average the FP32 window predictions. Calculate QCS separately for each side. |
@@ -218,6 +219,48 @@ explicitly shorter interval. At 0.25 seconds the step is eight frames,
 giving 3.75 samples/s at indices 4, 12, 20, 28, 36 and 44 with a two-frame
 tail. The player never changes the interval automatically.
 
+## ColorVideoVDP and HDR-ChipQA
+
+```sh
+video-compare --hdr --metrics cvvdp,hdr-chipqa \
+  --metrics-options duration=2:roi=full:export=both \
+  --qcs-range cvvdp=2:10 reference.mkv test.mkv
+```
+
+**ColorVideoVDP** compares the visual right with the visual left. Higher
+JOD is better, with 10 for identical inputs. **M** uses the image model.
+**Ctrl+M** and **Alt+M** run a single video comparison over the selected
+pairs at the comparison rate. The trace shows each frame's distortion
+after temporal filtering, expressed in JOD. Averaging this trace does
+not reproduce the pooled video score. Use `-v` or export to inspect it.
+
+The `cvvdp-display=auto` setting uses the following PixVQA display models.
+
+| Comparison | Display | Signal sent to the model |
+|---|---|---|
+| Matching SDR | `standard_fhd` | Comparison RGB. Use `standard_4k` for the UHD viewing setup. |
+| HLG on both sides at the default 1,000 nits and gamma 1.2 | `standard_hdr_hlg` | Original HLG codes. The display model applies its own HLG rendering. |
+| PQ, mixed HLG/PQ, or custom HLG peak or gamma | `standard_hdr_pq` | Native PQ and any HLG rendered to PQ at each side's peak and gamma. |
+
+For a common PQ rendering across a benchmark, set
+`--metrics-options cvvdp-display=standard_hdr_pq`. This also works for
+two HLG inputs. An incompatible display skips ColorVideoVDP. The worker
+keeps HDR RGB at 16 bits per channel and uses the paired crop at its
+actual size. Both dimensions must be at least 16 pixels. The model
+runs on CUDA or CPU. Its temporal filter can use several GiB at 4K.
+
+**HDR-ChipQA** returns one raw regression score per selected side. Use
+`nr-sides` and `roi` as for CVQA. Choose at least five regularly spaced
+pairs and even dimensions of at least 52×52. The CPU extractor uses
+limited-range 4:2:0, BT.709 for SDR and BT.2020 for HDR. HLG uses
+the original HLG signal and is experimental. Scores can exceed 100.
+There is no per-frame prediction or QCS for this model.
+
+Both metrics require a worker that advertises them and the corresponding
+[PixVQA model setup](https://github.com/pixop/pixvqa/blob/main/docs/LEARNED_METRICS.md).
+The player uses the comparison frames in memory. Filters, cropping and
+RGB conversion can change the result relative to the original files.
+
 ## HDR and SDR VMAF
 
 Use **Ctrl+M** on a filled buffer or **Alt+M** for ten media seconds.
@@ -238,8 +281,14 @@ The worker never scales a crop to fit a model.
 
 | Effective input | Model family | Scoring geometry |
 |---|---|---|
-| Matching SDR | `vmaf_v1.0.16` | 1920×1080 at 3H or 3840×2160 at 1.5H |
+| Matching SDR | `vmaf_v1.0.16` | 1920×1080 at 3H or 5H, 3840×2160 at 1.5H or 3H |
 | BT.2020 PQ, including HLG rendered to PQ | `hdr_vmaf_v1.1.8` | Same two exact sizes |
+
+Viewing distance is measured in picture heights. The default is 3H at
+1080p and 1.5H at 2160p. Set `--metrics-options vmaf-distance=5h` for
+a more distant 1080p viewer or `vmaf-distance=3h` for the same relative
+distance at both sizes. Unsupported combinations skip VMAF. With 3H
+at 2160p, the model can return values up to 110.
 
 A comparison rate of 30 fps or less selects the standard model. Higher
 rates select HFR, using the rational rate before rounding. Unknown rates,
@@ -337,13 +386,16 @@ and start index for dips, or use a consistent target range such as
 
 Use a PixVQA executable that accepts `--frame-ipc-worker`. No-reference
 CVQA estimates require FIPC/3.2 or newer. Sequence jobs require at least
-3.3. VMAF, XPSNR and SimpleVQA require 3.4. The client also supports 3.1
+3.3. VMAF, XPSNR and SimpleVQA require 3.4. ColorVideoVDP, HDR-ChipQA
+and selectable VMAF distances are optional 3.4 capabilities. The client also supports 3.1
 for native RGB24 and RGB48LE and 3.0 for SDR RGB24. The FIPC/2 experiments are incompatible.
 
 | Selection | Inputs and measurement |
 |---|---|
 | `psnr,ssim,msssim` | Converted comparison pixels with matching transfers and primaries. SDR/SDR, PQ/PQ and HLG/HLG are supported. |
 | `vmaf` | Automatic SDR or HDR model for exact 1080p or 2160p pairs at a known rate. |
+| `cvvdp` | ColorVideoVDP for matched SDR or HDR pairs, including HLG/PQ. |
+| `hdr-chipqa` | Sequence only. One independent SDR, PQ or experimental HLG score per selected side. |
 | `xpsnr` | Sequence only, matching transfers and primaries. |
 | `simplevqa` | SDR sequences. One prediction per complete 32-frame window by default, plus the mean and eligible QCS. |
 | `nr` | CVQA-HDR-NR, plus SimpleVQA on SDR/SDR sequences. |
@@ -390,17 +442,20 @@ The `auto` preset requests `psnr,ssim,msssim,vmaf` for two SDR frames
 and `pu21-psnr,pu21-ssim,pu21-msssim,vmaf` for HDR. Selection follows
 the frames after filtering. Two SDR inputs still get SDR metrics with
 `--hdr` or `--10-bpc`. `auto` leaves learned models off. `all` includes
-sample and no-reference requests plus XPSNR in sequence modes. Use
+ColorVideoVDP, sample and no-reference scores, plus XPSNR and HDR-ChipQA
+in sequence modes. Use
 `cvqa-hdr-nr` to select CVQA alone, or `nr` to include SimpleVQA on SDR
 sequences. Select `simplevqa` explicitly to request it on the SDR side of
 a mixed pair. `--libvmaf-options` controls the built-in FFmpeg filter.
 
 | Setting | Default | Scope |
 |---|---|---|
-| `device` | `auto` | Learned models prefer CUDA and can fall back to CPU in `auto`. `cpu` forces CPU, `gpu` or `cuda` require an accelerator. `mps` is unqualified. In mixed jobs native scores stay on CPU. VMAF always uses CPU. Use `auto` or `cpu` for other native-only jobs. |
+| `device` | `auto` | Learned models prefer CUDA and can fall back to CPU in `auto`. `cpu` forces CPU, `gpu` or `cuda` require an accelerator. `mps` is unqualified. In mixed jobs native scores stay on CPU. VMAF and HDR-ChipQA always use CPU. Use `auto` or `cpu` for other native-only jobs. |
 | `threads` | `0` | Automatic up to four logical CPUs for RGB24 conversion and eight for RGB48LE. The temporal meters default to at most four. An explicit integer from 1 to 256 also sets the model's CPU thread budget. |
 | `roi` | `auto` | `auto` and `visible` compare the visible overlap. `full` uses the complete comparison area. NR uses each full active picture except with `visible`. All exclude known native-fit padding. |
-| `preload` | `off` | `on` starts the worker after the first synchronized pair and warms selected learned models on eligible inputs. |
+| `preload` | `off` | `on` starts the worker after the first synchronized pair and warms eligible CVQA, SimpleVQA and ColorVideoVDP models. HDR-ChipQA starts with each sequence. |
+| `cvvdp-display` | `auto` | [ColorVideoVDP display](#colorvideovdp-and-hdr-chipqa) for the comparison signal. |
+| `vmaf-distance` | `auto` | [VMAF viewing distance](#hdr-and-sdr-vmaf) in picture heights, `1.5h`, `3h` or `5h`. |
 | `duration`, `cvqa-interval` | `10`, `1` | Requested media duration for **Alt+M** and CVQA interval for both sequence modes, in positive finite seconds. |
 | `simplevqa-step` | `32` | `32` for non-overlapping windows or `native` for one window per rounded second. |
 | `nr-sides` | `both` | Select `both`, `left` or `right` in visual order for no-reference scoring. |
@@ -518,9 +573,21 @@ make bench-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
 # With both VMAF and CVQA available
 make check-pixvqa-exports PIXVQA_BIN=/path/to/pixvqa
 make check-pixvqa-exports-uhd PIXVQA_BIN=/path/to/pixvqa
-# With both learned models and VMAF
+# With SimpleVQA, CVQA and VMAF
 make check-pixvqa-simplevqa PIXVQA_BIN=/path/to/pixvqa
+# Use the Python environment with the pinned ColorVideoVDP package
+make check-pixvqa-perceptual PIXVQA_BIN=/path/to/pixvqa \
+  PIXVQA_TEST_PYTHON=/path/to/venv/bin/python PIXVQA_TEST_ARGS="--device cpu --chipqa"
 ```
+
+The perceptual test drives **M**, **Ctrl+M** and **Alt+M** on HLG and PQ
+motion clips, including both mixed orders and explicit PQ rendering.
+It compares the exports with an independent full-video prediction, checks
+QCS and continues a 12-pair capture beyond the six-pair buffer. Omit
+`--chipqa` to test ColorVideoVDP alone. Use `--device cuda` for CUDA.
+For the combined VMAF and ColorVideoVDP tests set `PIXVQA_TEST_ARGS`
+to `"--device cuda --vmaf hd"` (1080p30 at 5H) or
+`"--device cuda --vmaf uhd"` (2160p60 at 3H).
 
 The SimpleVQA target compares the CSV and JSON files for a 64-pair
 1080p25 SDR buffer and a 2.56-second capture. It checks VMAF, CVQA,

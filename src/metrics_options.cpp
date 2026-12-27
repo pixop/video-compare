@@ -7,7 +7,7 @@
 namespace metrics {
 namespace {
 
-const std::vector<std::string> named = {"psnr", "ssim", "msssim", "xpsnr", "pu21-psnr", "pu21-ssim", "pu21-msssim", "vmaf", "cvqa-hdr-nr", "simplevqa"};
+const std::vector<std::string> named = {"psnr", "ssim", "msssim", "xpsnr", "pu21-psnr", "pu21-ssim", "pu21-msssim", "vmaf", "cvvdp", "cvqa-hdr-nr", "simplevqa", "hdr-chipqa"};
 
 bool contains(const std::vector<std::string>& names, const std::string& value) {
   return std::find(names.begin(), names.end(), value) != names.end();
@@ -47,6 +47,10 @@ void set_option(Options& out, const std::string& key, const std::string& value) 
     (key == "duration" ? out.duration : out.cvqa_interval) = seconds;
   } else if (key == "threads" && value.find_first_not_of("0123456789") == std::string::npos && value.size() <= 3 && std::stoi(value) <= 256) {
     out.threads = std::stoi(value);
+  } else if (key == "cvvdp-display" && contains({"auto", "standard_fhd", "standard_4k", "standard_hdr_pq", "standard_hdr_hlg"}, value)) {
+    out.cvvdp_display = value;
+  } else if (key == "vmaf-distance" && contains({"auto", "1.5h", "3h", "5h"}, value)) {
+    out.vmaf_distance = value;
   } else if (key == "simplevqa-step" && (value == "32" || value == "native")) {
     out.simple_step = value;
   } else if (key == "device" && contains({"auto", "cpu", "gpu", "cuda", "mps"}, value)) {
@@ -80,9 +84,9 @@ the next 10 seconds. Press the same shortcut again to cancel.
   all       All applicable PixVQA metrics
 
   Individual metrics
-    psnr, ssim, msssim, vmaf, cvqa-hdr-nr
+    psnr, ssim, msssim, vmaf, cvvdp (ColorVideoVDP), cvqa-hdr-nr
     pu21-psnr, pu21-ssim, pu21-msssim
-    xpsnr, simplevqa (buffer or timed capture only)
+    xpsnr, simplevqa, hdr-chipqa (buffer or timed capture only)
 
 --metrics-options  Separate settings with a colon
   duration=10          Seconds to capture
@@ -90,6 +94,8 @@ the next 10 seconds. Press the same shortcut again to cancel.
                        Use 'visible' or 'full' to override both
   export=off           Save 'csv', 'json' or 'both' in the current directory
   nr-sides=both        Score 'left', 'right' or 'both' without a reference
+  cvvdp-display=auto   standard_fhd, standard_4k, standard_hdr_pq or standard_hdr_hlg
+  vmaf-distance=auto   Viewing distance in picture heights (1.5h, 3h or 5h)
   cvqa-interval=1      Seconds between samples (two intervals required)
   simplevqa-step=32    One score per 32 frames, or 'native' for original timing
   qcs=on               Set to 'off' to skip quality consistency scores
@@ -135,7 +141,7 @@ bool Options::frame_nr() const {
 
 bool Options::sequence_nr() const {
   const auto selected = expand(false, true);
-  return contains(selected, "simplevqa") || contains(selected, "cvqa-hdr-nr");
+  return contains(selected, "simplevqa") || contains(selected, "cvqa-hdr-nr") || contains(selected, "hdr-chipqa");
 }
 
 std::vector<std::string> Options::expand(bool hdr, bool sequence) const {
@@ -156,7 +162,13 @@ std::vector<std::string> Options::expand(bool hdr, bool sequence) const {
         add("pu21-msssim");
       }
       add("vmaf");
-      if (selection == "all" && sequence) add("xpsnr");
+      if (selection == "all") {
+        add("cvvdp");
+        if (sequence) {
+          add("xpsnr");
+          add("hdr-chipqa");
+        }
+      }
     }
     if (selection == "pu21") {
       add("pu21-psnr");
@@ -205,9 +217,14 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
   if (!ranges.empty() && !out.qcs) throw std::logic_error("--qcs-range conflicts with qcs=off");
   const auto sdr = out.expand(false, true);
   const auto hdr = out.expand(true, true);
+  if (out.cvvdp_display != "auto" && !contains(sdr, "cvvdp"))
+    throw std::logic_error("--metrics-options cvvdp-display requires ColorVideoVDP");
+  if (out.vmaf_distance != "auto" && !contains(sdr, "vmaf"))
+    throw std::logic_error("--metrics-options vmaf-distance requires VMAF");
   for (const auto& text : ranges) {
     for (const auto& pair : assignments("--qcs-range", text, ',')) {
       const auto& metric = pair.first;
+      if (metric == "hdr-chipqa") throw std::logic_error("HDR-ChipQA has no per-frame scores for QCS");
       if (!contains(sdr, metric) && !contains(hdr, metric)) {
         throw std::logic_error("--qcs-range requires a selected metric. Check '" + metric + "' with --metrics help.");
       }

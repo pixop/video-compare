@@ -239,7 +239,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
   const bool sequence = ctx.mode != Mode::Frame;
   const auto selected = o.expand(r.left.hdr() || r.right.hdr(), sequence);
   const bool paired = std::any_of(selected.begin(), selected.end(), [](const string& metric) {
-    return metric != "cvqa-hdr-nr" && metric != "simplevqa";
+    return metric != "cvqa-hdr-nr" && metric != "simplevqa" && metric != "hdr-chipqa";
   });
   const bool cvqa = std::find(selected.begin(), selected.end(), "cvqa-hdr-nr") != selected.end();
   const auto step = sequence && cvqa ? rate.interval(o.cvqa_interval) : 0;
@@ -273,6 +273,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
   out.metadata("options", {
       {"selection", fipc::join(o.selections)}, {"metrics", fipc::join(selected)}, {"builtin_frame", o.builtin},
       {"device", o.device}, {"threads", o.threads}, {"preload", o.preload}, {"duration_s", o.duration},
+      {"vmaf_distance", o.vmaf_distance}, {"cvvdp_display", o.cvvdp_display},
       {"cvqa_interval_s", o.cvqa_interval}, {"simplevqa_step", o.simple_step.empty() ? "auto" : o.simple_step},
       {"qcs", o.qcs}, {"qcs_enabled", r.qcs_enabled}, {"qcs_ranges", optional(r.qcs_ranges)},
       {"roi", o.roi == Region::Full ? "full" : o.roi == Region::Visible ? "visible" : "auto"},
@@ -292,6 +293,22 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
                           {"color_ref", v.color_ref}, {"color_dist", v.color_dist},
                           {"hlg_to_pq_ref", r.left.transfer == "hlg"}, {"hlg_to_pq_dist", r.right.transfer == "hlg"}}, "model");
   }
+  if (!r.cvvdp_display.empty()) {
+    const auto& m = r.cvvdp_model;
+    const bool pq = r.cvvdp_display == "standard_hdr_pq";
+    out.metadata("cvvdp", {{"display", r.cvvdp_display}, {"revision", m.revision}, {"device", m.device},
+                           {"warm", m.warm}, {"fallback", m.fallback},
+                           {"hlg_to_pq_ref", pq && r.left.transfer == "hlg"}, {"hlg_to_pq_dist", pq && r.right.transfer == "hlg"}}, "model");
+  }
+  if (!r.chip_model.device.empty()) {
+    const auto& m = r.chip_model;
+    out.metadata("hdr-chipqa", {{"revision", m.revision}, {"device", "cpu"}, {"svr_sha256", m.checkpoint},
+                                {"scaler_sha256", m.profile},
+                                {"experimental_hlg", std::any_of(r.scores.begin(), r.scores.end(), [&](const Score& score) {
+                                   return score.name == "hdr-chipqa" && score.unavailable.empty() &&
+                                          (score.side == "left" ? r.left : r.right).transfer == "hlg";
+                                })}}, "model");
+  }
   if (!r.model.device.empty()) out.metadata("cvqa-hdr-nr", model(r.model, "profile_sha256"), "model");
   if (!r.simple_model.device.empty()) out.metadata("simplevqa", model(r.simple_model, "backbone_sha256"), "model");
   out.end(false);
@@ -303,6 +320,7 @@ const char* value_status(bool perfect, const string& reason) {
 
 Value effective_transfer(const Result& r, const Score& s) {
   if (s.name == "cvqa-hdr-nr") return optional(s.effective);
+  if (s.name == "cvvdp" && r.cvvdp_display == "standard_hdr_pq") return "pq";
   if (s.name == "vmaf" && !r.vmaf.model.empty()) return fipc::effective_transfer(r.left);
   if (!s.unavailable.empty()) return {};
   if (fipc::pu21(s.name)) return "display-light";
@@ -313,7 +331,7 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
   const bool sequence = r.context.mode != Mode::Frame;
   const bool simple = s.name == "simplevqa", cvqa = s.name == "cvqa-hdr-nr";
   const bool valid = s.unavailable.empty();
-  const bool pooled_only = simple && !s.windows;
+  const bool pooled_only = s.pooled_only();
   const bool trace = sequence && !pooled_only;
   const bool minimum = trace && !s.samples.empty();
   const bool qcs = trace && o.qcs && valid && s.qcs_unavailable.empty() && s.samples.size() >= 2;
@@ -321,7 +339,8 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
   const auto qcs_reason = !trace || !o.qcs || qcs ? Value{} : optional(s.qcs_unavailable.empty() ? s.unavailable : s.qcs_unavailable);
   const auto range = o.ranges.find(s.name);
   const auto bounds = range == o.ranges.end() ? fipc::default_bounds(s.name) : range->second;
-  const auto& device = simple ? r.simple_model.device : cvqa ? r.model.device : r.device;
+  const auto& device = simple ? r.simple_model.device : cvqa ? r.model.device :
+                       s.name == "cvvdp" ? r.cvvdp_model.device : s.name == "hdr-chipqa" ? r.chip_model.device : r.device;
   const bool evaluated = valid || !s.samples.empty() || s.excluded || !s.qcs_unavailable.empty() || s.spatial_samples;
   return {{"metric", s.name}, {"side", s.side.empty() ? "pair" : s.side}, {"kind", s.kind(r.context.mode)},
           {"status", value_status(s.perfect, s.unavailable)}, {"reason", optional(s.unavailable)},
