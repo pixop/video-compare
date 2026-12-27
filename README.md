@@ -178,15 +178,16 @@ see all supported options.
 ## Optional PixVQA metrics
 
 Press **M** to print frame metrics. Built-in scoring remains the default.
-With a compatible PixVQA FIPC/3 worker on PATH, score an SDR RGB24 pair
-on CPU with the following command.
+With a PixVQA FIPC/3.1 worker on PATH, select sample-domain metrics for
+SDR or full-resolution PU21 for PQ and HLG.
 
     video-compare --metrics psnr,ssim,msssim reference.mp4 encode.mp4
+    video-compare --hdr --metrics pu21 --hlg-peak-nits 600: reference-hlg.mkv encode-pq.mkv
 
 Use `--metrics builtin,psnr,ssim` to see both reports. See the
 [PixVQA guide](docs/PIXVQA_IPC.md) for executable discovery, settings,
-region selection and current limits. HDR and 10-bit comparisons continue
-to use the built-in metrics.
+region selection and current limits. Both native HDR output and the SDR
+preview use the same analysis frames.
 
 ## HDR playback
 

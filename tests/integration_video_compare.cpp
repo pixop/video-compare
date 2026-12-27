@@ -118,6 +118,7 @@ namespace {
 enum class Scenario {
   Baseline,
   FrameMetrics,
+  HdrFrameMetrics,
   EventInjection,
   HighDpiInput,
   Seek,
@@ -242,6 +243,8 @@ const char* scenario_name(const Scenario scenario) {
       return "baseline";
     case Scenario::FrameMetrics:
       return "frame-metrics";
+    case Scenario::HdrFrameMetrics:
+      return "hdr-frame-metrics";
     case Scenario::EventInjection:
       return "event-injection";
     case Scenario::HighDpiInput:
@@ -1167,7 +1170,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   // immediately after this thread is launched; wait for first frames.
   sleep_ms(1000);
 
-  if (scenario == Scenario::FrameMetrics) {
+  if (scenario == Scenario::FrameMetrics || scenario == Scenario::HdrFrameMetrics) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(100);
     const auto wait_for = [&](const char* text) {
@@ -1177,8 +1180,9 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       }
     };
     push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
-    wait_for("Metrics: [");
+    wait_for(scenario == Scenario::FrameMetrics ? "Metrics: [" : "PixVQA #1 ");
     if (std::getenv("PIXVQA_BIN")) {
+      if (scenario == Scenario::HdrFrameMetrics) push_keydown(SDLK_N, SDL_SCANCODE_N, 0);
       // Change sides before the delayed worker answers. A result always
       // describes the original request, including while playback is paused.
       push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
@@ -1906,7 +1910,16 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   reset_helper_counters();
 
   VideoCompareConfig config = make_config(resolved);
-  if (scenario == Scenario::FrameMetrics) {
+  if (scenario == Scenario::HdrFrameMetrics) {
+    const auto* worker = std::getenv("PIXVQA_BIN");
+    if (!worker) throw std::runtime_error("hdr-frame-metrics requires PIXVQA_BIN");
+    config.native_hdr = config.use_10_bpc = config.verbose = true;
+    config.hdr_output.mode = hdr_output::Mode::Sdr;
+    config.left.tone_mapping_mode = config.right_videos.front().tone_mapping_mode = ToneMapping::Off;
+    config.left.hdr.levels.hlg = hdr_color::HlgReference(600);
+    config.left.hdr.gain = 2;
+    config.metrics = metrics::parse({"pu21,psnr"}, {"roi=full:preload=on"}, {}, {worker});
+  } else if (scenario == Scenario::FrameMetrics) {
     if (const char* worker = std::getenv("PIXVQA_BIN")) {
       config.metrics = metrics::parse({"builtin,psnr"}, {"roi=full"}, {}, {worker});
     }
@@ -2103,7 +2116,28 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   const std::string output = integration_stdout.snapshot();
   std::cout << output;
 
-  if (scenario == Scenario::FrameMetrics) {
+  if (scenario == Scenario::HdrFrameMetrics) {
+    // Independent 600-nit calculation: gain 2 takes HLG 49151 to 57015
+    // (275.8923 cd/m²). PQ 38060 is 203.1350 cd/m².
+    const auto valid = [&](const std::string& prefix, const std::string& transfer) {
+      const auto pos = output.find(prefix);
+      if (pos == std::string::npos) return false;
+      const auto line = output.substr(pos, output.find('\n', pos) - pos);
+      const auto psnr = line.find("pu21-psnr=");
+      return line.find(transfer) != std::string::npos && line.find("hlg(600nits") != std::string::npos &&
+             line.find("color=bt2020:rgb:full:16:full:16") != std::string::npos &&
+             line.find("psnr=unavailable(different-sample-domains)") != std::string::npos &&
+             line.find("pu21-ssim=") != std::string::npos && line.find("pu21-msssim=") != std::string::npos &&
+             psnr != std::string::npos && std::abs(std::stod(line.substr(psnr + 10)) - 21.57236709) < 0.0001;
+    };
+    if (!valid("PixVQA #1 reference=left[", "ref-color=hlg") ||
+        !valid("PixVQA #2 reference=right-1[", "ref-color=pq")) {
+      std::fprintf(stderr, "FAIL HDR frame metrics or gain applied twice\n");
+      exit_code = EXIT_FAILURE;
+    } else {
+      std::printf("PASS HLG/PQ playback, gain, exposure and swap\n");
+    }
+  } else if (scenario == Scenario::FrameMetrics) {
     const bool external = std::getenv("PIXVQA_BIN") != nullptr;
     if (output.find("Metrics: [") == std::string::npos ||
         (!external && output.find("PixVQA") != std::string::npos) ||
@@ -3263,6 +3297,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s baseline LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s event-injection LEFT RIGHT0 RIGHT1\n", argv0);
   std::fprintf(stderr, "  %s frame-metrics LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s hdr-frame-metrics HLG PQ\n", argv0);
   std::fprintf(stderr, "  %s high-dpi-input LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s still-seek LEFT RIGHT\n", argv0);
@@ -3320,6 +3355,9 @@ int main(int argc, char** argv) {
     }
     if (name == "frame-metrics" && files.size() == 2) {
       return run_scenario(Scenario::FrameMetrics, files);
+    }
+    if (name == "hdr-frame-metrics" && files.size() == 2) {
+      return run_scenario(Scenario::HdrFrameMetrics, files);
     }
     if (name == "event-injection") {
       if (files.size() != 3) {

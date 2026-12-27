@@ -2,7 +2,7 @@
 set -eu
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-  echo "usage: $0 OUT_DIR [--stress]" >&2
+  echo "usage: $0 OUT_DIR [--stress|--metrics]" >&2
   exit 1
 fi
 
@@ -27,6 +27,23 @@ generate_clip() {
     -pix_fmt yuv420p -c:v mpeg4 -q:v 5 -g 1 \
     "$dest"
 }
+
+if [ "${2:-}" = "--metrics" ]; then
+  # Lossless full-range BT.2020 sources. 49151 is the nearest RGB48 code
+  # to 75% HLG, and 38060 is its 1000-nit rendering in PQ.
+  generate_hdr_metrics_clip() {
+    ffmpeg -hide_banner -loglevel error -y \
+      -f lavfi -i "nullsrc=s=128x72:r=25:d=4,format=gbrp16le,geq=r=$2:g=$2:b=$2" \
+      -pix_fmt gbrp16le -color_range pc -colorspace rgb -color_primaries bt2020 -color_trc "$3" \
+      -c:v ffv1 -level 3 -threads 2 "$1"
+  }
+
+  generate_hdr_metrics_clip "$out_dir/metrics_hlg.mkv" 49151 arib-std-b67
+  generate_hdr_metrics_clip "$out_dir/metrics_pq.mkv" 38060 smpte2084
+  generate_clip "$out_dir/stress_left_25.mp4" 4
+  generate_clip "$out_dir/stress_right_25.mp4" 4
+  exit 0
+fi
 
 if [ "${2:-}" = "--stress" ]; then
   generate_clip "$out_dir/stress_left_25.mp4" 20

@@ -10,7 +10,17 @@
 namespace metrics {
 namespace {
 
-std::string report(const pixvqa_ipc::Result& result) {
+void describe(std::ostream& out, const fipc::Picture& p, bool verbose) {
+  out << p.transfer;
+  if (p.transfer == "hlg") out << "(" << p.peak << "nits,gamma=" << p.gamma << ")";
+  if (p.applied_gain != 1) out << " gain=" << p.applied_gain;
+  if (verbose) {
+    out << " color=" << p.color() << " levels=" << p.levels()
+        << " active=" << p.active.str() << " nr=" << p.nr.str();
+  }
+}
+
+std::string report(const pixvqa_ipc::Result& result, bool verbose) {
   const auto& ctx = result.context;
   const auto& roi = ctx.region;
   const std::string rendition = "right-" + std::to_string(ctx.right_index + 1);
@@ -18,8 +28,31 @@ std::string report(const pixvqa_ipc::Result& result) {
   out << "PixVQA #" << result.id << " reference=" << (ctx.swapped ? rendition : "left") << "[" << result.left_key << "]"
       << " test=" << (ctx.swapped ? "left" : rendition) << "[" << result.right_key << "]"
       << " roi=" << roi.w << "x" << roi.h << "+" << roi.x << "+" << roi.y;
-  if (!result.device.empty()) out << " rgb24->bt709-limited-420 " << result.device;
-  out << std::setprecision(9);
+  out << std::setprecision(9) << " ref-color=";
+  describe(out, result.left, verbose);
+  out << " test-color=";
+  describe(out, result.right, verbose);
+  bool sample = false, pu = false;
+  std::string clamp;
+  for (const auto& score : result.scores) {
+    if (!score.unavailable.empty()) continue;
+    if (fipc::pu21(score.name)) {
+      pu = true;
+      clamp = score.clamp;
+    } else {
+      sample = true;
+    }
+  }
+  if (sample) {
+    out << " converted-comparison-pixels=";
+    if (result.left.rgb_depth == 8) out << "rgb24->bt709-limited-420p8";
+    else out << "rgb48le->" << (result.left.hdr() ? "bt2020nc" : "bt709") << "-limited-444p16";
+  }
+  if (pu) {
+    out << " pu21=bt2020-display-nits";
+    if (clamp != "none") out << " pu21-clamped=" << clamp;
+  }
+  if (!result.device.empty()) out << " " << result.device;
   for (const auto& score : result.scores) {
     out << " " << score.name << "=";
     if (!score.unavailable.empty()) {
@@ -38,11 +71,11 @@ std::string report(const pixvqa_ipc::Result& result) {
 Jobs::Jobs(const VideoCompareConfig& config, Display& display) : config_(config), display_(display) {
   if (!config.metrics.external()) return;
   if (config.verbose) {
-    std::cout << "PixVQA frame selection";
-    for (const auto& name : config.metrics.expand(config.native_hdr, false)) std::cout << " " << name;
+    std::cout << "PixVQA requested";
+    for (const auto& name : config.metrics.selections) std::cout << " " << name;
     std::cout << ", device=" << config.metrics.device << ", threads=" << config.metrics.threads << std::endl;
   }
-  if (config.metrics.preload && !config.native_hdr && !config.use_10_bpc) start_client();
+  if (config.metrics.preload) start_client();
 }
 
 void Jobs::report_problem(const std::string& reason) {
@@ -74,11 +107,6 @@ void Jobs::process_request(const AVFrame* left, const AVFrame* right, size_t rig
     display_.print_builtin_metrics(left, right);
   }
   if (!options.external()) return;
-  if (config_.native_hdr || config_.use_10_bpc) {
-    report_problem("requires SDR RGB24 in this build. Use --metrics builtin for HDR or 10-bit frames.");
-    return;
-  }
-
   const auto requested = options.roi == Region::Full ? SDL_Rect{0, 0, left->width, left->height} : display_.get_visible_roi_in_single_frame_coordinates();
   const auto roi = hdr_luminance_metrics::intersect_native_valid_metrics_roi(
       config_.conversion_fit, left->width, left->height, FrameMetadata::get_original_width(left, left->width), FrameMetadata::get_original_height(left, left->height),
@@ -90,7 +118,17 @@ void Jobs::process_request(const AVFrame* left, const AVFrame* right, size_t rig
   if (!client_) start_client();
   if (!client_) return;
   std::string error;
-  if (client_->submit(left, right, {roi, right_index, display_.get_swap_left_right(), duration_us}, error)) {
+  pixvqa_ipc::FrameContext ctx{roi, right_index, display_.get_swap_left_right(), duration_us};
+  ctx.fit = config_.conversion_fit;
+  const auto& rendition = config_.right_videos.at(right_index);
+  ctx.left_settings = ctx.swapped ? rendition.hdr : config_.left.hdr;
+  ctx.right_settings = ctx.swapped ? config_.left.hdr : rendition.hdr;
+  if (options.roi == Region::Visible) {
+    const auto visible = display_.get_visible_rois_in_single_frame_coordinates();
+    ctx.left_visible = visible.first;
+    ctx.right_visible = visible.second;
+  }
+  if (client_->submit(left, right, ctx, error)) {
     display_.set_pending_message("Computing PixVQA frame metrics...");
   } else {
     report_problem(error);
@@ -107,8 +145,14 @@ void Jobs::poll() {
     }
     if (config_.verbose) std::cout << "PixVQA worker " << result.worker << std::endl;
     if (!result.id) continue;  // preload
-    std::cout << report(result) << std::endl;
-    display_.set_pending_message("PixVQA frame report in console");
+    std::cout << report(result, config_.verbose) << std::endl;
+    if (result.left.hdr() != result.right.hdr()) {
+      display_.set_pending_message("Mixed SDR/HDR pair. Use --metrics builtin for PQ luminance.");
+    } else if (result.device.empty()) {
+      display_.set_pending_message("No applicable PixVQA metrics. See console for details.");
+    } else {
+      display_.set_pending_message("PixVQA frame report in console");
+    }
   }
 }
 

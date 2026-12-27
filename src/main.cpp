@@ -694,7 +694,7 @@ int main(int argc, char** argv) {
          {"right-hwaccel", {"--right-hwaccel"}, "right FFmpeg video hardware acceleration, specified as [type][:device?[:options?]]", 1},
          {"find-hwaccels", {"--find-hwaccels"}, "find FFmpeg video hardware acceleration types that match the provided search term (e.g. 'videotoolbox' or 'vulkan'; use \"\" to list all)", 1},
          {"libvmaf-options", {"--libvmaf-options"}, "libvmaf FFmpeg filter options (e.g. 'model=version=vmaf_4k_v0.6.1' or 'model=version=vmaf_v0.6.1\\\\:name=hd|version=vmaf_4k_v0.6.1\\\\:name=4k')", 1},
-         {"metrics", {"--metrics"}, "M key metrics, comma-separated: builtin (default), auto, psnr, ssim, msssim. PixVQA currently scores SDR RGB24 pairs only", 1},
+         {"metrics", {"--metrics"}, "M key metrics, comma-separated: builtin (default), auto, psnr, ssim, msssim, pu21 or pu21-{psnr,ssim,msssim}. Use --hdr for PQ and HLG", 1},
          {"metrics-options", {"--metrics-options"}, "PixVQA settings, e.g. device=cpu:threads=4:roi=full:preload=on (automatic device and threads by default)", 1},
          {"qcs-range", {"--qcs-range"}, "quality intervals, e.g. psnr=30:50,ssim=0.8:1 (reserved for sequence scoring)", 1},
          {"pixvqa", {"--pixvqa"}, "PixVQA executable path (default: discover on PATH when requested). Implies --metrics auto unless specified", 1},

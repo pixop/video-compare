@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 extern "C" {
+#include <libavutil/pixfmt.h>
 #include <libavutil/rational.h>
 }
 
@@ -22,6 +23,11 @@ void set_resolved_filters(AVFrame* frame, const std::string& filters);
 int get_original_width(const AVFrame* frame, int fallback);
 int get_original_height(const AVFrame* frame, int fallback);
 void set_original_dimensions(AVFrame* frame, int width, int height);
+
+// Before range expansion to packed comparison RGB.
+void set_conversion_source(AVFrame* converted, const AVFrame* filtered);
+AVPixelFormat source_format(const AVFrame* frame);
+AVColorRange source_range(const AVFrame* frame);
 
 // Effective display aspect ratio from post-filter (pre-canvas) geometry.
 // Uses width/height * SAR via av_mul_q; invalid/unspecified SAR is treated as 1:1.

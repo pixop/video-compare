@@ -29,25 +29,16 @@ bool contains(const std::vector<std::string>& values, const std::string& value) 
 }
 
 bool valid(const AVFrame* frame, const SDL_Rect& roi) {
-  if (!frame || frame->format != AV_PIX_FMT_RGB24 || !frame->buf[0] || !frame->data[0] ||
-      frame->width <= 0 || frame->height <= 0 || frame->linesize[0] < int64_t{3} * frame->width ||
+  if (!frame || (frame->format != AV_PIX_FMT_RGB24 && frame->format != AV_PIX_FMT_RGB48LE)) return false;
+  const int64_t bytes = frame->format == AV_PIX_FMT_RGB24 ? 3 : 6;
+  if (!frame->buf[0] || !frame->data[0] ||
+      frame->width <= 0 || frame->height <= 0 || frame->linesize[0] < bytes * frame->width ||
       roi.x < 0 || roi.y < 0 || roi.w <= 0 || roi.h <= 0 ||
       roi.x > frame->width - roi.w || roi.y > frame->height - roi.h) return false;
   // The player's pool may align data[0] away from the start of buf[0].
   const auto offset = reinterpret_cast<uintptr_t>(frame->data[0]) - reinterpret_cast<uintptr_t>(frame->buf[0]->data);
-  const uint64_t end = uint64_t(roi.y + roi.h - 1) * frame->linesize[0] + uint64_t(roi.x + roi.w) * 3;
-  if (offset > frame->buf[0]->size || end > frame->buf[0]->size - offset) return false;
-  switch (frame->color_trc) {
-    case AVCOL_TRC_UNSPECIFIED:
-    case AVCOL_TRC_BT709:
-    case AVCOL_TRC_SMPTE170M:
-    case AVCOL_TRC_IEC61966_2_1:
-    case AVCOL_TRC_GAMMA22:
-    case AVCOL_TRC_GAMMA28:
-      return true;
-    default:
-      return false;
-  }
+  const uint64_t end = uint64_t(roi.y + roi.h - 1) * frame->linesize[0] + uint64_t(roi.x + roi.w) * bytes;
+  return offset <= frame->buf[0]->size && end <= frame->buf[0]->size - offset;
 }
 
 std::string pts(const AVFrame& frame) {
@@ -63,21 +54,36 @@ class Session {
     if (!pipe_.running()) {
       const auto path = pipe_.open(options_.executable);
       const auto hello = fipc::parse(pipe_.line(Clock::now() + timeouts_.startup));
+      const std::initializer_list<const char*> extra = {
+          "max-pixels", "alignment48", "min48-psnr", "min48-ssim", "min48-msssim"};
+      extended_ = hello.integer("minor", 1) == 1;
       hello.check("READY", {"minor", "version", "build", "formats", "modes", "max-side", "max-bytes", "max-frames",
-                            "devices", "metrics", "models", "loaded", "qcs", "transfer", "alignment", "min-psnr", "min-ssim", "min-msssim"});
-      require(hello.integer("minor") == 0 && contains(fipc::list(hello.get("formats")), "rgb24") &&
-                  contains(fipc::list(hello.get("modes")), "frame") && contains(fipc::list(hello.get("transfer")), "sdr") &&
-                  contains(fipc::list(hello.get("devices")), "cpu"), "worker lacks the SDR frame profile");
+                            "devices", "metrics", "models", "loaded", "qcs", "transfer", "alignment", "min-psnr", "min-ssim", "min-msssim"},
+                  extended_ ? extra : std::initializer_list<const char*>{});
+      const auto formats = fipc::list(hello.get("formats"));
+      transfers_ = fipc::list(hello.get("transfer"));
+      require(contains(formats, "rgb24") && contains(fipc::list(hello.get("modes")), "frame") &&
+                  contains(transfers_, "sdr") && contains(fipc::list(hello.get("devices")), "cpu"), "worker lacks the SDR frame profile");
       max_side_ = hello.integer("max-side");
       max_bytes_ = hello.integer("max-bytes");
-      require(max_side_ && max_bytes_ && hello.integer("max-frames") && hello.integer("alignment") == 2, "invalid worker limits");
+      max_pixels_ = extended_ ? hello.integer("max-pixels") : max_bytes_ / 3;
+      require(max_side_ && max_bytes_ && max_pixels_ && hello.integer("max-frames") && hello.integer("alignment") == 2, "invalid worker limits");
+      if (extended_) require(contains(formats, "rgb48le") && hello.integer("alignment48") == 1, "invalid RGB48 profile");
       advertised_ = fipc::list(hello.get("metrics"));
       for (const auto* name : {"psnr", "ssim", "msssim"}) {
         const auto min = hello.integer(std::string("min-") + name, max_side_);
-        require(min > 0, "invalid minimum dimensions");
+        const bool psnr = std::string(name) == "psnr";
+        require(min >= (psnr ? 2u : 22u), "invalid minimum dimensions");
         min_side_[name] = min;
+        if (extended_) {
+          const auto min48 = hello.integer(std::string("min48-") + name, max_side_);
+          require(min48 >= (psnr ? 1u : 11u), "invalid RGB48 minimum dimensions");
+          min_side48_[name] = min48;
+          min_side48_[std::string("pu21-") + name] = min48;
+        }
       }
-      worker_ = path + " " + hello.get("version") + " (" + hello.get("build") + "), metrics=" + hello.get("metrics") + ", devices=" + hello.get("devices");
+      worker_ = path + " " + hello.get("version") + " (" + hello.get("build") + "), formats=" + hello.get("formats") +
+                ", metrics=" + hello.get("metrics") + ", devices=" + hello.get("devices");
     }
     result.worker = worker_;
   }
@@ -85,18 +91,39 @@ class Session {
   void score(const AVFrame& left, const AVFrame& right, Result& result) {
     const auto& ctx = result.context;
     const auto& roi = ctx.region;
-    const uint64_t bytes = uint64_t{3} * roi.w * roi.h;
-    require(static_cast<uint64_t>(std::max(roi.w, roi.h)) <= max_side_ && bytes <= max_bytes_, "picture exceeds worker limits");
+    const auto& a = result.left;
+    const auto& b = result.right;
+    const bool wide = left.format == AV_PIX_FMT_RGB48LE;
+    require(!wide || extended_, "RGB48 requires a PixVQA worker with FIPC/3.1");
+    require(extended_ || fipc::domain_error(a, b, "psnr").empty(), "different sample domains");
+    for (const auto* side : {&a, &b}) {
+      require(contains(transfers_, side->hdr() ? side->transfer : "sdr"), "worker lacks required transfer");
+    }
+    const auto pixels = static_cast<uint64_t>(roi.w) * roi.h;
+    const uint64_t bytes = pixels * (wide ? 6 : 3);
+    require(static_cast<uint64_t>(std::max(roi.w, roi.h)) <= max_side_ && pixels <= max_pixels_ && bytes <= max_bytes_,
+            "picture exceeds worker limits");
     const auto id = to_string(result.id);
-    const auto selection = options_.expand(false, false);
+    const auto selection = options_.expand(a.hdr() || b.hdr(), false);
     const auto rendition = "right-" + to_string(ctx.right_index + 1);
     auto deadline = Clock::now() + timeouts_.transfer;
-    pipe_.send(fipc::encode("BEGIN", {{"id", id}, {"mode", "frame"}, {"count", "1"}, {"metrics", fipc::join(selection)},
-                                      {"device", options_.device}, {"threads", to_string(options_.threads)},
-                                      {"width", to_string(roi.w)}, {"height", to_string(roi.h)}, {"format", "rgb24"},
-                                      {"left", ctx.swapped ? rendition : "left"}, {"right", ctx.swapped ? "left" : rendition},
-                                      {"left-trc", "sdr"}, {"right-trc", "sdr"}, {"reference", "left"}, {"timebase", "1:1000000"},
-                                      {"fps-num", "0"}, {"fps-den", "1"}, {"fps-confidence", "unknown"}}), deadline);
+    std::vector<fipc::Field> fields{
+        {"id", id}, {"mode", "frame"}, {"count", "1"}, {"metrics", fipc::join(selection)},
+        {"device", options_.device}, {"threads", to_string(options_.threads)},
+        {"width", to_string(roi.w)}, {"height", to_string(roi.h)}, {"format", wide ? "rgb48le" : "rgb24"},
+        {"left", ctx.swapped ? rendition : "left"}, {"right", ctx.swapped ? "left" : rendition},
+        {"left-trc", extended_ ? a.transfer : "sdr"}, {"right-trc", extended_ ? b.transfer : "sdr"},
+        {"reference", "left"}, {"timebase", "1:1000000"}, {"fps-num", "0"}, {"fps-den", "1"}, {"fps-confidence", "unknown"}};
+    if (extended_) {
+      fields.insert(fields.end(), {
+          {"canvas", to_string(left.width) + ":" + to_string(left.height)},
+          {"roi", fipc::Rect{roi.x, roi.y, roi.w, roi.h}.str()},
+          {"left-active", a.active.str()}, {"right-active", b.active.str()},
+          {"left-nr", a.nr.str()}, {"right-nr", b.nr.str()},
+          {"left-color", a.color()}, {"right-color", b.color()},
+          {"left-levels", a.levels()}, {"right-levels", b.levels()}});
+    }
+    pipe_.send(fipc::encode("BEGIN", fields), deadline);
 
     auto remaining = selection;
     bool partial = false;
@@ -116,9 +143,11 @@ class Session {
       }
       reply.check("ACCEPT", {"id", "metrics", "device"});
       require(reply.get("metrics") == fipc::join(remaining), "wrong accepted metrics");
+      const auto& limits = wide ? min_side48_ : min_side_;
       for (const auto& metric : remaining) {
-        require(contains(advertised_, metric) && min_side_.count(metric), "unadvertised or unsupported metric");
-        require(roi.w % 2 == 0 && roi.h % 2 == 0 && static_cast<uint64_t>(std::min(roi.w, roi.h)) >= min_side_.at(metric),
+        require(contains(advertised_, metric) && limits.count(metric), "unadvertised or unsupported metric");
+        require(fipc::domain_error(a, b, metric).empty(), "worker accepted an incompatible sample domain");
+        require((wide || (roi.w % 2 == 0 && roi.h % 2 == 0)) && static_cast<uint64_t>(std::min(roi.w, roi.h)) >= limits.at(metric),
                 "worker accepted an invalid region");
       }
       result.device = reply.get("device");
@@ -136,6 +165,7 @@ class Session {
     send_picture(right, roi);
 
     deadline = Clock::now() + timeouts_.scoring;
+    std::string clamp;
     while (!remaining.empty()) {
       const auto reply = read(id, deadline);
       Score score;
@@ -147,12 +177,22 @@ class Session {
         score.unavailable = reply.get("reason");
         partial = true;
       } else {
-        reply.check("SCORE", {"id", "index", "metric", "value"});
+        if (fipc::pu21(score.name)) {
+          reply.check("SCORE", {"id", "index", "metric", "value", "clamp"});
+          score.clamp = reply.get("clamp");
+          require(contains({"none", "left", "right", "both"}, score.clamp), "invalid PU21 clamp status");
+          require(clamp.empty() || clamp == score.clamp, "inconsistent PU21 clamp status");
+          clamp = score.clamp;
+        } else {
+          reply.check("SCORE", {"id", "index", "metric", "value"});
+        }
         const auto& value = reply.get("value");
-        score.perfect = score.name == "psnr" && value == "inf";
+        score.perfect = (score.name == "psnr" || score.name == "pu21-psnr") && value == "inf";
         if (!score.perfect) {
           score.value = parse_strict_double(value);
-          require(score.name == "psnr" ? score.value >= 0 : (score.value >= -1.00001 && score.value <= 1.00001), "invalid score");
+          // PU21 has nominal peak 256 and can have negative PSNR on bright HDR.
+          if (score.name == "psnr") require(score.value >= 0, "invalid PSNR");
+          else if (score.name != "pu21-psnr") require(score.value >= -1.00001 && score.value <= 1.00001, "invalid similarity");
         }
       }
       result.scores.push_back(std::move(score));
@@ -186,9 +226,10 @@ class Session {
   }
 
   void send_picture(const AVFrame& frame, const SDL_Rect& roi) {
-    const size_t row = static_cast<size_t>(roi.w) * 3;
+    const size_t bytes = frame.format == AV_PIX_FMT_RGB24 ? 3 : 6;
+    const size_t row = static_cast<size_t>(roi.w) * bytes;
     const size_t pitch = frame.linesize[0];
-    const auto* start = frame.data[0] + static_cast<size_t>(roi.y) * pitch + static_cast<size_t>(roi.x) * 3;
+    const auto* start = frame.data[0] + static_cast<size_t>(roi.y) * pitch + static_cast<size_t>(roi.x) * bytes;
     if (pitch == row) {
       pipe_.write(start, row * roi.h, timeouts_.transfer);
     } else {
@@ -199,9 +240,10 @@ class Session {
   const metrics::Options& options_;
   const Timeouts& timeouts_;
   Process pipe_;
-  uint64_t max_side_{0}, max_bytes_{0};
-  std::vector<std::string> advertised_;
-  std::map<std::string, uint64_t> min_side_;
+  bool extended_{false};
+  uint64_t max_side_{0}, max_bytes_{0}, max_pixels_{0};
+  std::vector<std::string> advertised_, transfers_;
+  std::map<std::string, uint64_t> min_side_, min_side48_;
   std::string worker_;
 };
 
@@ -237,13 +279,30 @@ void Client::cancel() {
 bool Client::submit(const AVFrame* left, const AVFrame* right, FrameContext context, std::string& error) {
   const auto& roi = context.region;
   error.clear();
-  if (!valid(left, roi) || !valid(right, roi) || left->width != right->width || left->height != right->height) {
-    error = "requires matching reference-counted SDR RGB24 frames and a valid region";
+  if (!valid(left, roi) || !valid(right, roi) || left->format != right->format ||
+      left->width != right->width || left->height != right->height) {
+    error = "requires matching reference-counted RGB24 or RGB48LE frames and a valid region";
     return false;
   }
-  if (std::max(roi.w, roi.h) > static_cast<int>(fipc::max_dimension) || uint64_t{3} * roi.w * roi.h > fipc::max_frame_bytes) {
+  if (std::max(roi.w, roi.h) > static_cast<int>(fipc::max_dimension) || static_cast<uint64_t>(roi.w) * roi.h > fipc::max_pixels) {
     error = "comparison region is too large for PixVQA";
     return false;
+  }
+
+  const bool visible = options_.roi == metrics::Region::Visible;
+  const auto a = describe_picture(*left, context.fit, context.left_settings, visible ? &context.left_visible : nullptr);
+  const auto b = describe_picture(*right, context.fit, context.right_settings, visible ? &context.right_visible : nullptr);
+  const fipc::Rect crop{roi.x, roi.y, roi.w, roi.h};
+  for (const auto* side : {&a, &b}) {
+    if (!side->active.contains(crop)) {
+      error = "region includes canvas padding";
+      return false;
+    }
+    error = side->unsupported(left->format == AV_PIX_FMT_RGB24 ? 8 : 16);
+    if (!error.empty()) {
+      error = std::string(side == &a ? "reference " : "test ") + error;
+      return false;
+    }
   }
 
   std::lock_guard<std::mutex> lock(mutex_);
@@ -261,6 +320,8 @@ bool Client::submit(const AVFrame* left, const AVFrame* right, FrameContext cont
   next->result = std::make_unique<Result>();
   next->result->id = next_id_++;
   next->result->context = context;
+  next->result->left = a;
+  next->result->right = b;
   next->result->left_key = FrameMetadata::make_frame_key(left);
   next->result->right_key = FrameMetadata::make_frame_key(right);
   interrupt_ = false;

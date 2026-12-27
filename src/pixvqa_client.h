@@ -12,6 +12,7 @@
 #include <thread>
 #include <vector>
 #include "metrics_options.h"
+#include "pixvqa_picture.h"
 
 struct AVFrame;
 
@@ -28,6 +29,9 @@ struct FrameContext {
   size_t right_index{0};
   bool swapped{false};
   int64_t duration_us{0};
+  ConversionFit fit{ConversionFit::Stretch};
+  hdr_color::InputSettings left_settings{}, right_settings{};
+  SDL_Rect left_visible{}, right_visible{};
 };
 
 struct Score {
@@ -35,11 +39,13 @@ struct Score {
   double value{0};
   bool perfect{false};
   std::string unavailable;
+  std::string clamp;
 };
 
 struct Result {
   uint64_t id{0};  // zero is a preload report
   FrameContext context;
+  fipc::Picture left, right;
   std::string left_key, right_key;
   std::string worker;
   std::string device;

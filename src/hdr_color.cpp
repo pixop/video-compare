@@ -192,7 +192,13 @@ float linear_nits_to_pq_signal(float nits) {
 }
 
 std::array<uint16_t, 3> linear_bt2020_nits_to_pq_rgb48(const std::array<float, 3>& nits) {
-  const auto encode = [](const float value) { return static_cast<uint16_t>(std::lround(65535.0F * linear_nits_to_pq_signal(value))); };
+  // The final ST 2084 exponent amplifies single-precision cancellation in
+  // the ratio enough to reverse adjacent codes on a 16-bit HLG ramp.
+  const auto encode = [](const float value) {
+    const double y = std::pow(std::min(1.0, std::max(0.0, value / 10000.0)), kPqM1);
+    const double ratio = (kPqC1 + kPqC2 * y) / (1.0 + kPqC3 * y);
+    return static_cast<uint16_t>(std::lround(65535.0 * std::pow(ratio, kPqM2)));
+  };
   return {encode(nits[0]), encode(nits[1]), encode(nits[2])};
 }
 

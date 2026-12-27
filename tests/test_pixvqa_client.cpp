@@ -1,5 +1,9 @@
 #include <SDL3/SDL.h>
 #include <chrono>
+#include <cmath>
+extern "C" {
+#include <libavutil/intreadwrite.h>
+}
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -59,13 +63,24 @@ int worker() {
     return 0;
   }
 
-  std::ifstream fixture("tests/fixtures/fipc3.golden");
+  const bool golden48 = mode == "golden48" || mode == "bad-clamp" || mode == "bad-domain";
+  const bool golden = mode == "golden" || golden48;
+  std::ifstream fixture(golden48 || mode == "preview" ? "tests/fixtures/fipc31.golden" : "tests/fixtures/fipc3.golden");
   expect(bool(fixture), "cannot open shared FIPC/3 fixture");
   string record;
   while (std::getline(fixture, record)) {
     if (!record.empty() && record.back() == '\r') record.pop_back();
     const auto body = record.substr(2);
     if (record[0] == '<') {
+      if (mode == "bad-clamp" && body.find(" SCORE ") != string::npos) {
+        emit("FIPC/3 SCORE id=1 index=0 metric=pu21-psnr value=inf clamp=invalid");
+        return 0;
+      }
+      if (mode == "bad-domain" && body.find(" SKIP ") != string::npos) {
+        emit("FIPC/3 ACCEPT id=1 metrics=psnr,pu21-psnr,pu21-ssim device=cpu");
+        // The client must reject the plan before sending the FRAME record.
+        return std::cin.get() == EOF ? 0 : 1;
+      }
       if (mode == "limits") {
         auto copy = body;
         copy.replace(copy.find("26542080"), 8, "3");
@@ -74,16 +89,17 @@ int worker() {
         emit(body);
       }
     } else if (record[0] == '>') {
-      expect(line() == body, "wrong control record for golden exchange");
+      const auto received = line();
+      expect(received == body, "wrong control record for golden exchange " + received);
     } else {
       expect(record[0] == '#', "unknown fixture entry");
       for (size_t i = 0; i < body.size(); i += 2) {
         expect(std::cin.get() == std::stoi(body.substr(i, 2), nullptr, 16), "incorrect pixel or row padding");
       }
     }
-    if (mode != "golden") break;
+    if (!golden) break;
   }
-  if (mode == "golden") return 0;
+  if (golden) return 0;
 
   int serial = 0;
   for (;;) {
@@ -91,6 +107,25 @@ int worker() {
     if (begin.op == "QUIT") return mode == "ignore-quit" ? hang() : 0;
     expect(begin.op == "BEGIN", "expected BEGIN");
     const auto id = " id=" + begin.get("id");
+    if (mode == "preview") {
+      expect(begin.get("format") == "rgb48le" && begin.get("roi") == "0:0:320:180", "preview changed format or geometry");
+      emit("FIPC/3 ACCEPT" + id + " metrics=pu21-psnr device=cpu");
+      const auto frame = fipc::parse(line());
+      for (const auto& side : {string("left"), string("right")}) {
+        const auto n = frame.integer(side + "-bytes");
+        expect(n == 320 * 180 * 6, "unexpected preview payload length");
+        string bytes(n, '\0');
+        expect(bool(std::cin.read(&bytes[0], static_cast<std::streamsize>(n))), "truncated preview frame");
+        const auto expected = begin.get(side + "-trc") == "pq" ? 38060 : 49151;
+        for (size_t i = 0; i < n; i += 2) expect(AV_RL16(bytes.data() + i) == expected, "display leaked into RGB48");
+      }
+      const auto value = begin.get("left") == "right-2" ? "2" : "1";
+      emit("FIPC/3 SCORE" + id + " index=0 metric=pu21-psnr value=" + value + " clamp=none");
+      emit("FIPC/3 ACK" + id + " index=0");
+      expect(line() == "FIPC/3 END" + id + " count=1", "expected END");
+      emit("FIPC/3 DONE" + id + " count=1 span-us=unknown status=ok");
+      continue;
+    }
     if (mode == "wrong-id") {
       emit("FIPC/3 ACCEPT id=42 metrics=psnr device=cpu");
       return 0;
@@ -198,7 +233,129 @@ Result success(Client& client) {
   return result;
 }
 
+void submit_golden48(Client& client) {
+  VideoFrameBufferPool pool;
+  AVFrame* ref = av_frame_alloc();
+  AVFrame* test = av_frame_alloc();
+  const uint8_t sample[] = {0, 0, 0, 0, 0, 0, 1, 0, 10, 0, 13, 0, 255, 255, 255, 255, 255, 255,
+                            0, 0, 0, 0, 0, 0, 26, 0, 255, 0, 128, 0, 255, 255, 255, 255, 255, 255};
+  for (auto* f : {ref, test}) {
+    pool.allocate(f, 7, 5, AV_PIX_FMT_RGB48LE);
+    f->format = AV_PIX_FMT_RGB48LE;
+    f->width = 7;
+    f->height = 5;
+    f->color_range = AVCOL_RANGE_JPEG;
+    f->color_primaries = AVCOL_PRI_BT2020;
+    f->color_trc = f == ref ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084;
+    f->colorspace = f == ref ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_RGB;
+    std::memset(f->buf[0]->data, f == ref ? 0xcd : 0x7f, f->buf[0]->size);
+    std::memcpy(f->data[0] + f->linesize[0] + 12, sample + (f == ref ? 0 : 18), 18);
+    f->pts = f == ref ? -123 : 7000;
+    FrameMetadata::set_filter_generation(f, f == ref ? 3 : 4);
+    FrameMetadata::set_original_dimensions(f, f == ref ? 5 : 7, f == ref ? 5 : 3);
+  }
+  AVFrame source{};
+  source.format = AV_PIX_FMT_YUV420P10LE;
+  source.color_range = AVCOL_RANGE_MPEG;
+  FrameMetadata::set_conversion_source(ref, &source);
+  FrameContext context{{2, 1, 3, 1}, 1, true, 40000};
+  context.fit = ConversionFit::Native;
+  context.left_settings = {2, {203, hdr_color::HlgReference(10000)}};
+  context.right_settings.gain = 0.5F;
+  string error;
+  auto bad = context;
+  bad.region.x = 0;
+  expect(!client.submit(ref, test, bad, error), "accepted canvas bars");
+  test->color_primaries = AVCOL_PRI_BT709;
+  expect(!client.submit(ref, test, context, error), "accepted incorrect PQ primaries");
+  test->color_primaries = AVCOL_PRI_BT2020;
+  test->color_range = AVCOL_RANGE_MPEG;
+  expect(!client.submit(ref, test, context, error), "accepted unexpanded limited RGB");
+  test->color_range = AVCOL_RANGE_JPEG;
+  const int pitch = ref->linesize[0];
+  ref->linesize[0] = 41;
+  expect(!client.submit(ref, test, context, error), "short RGB48 pitch");
+  ref->linesize[0] = pitch;
+  if (!client.submit(ref, test, context, error)) throw std::runtime_error(error);
+  av_frame_free(&ref);
+  av_frame_free(&test);
+}
+
+void check_golden48(const string& path) {
+  Client client(metrics::parse({"psnr,pu21-psnr,pu21-ssim"}, {}, {}, {path}));
+  submit_golden48(client);
+  const auto reply = success(client);
+  expect(reply.scores.size() == 3 && reply.scores[0].unavailable == "different-sample-domains" &&
+             reply.scores[1].unavailable == "requires-11x11" && reply.scores[2].perfect && reply.scores[2].clamp == "both",
+         "mixed-domain golden scores");
+  expect(reply.left.active.str() == "1:0:5:5" && reply.right.active.str() == "0:1:7:3" &&
+             reply.left.nr.str() == reply.left.active.str() && reply.right.nr.str() == reply.right.active.str(),
+         "paired and independent content geometry");
+}
+
+void check_levels(const string& path) {
+  VideoFrameBufferPool pool;
+  AVFrame* hlg = av_frame_alloc();
+  AVFrame* pq = av_frame_alloc();
+  for (auto* f : {hlg, pq}) {
+    pool.allocate(f, 23, 21, AV_PIX_FMT_RGB48LE);
+    f->format = AV_PIX_FMT_RGB48LE;
+    f->width = 23;
+    f->height = 21;
+    f->color_range = AVCOL_RANGE_JPEG;
+    f->color_primaries = AVCOL_PRI_BT2020;
+    f->color_trc = f == hlg ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084;
+    FrameMetadata::set_original_dimensions(f, f == hlg ? 19 : 23, f == hlg ? 21 : 19);
+    std::memset(f->buf[0]->data, f == hlg ? 0xaa : 0x55, f->buf[0]->size);
+    for (int y = 2; y < 19; ++y) {
+      auto* line = f->data[0] + y * f->linesize[0] + 3 * 6;
+      for (int k = 0; k < 17 * 3; ++k) AV_WL16(line + k * 2, f == hlg ? 49151 : 38060);
+    }
+  }
+  Client client(metrics::parse({"auto"}, {"roi=visible"}, {}, {path}));
+  // Computed independently using the Decimal HLG oracle and PU21 formula.
+  size_t rendition = 0;
+  for (const auto& test : {std::make_pair(600, 19.77565752), std::make_pair(4000, 10.95649080), std::make_pair(100, 6.82784492)}) {
+    ++rendition;
+    for (const bool swap : {false, true}) {
+      FrameContext ctx{{3, 2, 17, 17}, rendition, swap, 40000};
+      ctx.fit = ConversionFit::Native;
+      ctx.left_visible = {0, 2, 20, 19};
+      ctx.right_visible = {3, 0, 19, 20};
+      auto& settings = swap ? ctx.right_settings : ctx.left_settings;
+      settings.levels.hlg = hdr_color::HlgReference(static_cast<float>(test.first));
+      settings.gain = swap ? 2 : 1;  // already baked in
+      string error;
+      if (!client.submit(swap ? pq : hlg, swap ? hlg : pq, ctx, error)) throw std::runtime_error(error);
+      ctx.right_index = 0;
+      settings.levels.hlg = hdr_color::HlgReference(1000);
+      auto result = wait_result(client);
+      expect(result.error.empty() && result.context.right_index == rendition, "lost settings: " + result.error);
+      expect(result.left.nr.str() == (swap ? "0:2:20:18" : "2:2:18:19") &&
+             result.right.nr.str() == (swap ? "3:0:18:20" : "3:1:19:19"), "independent visible crops");
+      expect(result.scores.size() == 4 && result.scores[0].name == "vmaf" &&
+             result.scores[1].name == "pu21-psnr" && std::abs(result.scores[1].value - test.second) < 0.00001 &&
+             result.scores[1].clamp == "none", "incorrect post-gain HLG/PQ result");
+    }
+  }
+  for (auto* f : {hlg, pq}) {
+    f->color_trc = AVCOL_TRC_BT709;
+    f->color_primaries = AVCOL_PRI_BT709;
+  }
+  FrameContext ctx{{3, 2, 17, 17}, 0, false, 40000};
+  ctx.left_settings.levels.sdr_white_nits = 203;
+  string error;
+  if (!client.submit(hlg, pq, ctx, error)) throw std::runtime_error(error);
+  const auto sdr = wait_result(client);
+  expect(sdr.error.empty() && sdr.scores.size() == 4 && sdr.scores[1].name == "psnr" && sdr.scores[1].value > 0 &&
+         sdr.left.white == 203 && sdr.right.white == 100, "SDR RGB48 was treated as HDR");
+  av_frame_free(&hlg);
+  av_frame_free(&pq);
+}
+
 void check_real(const string& path) {
+  check_golden48(path);
+  check_levels(path);
   Client client(metrics::parse({"psnr,ssim,msssim,vmaf"}, {"threads=2"}, {}, {path}));
   for (unsigned i = 1; i <= 2; ++i) {
     submit(client, 64, true);
@@ -232,6 +389,22 @@ void check_fake(const string& path) {
   const Timeouts deadlines{milliseconds(750), milliseconds(500), milliseconds(500)};
   const auto options = metrics::parse({"psnr"}, {}, {}, {path});
   check_discovery();
+  scenario("golden48");
+  check_golden48(path);
+  for (const string mode : {"bad-clamp", "bad-domain"}) {
+    scenario(mode.c_str());
+    Client client(metrics::parse({"psnr,pu21-psnr,pu21-ssim"}, {}, {}, {path}), deadlines);
+    submit_golden48(client);
+    const auto failed = wait_result(client);
+    const auto expected = mode == "bad-clamp" ? "invalid PU21 clamp" : "incompatible sample domain";
+    expect(failed.scores.empty() && failed.error.find(expected) != string::npos, "accepted invalid RGB48 response " + failed.error);
+  }
+  {
+    scenario("reuse");
+    Client client(options);
+    submit_golden48(client);
+    expect(wait_result(client).error.find("FIPC/3.1") != string::npos, "sent RGB48 to old worker");
+  }
   {
     scenario("golden");
     Client client(metrics::parse({"psnr,ssim"}, {}, {}, {path}));

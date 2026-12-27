@@ -54,7 +54,7 @@ tests/test_timestamps$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_metrics_options$(EXE): src/metrics_options.o $(decoder_test_objects)
 tests/test_metrics_options$(EXE): TEST_LIBS = $(LDLIBS)
-pixvqa_test_objects = src/pixvqa_client.o src/pixvqa_process.o src/metrics_options.o src/frame_metadata.o $(decoder_test_objects)
+pixvqa_test_objects = src/pixvqa_client.o src/pixvqa_process.o src/pixvqa_picture.o src/hdr_color.o src/metrics_options.o src/frame_metadata.o $(decoder_test_objects)
 tests/test_pixvqa_client$(EXE): $(pixvqa_test_objects)
 tests/test_pixvqa_client$(EXE): TEST_LIBS = $(LDLIBS)
 
@@ -72,10 +72,12 @@ check-pixvqa-ipc: tests/test_pixvqa_client$(EXE)
 	./tests/test_pixvqa_client$(EXE) "$(PIXVQA_BIN)"
 
 .PHONY: check-pixvqa-playback
-check-pixvqa-playback: check-pixvqa-ipc $(integration_bin)
+check-pixvqa-playback: check-pixvqa-ipc $(integration_bin) tests/test_hdr_preview_display$(EXE)
+	./tests/test_hdr_preview_display$(EXE) "$(PIXVQA_BIN)"
 	@set -e; media=$$(mktemp -d); trap 'rm -rf "$$media"' EXIT; \
-	tests/generate_integration_media.sh "$$media" --stress; \
-	PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) frame-metrics "$$media/stress_left_25.mp4" "$$media/stress_right_25.mp4"
+	tests/generate_integration_media.sh "$$media" --metrics; \
+	PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) frame-metrics "$$media/stress_left_25.mp4" "$$media/stress_right_25.mp4"; \
+	PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-frame-metrics "$$media/metrics_hlg.mkv" "$$media/metrics_pq.mkv"
 
 tests/test_demuxer_keyframe_seekable$(EXE): $(decoder_test_objects)
 tests/test_demuxer_keyframe_seekable$(EXE): TEST_LIBS = $(LDLIBS)
@@ -105,6 +107,8 @@ tests/test_tone_mapping$(EXE): src/tone_mapping.o
 tests/test_tone_mapping$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_hdr_color$(EXE): src/hdr_color.o
+tests/test_hlg_pq$(EXE): src/hdr_color.o
+tests/test_hlg_pq$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_hdr_color$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_hdr_pixel_readout$(EXE): src/hdr_color.o
@@ -190,6 +194,7 @@ $(integration_bin): $(integration_obj) $(integration_app_obj)
 .PHONY: check
 check: $(test_bin) $(target)
 	sh tests/check_input_options.sh ./$(target)
+	PIXVQA_TEST_SCENARIO=preview ./tests/test_hdr_preview_display$(EXE) ./tests/test_pixvqa_client$(EXE)
 	@set -e; temp=$$(mktemp -d); trap 'rm -rf "$$temp"' EXIT; \
 	mkdir -p "$$temp/worker bin"; \
 	cp ./tests/test_pixvqa_client$(EXE) "$$temp/worker bin/pixvqa$(EXE)"; \

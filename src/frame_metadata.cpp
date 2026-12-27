@@ -19,6 +19,8 @@ constexpr const char* FILTER_GENERATION = "filter_generation";
 constexpr const char* RESOLVED_FILTERS = "resolved_filters";
 constexpr const char* ORIGINAL_WIDTH = "original_width";
 constexpr const char* ORIGINAL_HEIGHT = "original_height";
+constexpr const char* SOURCE_FORMAT = "video_compare_source_format";
+constexpr const char* SOURCE_RANGE = "video_compare_source_range";
 
 const char* find_cstr(const AVFrame* frame, const char* key) {
   if (frame == nullptr) {
@@ -101,6 +103,19 @@ void set_original_dimensions(AVFrame* frame, int width, int height) {
   assert(frame != nullptr);
   set_int(frame, ORIGINAL_WIDTH, width);
   set_int(frame, ORIGINAL_HEIGHT, height);
+}
+
+void set_conversion_source(AVFrame* converted, const AVFrame* filtered) {
+  set_int(converted, SOURCE_FORMAT, filtered->format);
+  set_int(converted, SOURCE_RANGE, filtered->color_range);
+}
+
+AVPixelFormat source_format(const AVFrame* frame) {
+  return static_cast<AVPixelFormat>(get_int(frame, SOURCE_FORMAT, frame->format));
+}
+
+AVColorRange source_range(const AVFrame* frame) {
+  return static_cast<AVColorRange>(get_int(frame, SOURCE_RANGE, frame->color_range));
 }
 
 bool try_display_aspect_ratio(const AVFrame* frame, AVRational* dar) {

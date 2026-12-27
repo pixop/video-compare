@@ -1,6 +1,13 @@
 #define SDL_MAIN_HANDLED
 #include "display.h"
 #include "frame_metadata.h"
+#include "config.h"
+#include "hdr_native_fp16_upload.h"
+#include "metrics_jobs.h"
+#include "row_workers.h"
+extern "C" {
+#include <libavutil/intreadwrite.h>
+}
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -56,7 +63,7 @@ std::string read_png(const std::string& path) {
   return bytes;
 }
 
-void exercise_preview(hdr_output::Mode mode) {
+double exercise_preview(hdr_output::Mode mode, const char* worker) {
   SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
   SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "software", SDL_HINT_OVERRIDE);
   const std::string l = "preview-pq-" + std::to_string(std::random_device{}());
@@ -92,7 +99,9 @@ void exercise_preview(hdr_output::Mode mode) {
     f->color_trc = f == left.get() ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
     check(av_frame_get_buffer(f, 32) == 0, "frame buffer allocation");
     for (int y = 0; y < height; ++y) {
-      std::fill_n(reinterpret_cast<uint16_t*>(f->data[0] + y * f->linesize[0]), width * 3, 32768);
+      for (int c = 0; c < width * 3; ++c) {
+        AV_WL16(f->data[0] + y * f->linesize[0] + 2 * c, f == left.get() ? 38060 : 49151);
+      }
     }
     FrameMetadata::set_key(f, "paused");
   }
@@ -128,10 +137,69 @@ void exercise_preview(hdr_output::Mode mode) {
     check(osd == read_png(unchanged.osd), "brackets and Shift+N must leave exposure unchanged");
   }
   check(osd.find("sRGB") != std::string::npos || osd.find("cICP\x01\x0d") != std::string::npos, "expected sRGB preview screenshot");
+  // Drive the same key and Jobs path as the player. The test peer inspects
+  // every submitted byte. check-pixvqa-playback uses the real CPU scorer.
+  VideoCompareConfig config;
+  config.native_hdr = config.use_10_bpc = true;
+  config.left.hdr = inputs.left;
+  for (const auto& input : inputs.right) {
+    InputVideo right_input;
+    right_input.hdr = input;
+    config.right_videos.push_back(right_input);
+  }
+  if (worker) config.metrics = metrics::parse({"pu21-psnr"}, {"roi=full"}, {}, {worker});
+  metrics::Jobs jobs(config, display);
+  int serial = 0;
+  auto score = [&](size_t index) {
+    const bool swapped = display.get_swap_left_right();
+    const auto* a = swapped ? right.get() : left.get();
+    const auto* b = swapped ? left.get() : right.get();
+    key(display, SDLK_M);
+    jobs.process_request(a, b, index, 40000);
+    std::ostringstream capture;
+    auto* out = std::cout.rdbuf(capture.rdbuf());
+    const auto start = SDL_GetTicks();
+    while (capture.str().empty() && SDL_GetTicks() - start < 5000) {
+      jobs.poll();
+      SDL_Delay(1);
+    }
+    std::cout.rdbuf(out);
+    const auto report = capture.str();
+    const auto expected = "PixVQA #" + std::to_string(++serial) + " reference=" +
+                          (swapped ? "right-" + std::to_string(index + 1) : "left");
+    check(report.find(expected) != std::string::npos, "lost visual reference in preview");
+    check(report.find(index ? "hlg(1000nits" : "hlg(600nits") != std::string::npos, "wrong HLG reference in preview");
+    check(report.find(index ? "gain=0.75" : "gain=2") != std::string::npos, "lost per-input gain");
+    const auto pos = report.find("pu21-psnr=");
+    check(pos != std::string::npos && report.find("unavailable") == std::string::npos, "no PU21 result");
+    return std::stod(report.substr(pos + 10));
+  };
+  double baseline = 0;
+  if (worker) {
+    baseline = score(0);
+    key(display, SDLK_N);
+    key(display, SDLK_0);
+    key(display, SDLK_Z);
+    check(display.possibly_refresh(left.get(), right.get(), "1/1", 40000), "refresh with preview adjustments");
+    check(score(0) == baseline, "exposure, difference or magnifier changed submitted pixels");
+    key(display, SDLK_B);
+    key(display, SDLK_0);
+    // Exercise the native FP16 upload kernel even on an SDR-only CI host.
+    std::vector<uint16_t> fp16(width * height * 4);
+    RowWorkers workers(2);
+    hdr_native_fp16_upload::UploadContext ctx;
+    ctx.row_workers = &workers;
+    ctx.levels = display.displayed_hdr_levels();
+    hdr_native_fp16_upload::convert_split(*left, *right, width / 2, fp16.data(), width * 8, ctx, false);
+    check(fp16[0] != 0 && score(0) == baseline, "native conversion changed the analysis frames");
+  }
+
   display.set_num_right_videos(2);
   key(display, SDLK_S);
+  if (worker) check(score(0) == baseline, "swap changed the score");
   check(display_state(display).find("swapped=true right=1 hdr_output=sdr exposure=-0.5EV gain_left=1.5 gain_right=2 ") != std::string::npos, "swap keeps input gains");
   key(display, SDLK_TAB);
+  if (worker) check(score(1) != baseline, "second rendition used stale HLG levels");
   check(display_state(display).find("swapped=true right=2 hdr_output=sdr exposure=-0.5EV gain_left=1.5 gain_right=0.75 sdr_white=100:203 hlg_peak=600:1000 hlg_gamma=1.10682:1.2") != std::string::npos,
         "Tab selects the active right input in file order");
   auto levels = display.displayed_hdr_levels();
@@ -139,11 +207,12 @@ void exercise_preview(hdr_output::Mode mode) {
   key(display, SDLK_S);
   levels = display.displayed_hdr_levels();
   check(levels.left.sdr_white_nits == 100 && levels.right.sdr_white_nits == 203 && levels.left.hlg.peak_nits() == 600 && levels.right.hlg.peak_nits() == 1000, "restored reference levels");
+  return baseline;
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   try {
     using hdr_output::Mode;
     hdr_output::NativeHdrStatus status;
@@ -153,8 +222,9 @@ int main() {
     check(status.use_native_texture(Mode::Auto) && !status.use_native_texture(Mode::Sdr), "HDR return must respect forced SDR output");
     const auto normal = overlay::preview_colors(1), boosted = overlay::preview_colors(2);
     check(normal.text_mod < boosted.text_mod && boosted.text_mod < 255, "preview text boost must retain highlight headroom");
-    exercise_preview(Mode::Auto);
-    exercise_preview(Mode::Sdr);
+    const auto* worker = argc == 2 ? argv[1] : nullptr;
+    const double automatic = exercise_preview(Mode::Auto, worker);
+    check(automatic == exercise_preview(Mode::Sdr, worker), "output selection changed PU21");
     std::puts("test_hdr_preview_display: OK");
     return 0;
   } catch (const std::exception& e) {

@@ -17,7 +17,8 @@ namespace fipc {
 constexpr size_t max_line = 4096;  // excluding LF
 constexpr size_t max_metrics = 32;
 constexpr uint64_t max_dimension = 8192;
-constexpr uint64_t max_frame_bytes = 4096ULL * 2160 * 3;  // per side, RGB24
+constexpr uint64_t max_pixels = 4096ULL * 2160;
+constexpr uint64_t max_frame_bytes = max_pixels * 6;  // per side, RGB48LE
 constexpr uint64_t max_frames = 1000000;
 
 inline void require(bool ok, const std::string& reason) {
@@ -81,10 +82,12 @@ struct Record {
     return number(get(key), upper);
   }
 
-  void check(const std::string& expected, std::initializer_list<const char*> keys) const {
+  void check(const std::string& expected, std::initializer_list<const char*> keys,
+             std::initializer_list<const char*> extra = {}) const {
     require(op == expected, "expected " + expected + ", got " + op);
-    require(fields.size() == keys.size(), "wrong field count in " + op);
+    require(fields.size() == keys.size() + extra.size(), "wrong field count in " + op);
     for (const auto key : keys) get(key);
+    for (const auto key : extra) get(key);
   }
 };
 
@@ -112,7 +115,7 @@ inline Record parse(const std::string& line) {
 
 using Field = std::pair<std::string, std::string>;
 
-inline std::string encode(const std::string& op, std::initializer_list<Field> fields = {}) {
+inline std::string encode(const std::string& op, const std::vector<Field>& fields = {}) {
   std::string line = "FIPC/3 " + op;
   for (const auto& field : fields) {
     require(token(field.second), "invalid outgoing field " + field.first);

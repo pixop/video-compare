@@ -4,6 +4,10 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <vector>
+extern "C" {
+#include <libavutil/intreadwrite.h>
+}
 #include <stdexcept>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -18,8 +22,7 @@ using namespace std::chrono;
 using namespace pixvqa_ipc;
 using Clock = steady_clock;
 
-// Transport-only peer. RGB48 here measures the byte volume, with no claim
-// about RGB48 scoring or HDR support in the production protocol.
+// Transport-only peer to isolate the cost of the pipes.
 int sink() {
 #ifdef _WIN32
   _setmode(_fileno(stdin), _O_BINARY);
@@ -71,31 +74,53 @@ void benchmark(const char* self, const char* worker, int w, int h) {
     });
   }
 
-  VideoFrameBufferPool pool;
-  AVFrame* a = av_frame_alloc();
-  AVFrame* b = av_frame_alloc();
-  for (auto* f : {a, b}) {
-    pool.allocate(f, w, h, AV_PIX_FMT_RGB24);
-    f->width = w;
-    f->height = h;
-    f->format = AV_PIX_FMT_RGB24;
-    std::memset(f->buf[0]->data, f == a ? 100 : 105, f->buf[0]->size);
-  }
-  for (const char* selection : {"psnr", "psnr,ssim,msssim"}) {
-    Client client(metrics::parse({selection}, {}, {}, {worker}));
-    measure(selection, size_t(w) * h * 6, 5, [&] {
-      std::string error;
-      if (!client.submit(a, b, {{0, 0, w, h}, 0, false, 33333}, error)) throw std::runtime_error(error);
-      Result result;
-      while (!client.poll(result)) SDL_Delay(1);
-      if (!result.error.empty()) throw std::runtime_error(result.error);
-      for (const auto& score : result.scores) {
-        if (!score.unavailable.empty()) throw std::runtime_error(score.unavailable);
+  for (const bool hdr : {false, true}) {
+    VideoFrameBufferPool pool;
+    AVFrame* a = av_frame_alloc();
+    AVFrame* b = av_frame_alloc();
+    const auto format = hdr ? AV_PIX_FMT_RGB48LE : AV_PIX_FMT_RGB24;
+    for (auto* f : {a, b}) {
+      pool.allocate(f, w, h, format);
+      f->width = w;
+      f->height = h;
+      f->format = format;
+      f->color_range = AVCOL_RANGE_JPEG;
+      f->color_primaries = hdr ? AVCOL_PRI_BT2020 : AVCOL_PRI_BT709;
+      f->color_trc = hdr ? (f == a ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084) : AVCOL_TRC_BT709;
+      if (hdr) {
+        for (int y = 0; y < h; ++y) {
+          auto* row = f->data[0] + y * f->linesize[0];
+          for (int c = 0; c < w * 3; ++c) {
+            AV_WL16(row + 2 * c, static_cast<uint16_t>(c * 1123 + y * 223 + (f == a ? 100 : 105)));
+          }
+        }
+      } else {
+        std::memset(f->buf[0]->data, f == a ? 100 : 105, f->buf[0]->size);
       }
-    });
+    }
+    const std::vector<std::string> selections = hdr ? std::vector<std::string>{"pu21-psnr", "pu21"}
+                                                    : std::vector<std::string>{"psnr", "psnr,ssim,msssim"};
+    for (const auto& selection : selections) {
+      Client client(metrics::parse({selection}, {}, {}, {worker}));
+      std::vector<double> submission;
+      measure(selection, size_t(w) * h * (hdr ? 12 : 6), 20, [&] {
+        std::string error;
+        const auto start = Clock::now();
+        if (!client.submit(a, b, {{0, 0, w, h}, 0, false, 33333}, error)) throw std::runtime_error(error);
+        submission.push_back(duration<double, std::micro>(Clock::now() - start).count());
+        Result result;
+        while (!client.poll(result)) SDL_Delay(1);
+        if (!result.error.empty()) throw std::runtime_error(result.error);
+        for (const auto& score : result.scores) {
+          if (!score.unavailable.empty()) throw std::runtime_error(score.unavailable);
+        }
+      });
+      std::sort(submission.begin() + 1, submission.end());
+      std::printf("  frame submission only, first %.1f us, warm p95 %.1f us\n", submission.front(), submission[19]);
+    }
+    av_frame_free(&a);
+    av_frame_free(&b);
   }
-  av_frame_free(&a);
-  av_frame_free(&b);
 }
 }  // namespace
 

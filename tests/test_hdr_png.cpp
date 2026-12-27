@@ -163,10 +163,24 @@ void test_mixed_cutout() {
   const std::unique_ptr<AVFrame, decltype(free_frame)> at_600(PngSaver::concatenate_as_pq(left, right, {{203}, {100, hdr_color::HlgReference(600)}}), free_frame);
   for (int c = 0; c < 3; ++c) {
     const auto sample = AV_RL16(hlg_concat->data[0] + (3 + c) * 2);
-    check(std::fabs(hdr_color::pq_rgb48_full_range_sample_to_nits(sample) - 203.0F) < 4.0F, "Combined PNG HLG reference white");
+    check(std::abs(int(sample) - 38060) <= 1, "Combined PNG HLG reference white");
     const auto adjusted = AV_RL16(at_600->data[0] + (3 + c) * 2);
-    check(std::fabs(hdr_color::pq_rgb48_full_range_sample_to_nits(adjusted) - 137.946F) < 0.1F, "Combined PNG HLG peak override");
+    check(std::abs(int(adjusted) - 35435) <= 1, "Combined PNG HLG peak override");
     check(AV_RL16(at_600->data[0] + c * 2) == expected[c], "HLG peak changed SDR cutout");
+  }
+  // Decimal vectors in hlg_pq.tsv, outside the 400-2000 nit gamma range.
+  left.color_trc = AVCOL_TRC_ARIB_STD_B67;
+  left.color_primaries = AVCOL_PRI_BT2020;
+  const uint16_t rgb[] = {65535, 0, 0, 8192, 32768, 61440};
+  const uint16_t pq[] = {34661, 0, 0, 17764, 33934, 48837};
+  for (int c = 0; c < 3; ++c) {
+    AV_WL16(left_pixels.data() + c * 2, rgb[c]);
+    AV_WL16(right_pixels.data() + c * 2, rgb[c + 3]);
+  }
+  const hdr_color::ReferencePair levels{{100, hdr_color::HlgReference(100)}, {100, hdr_color::HlgReference(4000)}};
+  const std::unique_ptr<AVFrame, decltype(free_frame)> pair(PngSaver::concatenate_as_pq(left, right, levels), free_frame);
+  for (int i = 0; i < 6; ++i) {
+    check(std::abs(int(AV_RL16(pair->data[0] + i * 2)) - pq[i]) <= 1, "combined PNG shared HLG luminance gain");
   }
 }
 

@@ -696,6 +696,9 @@ void VideoCompare::format_convert_video(const Side& side) {
         const AVPixelFormat format = format_converters_[side]->dest_pixel_format();
         frame_pool.allocate(frame_converted.get(), width, height, format);
         (*format_converters_[side])(frame_filtered.get(), frame_converted.get());
+        if (config_.metrics.external()) {
+          FrameMetadata::set_conversion_source(frame_converted.get(), frame_filtered.get());
+        }
         if (config_.native_hdr) {
           hdr_metadata::validate_hdr_converted_frame(side.to_string(), *frame_converted);
         }
