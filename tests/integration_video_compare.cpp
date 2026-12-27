@@ -36,6 +36,7 @@ extern "C" {
 // Capture the speed label actually sent to SDL_ttf, including after Tab.
 static std::atomic<int> seek_calls{0};
 static bool saw_seek_warning = false;
+static bool saw_capture_hint = false;
 
 // Read the actual right-hand image immediately before SDL presents the HStack.
 static bool capture_pictures = false;
@@ -82,8 +83,7 @@ extern "C" bool __wrap_SDL_PollEvent(SDL_Event* event) {
 
 static std::string hud_speed;
 static double max_clock_error_30fps = 0.0;
-extern "C" SDL_Surface* __real_TTF_RenderText_Blended(TTF_Font*, const char*, size_t, SDL_Color);
-extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended(TTF_Font* font, const char* text, size_t length, SDL_Color color) {
+static void observe_hud_text(const char* text) {
   if (std::strcmp(text, "Seeking requires seekable inputs") == 0) {
     saw_seek_warning = true;
   }
@@ -94,7 +94,22 @@ extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended(TTF_Font* font, const char
     hud_speed = text;
     max_clock_error_30fps = std::max(max_clock_error_30fps, std::fabs(std::atof(text + 1) - 30.0));
   }
+}
+
+extern "C" SDL_Surface* __real_TTF_RenderText_Blended(TTF_Font*, const char*, size_t, SDL_Color);
+extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended(TTF_Font* font, const char* text, size_t length, SDL_Color color) {
+  observe_hud_text(text);
   return __real_TTF_RenderText_Blended(font, text, length, color);
+}
+
+extern "C" SDL_Surface* __real_TTF_RenderText_Blended_Wrapped(TTF_Font*, const char*, size_t, SDL_Color, int);
+extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended_Wrapped(TTF_Font* font, const char* text, size_t length, SDL_Color color, int width) {
+  auto* surface = __real_TTF_RenderText_Blended_Wrapped(font, text, length, color, width);
+  observe_hud_text(text);
+  if (std::strstr(text, "Space to play") && std::strstr(text, "Alt+M to cancel") && surface && surface->w <= width) {
+    saw_capture_hint = true;
+  }
+  return surface;
 }
 
 // Fail the first backward seek through its final byte fallback, or fail recovery too.
@@ -351,7 +366,7 @@ bool vmaf_uhd() {
 
 int watchdog_ticks_for(const Scenario scenario) {
   if (scenario == Scenario::HdrSequenceMetrics) return std::getenv("PIXVQA_TEST_CVQA") ? 1550 : 160;
-  if (scenario == Scenario::HdrVmaf) return 600;
+  if (scenario == Scenario::HdrVmaf) return std::getenv("PIXVQA_TEST_CVQA") ? 1900 : 600;
   if (scenario == Scenario::HdrFrameMetrics && std::getenv("PIXVQA_TEST_CVQA")) return 1250;
   // 100 ms per tick. Stress seeks serialize on drain/restart; 12 s is too tight.
   // crop-copy walks several crop/copy/undo/Shift+X rounds after the shared settle.
@@ -1989,7 +2004,10 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     if (scenario == Scenario::HdrVmaf) {
       config.frame_buffer_size = 6;
       config.auto_loop_mode = Display::Loop::ForwardOnly;
-      config.metrics = metrics::parse({"vmaf"}, {vmaf_uhd() ? "duration=0.1:threads=4" : "duration=0.2:threads=4"}, {}, {worker});
+      // Exactly two pictures per CVQA interval at either rate.
+      const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
+      const auto opts = vmaf_uhd() ? "duration=0.1:cvqa-interval=0.033333:threads=4" : "duration=0.2:cvqa-interval=0.066667:threads=4";
+      config.metrics = metrics::parse({nr ? "vmaf,cvqa-hdr-nr" : "vmaf"}, {opts}, {}, {worker});
     } else {
       config.frame_buffer_size = 50;
       const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
@@ -2011,6 +2029,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       config.metrics = metrics::parse({"builtin,psnr"}, {"roi=full"}, {}, {worker});
     }
   }
+  if (config.metrics.external() && std::getenv("PIXVQA_TEST_EXPORT")) config.metrics.export_format = metrics::Export::Both;
   if (scenario == Scenario::HighDpiInput) {
     config.high_dpi_allowed = true;
     // The requested dimensions refer to physical pixels in high-DPI mode.
@@ -2290,6 +2309,12 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       }
       return true;
     };
+#ifdef TEST_WRAP_SEEK
+    if (!saw_capture_hint) {
+      std::fprintf(stderr, "FAIL missing or clipped capture controls\n");
+      exit_code = EXIT_FAILURE;
+    }
+#endif
     if (!valid(1, "coverage=complete", 48, 6, false) || !valid(2, "mode=buffer", 50, 6, false) ||
         !valid(3, "coverage=partial-eof", 34, 4, true)) {
       std::fprintf(stderr, "FAIL HLG sequence timing, pooling, QCS or side attribution\n");

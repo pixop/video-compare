@@ -1,0 +1,166 @@
+# PixVQA report files
+
+To compare HDR VMAF against the reference on the left and estimate CVQA-HDR-NR
+on both sides, use a [configured PixVQA worker](PIXVQA_IPC.md) and run
+
+```sh
+video-compare --hdr --metrics vmaf,cvqa-hdr-nr \
+  --metrics-options roi=full:duration=10:cvqa-interval=0.25:export=both \
+  reference-hlg.mkv encode-pq.mkv
+```
+
+Press **Ctrl+M** to score the synchronized frame buffer or **Alt+M** for ten
+seconds starting with the displayed pair. A timed capture can extend beyond
+the buffer. Press **Space** if it is waiting for forward playback. Press
+**M** for a single-frame estimate. The player writes a separate report for
+each job, including jobs with unavailable metrics or a worker error. The
+console prints the job number and each saved filename.
+
+Use `export=csv`, `export=json` or `export=both` in `--metrics-options`.
+The default is `off`. Only the command line or an explicit `-o` profile may
+enable writing. Select at least one PixVQA metric. Built-in frame scores
+stay in the console, where they share the PixVQA job number and frame keys
+when used together. Preloading, rejected shortcuts and cancelled jobs
+produce no report.
+
+## Finding a report
+
+Files go in the current working directory. For example, the first two
+requests above can produce the following files.
+
+```text
+reference-hlg_encode-pq_metrics_0001.csv
+reference-hlg_encode-pq_metrics_0001.json
+reference-hlg_encode-pq_metrics_0002.csv
+reference-hlg_encode-pq_metrics_0002.json
+```
+
+The stem uses cleaned input basenames in visual order and the request
+number. If a name is taken, both formats use the same available suffix
+such as `_2`. Existing files are never replaced. Reports include input
+basenames and diagnostic text, so check them before sharing.
+
+Writing runs on the worker thread after scoring. Both temporary files
+must close successfully before publication begins. Each final file appears
+atomically. The pair is published one file at a time, so a crash or a
+publication error can leave one valid file without its companion. Ignore
+`.part` files from interrupted runs. A write error appears on the HUD and
+in the console, alongside the computed scores. Pressing the active sequence
+shortcut again cancels the job until publication begins.
+
+## Schema version 1
+
+Use a UTF-8 JSON or CSV reader. JSON has a top-level `schema_version` of
+`1`. CSV has a header and repeats `schema_version`, `export_id`, `job_id`,
+`mode` and `job_status` on every record. `export_id` is the filename stem
+shared by both files. `job_id` counts requests within a player session.
+
+| JSON | CSV `record` | Contents |
+|---|---|---|
+| `job` | `job` | Player version, mode, status, failure message, coverage, media clock, start position, source mapping, canvas, paired crop and CVQA schedule |
+| `options` | `options` | Selected presets and expanded metrics, requested device, threads, preload, duration, interval, NR sides, region, QCS settings and output format |
+| `worker` | `worker` | Protocol, build and worker version when connected |
+| `inputs.left`, `inputs.right` | `input` with `side` | Original source and dimensions, first key, transfer, color tags, depth, gain, reference levels, active picture and independent crop |
+| `models` keyed by metric | `model` with `metric` | Model identity, asset digests, device and conversion or inference details reported by the worker |
+| `timeline[]` | `pair` | One row per comparison position, including positions without a CVQA sample |
+| `summaries[]` | `summary` | One row per metric and side with score, pooling, sample counts, minimum, QCS and reasons |
+| `samples[]` | `sample` | Individual measurements or indexed failures, each with its original pair timing and keys |
+
+The first five groups use one CSV row per `field` and `data` value.
+The last three use named columns matching the JSON keys. An empty numeric
+cell corresponds to JSON `null`. A CSV text cell beginning with `=`,
+`+`, `-`, `@`, a tab, a line break or a literal apostrophe receives one
+leading apostrophe for spreadsheet safety. Remove one such prefix from
+text when comparing to JSON. Signed numeric columns retain their sign.
+
+### Timing, regions and coverage
+
+* `mode` is `frame`, `buffer` or `capture`. `index` is zero-based, relative
+  to that job. Use it to join samples to the timeline. Two comparisons
+  can share a held source frame. Delayed VMAF scores keep the index of
+  the pair they measure.
+* Times ending in `_us` are microseconds. `pts_us` is comparison time.
+  `left_pts_us` and `right_pts_us` are the timestamps on the aligned input
+  frames. `shift_us` records the alignment offset. Frame keys include
+  timestamp and filter generation. All come from the captured comparison
+  even if the player subsequently moves. Unknown timing fields are null.
+* `width` and `height` in `job` describe the comparison canvas. Coordinates
+  are canvas pixels. `inputs` identifies visual sides with `source` values
+  such as `left` and `right-2` after swaps. `reference`, `test` and
+  `roi_*` apply to paired requests. For NR use each input's `nr_roi`,
+  encoded as `x:y:width:height`.
+* `job.status` is `complete`, `partial`, `unavailable` or `failed`. Read
+  `job.error` for a terminal failure. A partial job can have valid results
+  and a skipped metric, an incomplete trace, or an early end of file.
+  `coverage` describes the window separately. `partial-eof` marks a
+  shortened capture. Compare `requested_s` with `span_us`, including the
+  last frame duration. `pairs` counts timeline entries. `submitted_pairs`
+  and `processed_pairs` distinguish queued and acknowledged work.
+* For HDR VMAF check `models.vmaf.id`, `sha256`, `color_ref`, `color_dist`
+  and the two `hlg_to_pq_*` flags. CVQA includes checkpoint and profile
+  digests. Cross-check each input's original `transfer` with the score's
+  `effective_transfer`. HLG uses the recorded peak and system gamma for its
+  PQ rendering. These scores are independent of the display preview.
+
+### Reading scores
+
+`side` is `pair`, `left` or `right`. Group by `export_id`, `metric` and
+`side`. A finite score has `status=ok`. A perfect PSNR or XPSNR can have
+`status=positive-infinity`. It has an empty value and contributes 100%
+to QCS. A failed or skipped score has `status=unavailable` and a `reason`.
+An indexed failure counts toward `excluded`. Numeric values retain the
+worker's precision. `minimum_status` and `qcs_status` describe those
+fields independently. `worst_pts_us` is the comparison time of the first
+minimum.
+
+* Frame scores and single-frame estimates have neither a temporal minimum
+  nor QCS. VMAF on a single frame has a different motion context from a
+  sequence.
+* For a sequence, VMAF reports the mean of per-frame scores. PSNR pools
+  mean squared error before converting to decibels. See the [pooling
+  rules](PIXVQA_IPC.md#how-to-read-qcs) for other paired metrics.
+* CVQA reports `kind=sampled`. `cvqa_step` and `cvqa_spacing_s` describe
+  the actual cadence. `cvqa_intervals` counts complete intervals and
+  `cvqa_tail_frames` the unused tail. At 30 fps and `cvqa-interval=0.25`,
+  indices are 4, 12, 20 and so on. The pooled `value` is calibrated once
+  from the mean `raw` prediction. QCS uses the calibrated `value` of each
+  individual midpoint on that side.
+* SimpleVQA has `kind=pooled-only` and a `spatial_samples` count. It
+  supplies no per-frame trace, minimum or QCS.
+
+`options.qcs` is the configured preference. `qcs_enabled` records the
+sequence request sent to the worker. `qcs_ranges` contains any overrides
+in the protocol's `metric:lower:upper` form. Use each summary's
+`qcs_lower` and `qcs_upper` for the actual bounds, including defaults.
+
+### Recompute QCS from a CSV file
+
+The following Python 3 example checks every reported QCS in a file.
+A partial job can still have a valid QCS for another metric or side.
+
+```python
+import csv
+import math
+import sys
+
+with open(sys.argv[1], encoding="utf-8", newline="") as stream:
+    rows = list(csv.DictReader(stream))
+
+for summary in rows:
+    if summary["record"] != "summary" or summary["qcs_status"] != "ok":
+        continue
+    lo = float(summary["qcs_lower"])
+    hi = float(summary["qcs_upper"])
+    contributions = []
+    for row in rows:
+        if row["record"] != "sample" or row["status"] == "unavailable":
+            continue
+        if any(row[k] != summary[k] for k in ("export_id", "metric", "side")):
+            continue
+        score = math.inf if row["status"] == "positive-infinity" else float(row["value"])
+        contributions.append(min(1, max(0, (score - lo) / (hi - lo))))
+    assert len(contributions) == int(summary["samples"])
+    qcs = 100 * math.fsum(contributions) / len(contributions)
+    assert abs(qcs - float(summary["qcs"])) < 1e-9
+    print(summary["metric"], summary["side"], qcs)
+```

@@ -2922,7 +2922,6 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
   SDL_Rect fill_rect;
   SDL_Rect text_rect;
-  SDL_Surface* text_surface;
 
   if (show_hud_) {
     static constexpr int HUD_SCANLINE_GAP = 2;
@@ -3125,18 +3124,33 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
   // render (optional) message
   if (!pending_message_.empty()) {
-    message_shown_at_ = SDL_GetTicks();
-    text_surface = TTF_RenderText_Blended(big_font_, pending_message_.c_str(), pending_message_.length(), overlay_colors_.text);
-
-    if (message_texture_ != nullptr) {
-      SDL_DestroyTexture(message_texture_);
+    // Long status messages (including PixVQA capture controls) must stay
+    // readable in a small window. Keep the usual size for short notices.
+    const auto* text = pending_message_.c_str();
+    const auto length = pending_message_.size();
+    const int available = std::max(1, drawable_width_ - 16);
+    int width = 0, height = 0;
+    SDL_Surface* surface = nullptr;
+    const bool large = TTF_GetStringSizeWrapped(big_font_, text, length, 0, &width, &height) && width <= available;
+    if (large && pending_message_.find('\n') == std::string::npos) {
+      surface = TTF_RenderText_Blended(big_font_, text, length, overlay_colors_.text);
+    } else {
+      auto* font = large ? big_font_ : small_font_;
+      if (!large) TTF_GetStringSizeWrapped(font, text, length, 0, &width, &height);
+      const int wrap = width > 0 && width < available ? width + 1 : available;
+      const auto alignment = TTF_GetFontWrapAlignment(font);
+      TTF_SetFontWrapAlignment(font, TTF_HORIZONTAL_ALIGN_CENTER);
+      surface = TTF_RenderText_Blended_Wrapped(font, text, length, overlay_colors_.text, wrap);
+      TTF_SetFontWrapAlignment(font, alignment);
     }
-    message_texture_ = SDL_CreateTextureFromSurface(renderer_, text_surface);
-
-    message_width_ = text_surface->w;
-    message_height_ = text_surface->h;
-    SDL_DestroySurface(text_surface);
-
+    if (surface) {
+      if (message_texture_) SDL_DestroyTexture(message_texture_);
+      message_texture_ = SDL_CreateTextureFromSurface(renderer_, surface);
+      message_width_ = surface->w;
+      message_height_ = surface->h;
+      message_shown_at_ = SDL_GetTicks();
+      SDL_DestroySurface(surface);
+    }
     pending_message_.clear();
   }
   constexpr Uint32 message_duration_ms = 4000;

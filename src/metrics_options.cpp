@@ -51,6 +51,8 @@ void set_option(Options& out, const std::string& key, const std::string& value) 
     out.device = value;
   } else if ((key == "qcs" || key == "preload") && (value == "on" || value == "off")) {
     (key == "qcs" ? out.qcs : out.preload) = value == "on";
+  } else if (key == "export" && contains({"off", "csv", "json", "both"}, value)) {
+    out.export_format = value == "csv" ? Export::Csv : value == "json" ? Export::Json : value == "both" ? Export::Both : Export::Off;
   } else if (key == "roi" && contains({"auto", "visible", "full"}, value)) {
     out.roi = value == "auto" ? Region::Auto : value == "visible" ? Region::Visible : Region::Full;
   } else if (key == "nr-sides" && contains({"both", "left", "right"}, value)) {
@@ -61,6 +63,12 @@ void set_option(Options& out, const std::string& key, const std::string& value) 
 }
 
 }  // namespace
+
+bool enables_export(const std::string& settings) {
+  const auto entries = assignments("--metrics-options", settings, ':');
+  const auto it = entries.find("export");
+  return it != entries.end() && it->second != "off";
+}
 
 bool Options::frame_nr() const {
   return contains(expand(false, false), "cvqa-hdr-nr");
@@ -131,6 +139,9 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
   }
   for (const auto& text : settings) {
     for (const auto& pair : assignments("--metrics-options", text, ':')) set_option(out, pair.first, pair.second);
+  }
+  if (out.export_format != Export::Off && !out.external()) {
+    throw std::logic_error("--metrics-options export requires a PixVQA metric. Select --metrics auto or another external metric.");
   }
   if (!ranges.empty() && !out.qcs) throw std::logic_error("--qcs-range conflicts with qcs=off");
   const auto sdr = out.expand(false, true);

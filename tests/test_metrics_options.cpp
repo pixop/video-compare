@@ -23,6 +23,15 @@ int main() {
   using metrics::parse;
   const auto defaults = parse({}, {}, {}, {});
   expect(defaults.builtin && !defaults.external() && !defaults.preload, "built-in default");
+  using metrics::Export;
+  expect(defaults.export_format == Export::Off, "no implicit file writes");
+  expect(parse({"auto"}, {"export=both"}, {}, {}).export_format == Export::Both, "paired export");
+  expect(parse({"vmaf"}, {"export=csv"}, {}, {}).export_format == Export::Csv, "CSV export");
+  expect(parse({"nr"}, {"export=csv", "device=cpu:export=json"}, {}, {}).export_format == Export::Json, "JSON override");
+  expect(parse({"auto"}, {"export=both", "export=off"}, {}, {}).export_format == Export::Off, "disable export");
+  invalid({"auto"}, {"export=on"});
+  invalid({"auto"}, {"export=csv:export=json"});
+  invalid({"builtin"}, {"export=both"});
   const auto automatic = parse({}, {}, {}, {"some directory/pixvqa"});
   expect(!automatic.builtin && automatic.expand(false, false) == Names{"psnr", "ssim", "msssim", "vmaf"}, "implicit auto");
   expect(automatic.expand(true, false) == Names{"pu21-psnr", "pu21-ssim", "pu21-msssim", "vmaf"}, "HDR auto");

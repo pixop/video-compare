@@ -49,7 +49,9 @@ licenses/FFMPEG-SOURCE.txt
 *.mkv
 *.mov
 *.py
+!/tests/check_metrics_exports.py
 *.csv
+*_metrics_*.part
 *.avi
 *.ts
 /vmaf_*

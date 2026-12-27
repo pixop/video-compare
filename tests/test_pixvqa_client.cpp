@@ -16,6 +16,7 @@ extern "C" {
 #include "frame_metadata.h"
 #include "pixvqa/fipc.hpp"
 #include "metrics_history.h"
+#include "metrics_export.h"
 #include "pixvqa_client.h"
 #include "video_frame_buffer_pool.h"
 
@@ -808,6 +809,78 @@ void check_learned(const string& path) {
   }
 }
 
+// Run from a private test directory. Exercise the same worker, IPC thread
+// and writer as playback, including failures late in the exchange.
+void export_case(const string& path, const string& name) {
+  const bool simple = name == "simple";
+  const bool frame = name == "frame";
+  const bool manual = name == "seal";
+  const bool single = name == "json" || name == "csv";
+  const string format = name == "off" || manual ? "off" : single ? name : "both";
+  scenario(frame ? "nr-oom" : simple ? "sv-ok" : name == "cancel" ? "silent" :
+           name == "failed" ? "seq-end-index" : "seq-end");
+  auto options = metrics::parse({frame ? "cvqa-hdr-nr" : simple ? "simplevqa" : "psnr,xpsnr"},
+                                {"device=cpu:threads=1:export=" + format + (simple ? ":preload=on:nr-sides=right" : "")}, {}, {path});
+  if (name == "disabled") options.qcs = false;
+  Client client(options);
+  if (frame) {
+    submit_golden48(client, true);
+  } else {
+    if (simple) expect(!wait_result(client).id, "expected preload");
+    FrameContext ctx{{0, 0, 2, 2}};
+    ctx.mode = name == "cancel" ? Mode::Capture : Mode::Buffer;
+    ctx.rate = {simple ? 1u : 25u, 1, 1};
+    ctx.left_file = "/private/left.mkv";
+    ctx.right_file = "https://user:token@example.org/media/right.mkv?key=secret";
+    if (name == "names") {
+      ctx.left_file = "/private/=Hé,\"llo\"\n%05d.mkv";
+      ctx.right_file = "C:\\private\\@測試.mp4";
+    }
+    VideoFrameBufferPool pool;
+    auto* a = av_frame_alloc();
+    pool.allocate(a, 2, 2, AV_PIX_FMT_RGB24);
+    a->width = a->height = 2;
+    a->format = AV_PIX_FMT_RGB24;
+    std::memset(a->buf[0]->data, 0, a->buf[0]->size);
+    FrameMetadata::set_filter_generation(a, 0);
+    a->pts = 0;
+    auto* b = av_frame_clone(a);
+    b->pts = 40000;
+    std::vector<PairView> pairs{{a, a, 0, 40000, 0}, {b, b, 40000, 40000, 0}};
+    if (simple) {
+      pairs.clear();
+      for (int i = 0; i < 8; ++i) pairs.push_back({a, a, i * 1000000, 1000000, -25000});
+    }
+    if (name == "cancel") pairs.resize(1);
+    string error;
+    if (!client.sequence(pairs, ctx, error)) throw std::runtime_error(error);
+    av_frame_free(&a);
+    av_frame_free(&b);
+  }
+  if (name == "cancel") expect(client.cancel(), "cancellation lost");
+  auto result = wait_result(client);
+  if (name == "cancel") {
+    expect(result.error == "cancelled" && result.files.empty(), "cancelled export");
+    return;
+  }
+  expect((name == "failed") == !result.error.empty(), "unexpected terminal status " + result.error);
+  if (name == "disk") {
+    expect(!result.export_error.empty() && result.files.empty() && result.scores.at(0).perfect, "write failure lost scores");
+    return;
+  }
+  expect(result.export_error.empty(), result.export_error);
+  expect(result.files.size() == (format == "off" ? 0u : single ? 1u : 2u), "wrong report count");
+  if (manual) {
+    // Let the harness interrupt or race the publisher after both closes.
+    options.export_format = metrics::Export::Both;
+    const std::atomic<bool> stop{false};
+    metrics::write_export(result, options, stop, [] {
+      emit("closed");
+      return line() == "publish";
+    });
+  }
+}
+
 void check_discovery() {
   const auto* path = SDL_getenv("PATH");
   const string saved = path ? path : "";
@@ -931,7 +1004,9 @@ int main(int argc, char** argv) {
   try {
     if (argc == 2 && string(argv[1]) == "--frame-ipc-worker") return worker();
     expect(SDL_Init(0), SDL_GetError());
-    if (argc == 2 && string(argv[1]) == "--discover") {
+    if (argc == 3 && string(argv[1]) == "--export-case") {
+      export_case(argv[0], argv[2]);
+    } else if (argc == 2 && string(argv[1]) == "--discover") {
       scenario("reuse");
       Client client(metrics::parse({"psnr"}, {}, {}, {}));
       submit(client);

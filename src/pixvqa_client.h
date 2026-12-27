@@ -33,6 +33,7 @@ struct Timeouts {
 };
 
 enum class Mode { Frame, Buffer, Capture };
+enum class Stage { Idle, Connecting, Loading, Scoring, Finishing, Exporting, Publishing };
 
 // A view is borrowed only during submission. Capture time is on the
 // synchronized timeline and independent of display order or redraws.
@@ -57,12 +58,18 @@ struct FrameContext {
   SDL_Rect left_visible{}, right_visible{};
   Mode mode{Mode::Frame};
   fipc::Rate rate{};
+  std::string left_file, right_file;  // frozen visual order, only basenames are exported
 };
 
 struct Sample {
   uint64_t index;
   double value, raw;
   bool perfect;
+};
+
+struct FailedSample {
+  uint64_t index;
+  std::string reason;
 };
 
 struct Score {
@@ -74,11 +81,15 @@ struct Score {
   std::string side, effective;
   double raw{0};
   std::vector<Sample> samples;
+  std::vector<FailedSample> failures;
   uint64_t excluded{0}, worst_index{0}, spatial_samples{0};
   double minimum{0}, qcs{0};
   bool minimum_perfect{false};
   fipc::Bounds bounds{};
   std::string qcs_unavailable, sample_error;
+
+  const char* kind(Mode mode) const;
+  const char* pooling() const;
 };
 
 struct ModelInfo {
@@ -92,12 +103,20 @@ struct VmafInfo {
   int depth{0};
 };
 
+struct Dimensions {
+  int width{0}, height{0};
+};
+
 struct Result {
   uint64_t id{0};  // zero is a preload report
   FrameContext context;
   fipc::Picture left, right;
   std::string left_key, right_key;
-  std::string worker;
+  Dimensions canvas, left_source, right_source;
+  Timing first{};
+  std::string worker, protocol, version, build;
+  bool qcs_enabled{false};
+  std::string qcs_ranges;
   std::string device;
   ModelInfo model, simple_model;
   VmafInfo vmaf;
@@ -105,7 +124,11 @@ struct Result {
   std::vector<Timing> timeline;
   uint64_t span_us{0};
   bool short_eof{false};
-  std::string error;
+  uint64_t submitted{0}, processed{0};
+  std::string error, export_error;
+  std::vector<std::string> files;
+
+  const char* status() const;
 };
 
 class Client {
@@ -118,6 +141,7 @@ class Client {
   // Keeps independent AVFrame references until the exchange has finished.
   // Never waits for a preceding job, the subprocess or the scoring thread.
   bool submit(const AVFrame* left, const AVFrame* right, FrameContext context, std::string& error);
+  bool submit(const PairView& pair, FrameContext context, std::string& error);
   // A buffer snapshot is sealed at submission. A live capture starts
   // with one pair and can accept at most two additional unconsumed pairs.
   bool sequence(const std::vector<PairView>& pairs, FrameContext context, std::string& error);
@@ -127,7 +151,9 @@ class Client {
   size_t processed() const { return processed_.load(); }
   static constexpr size_t max_sequence_pairs = 100000;
   bool poll(Result& result);
-  void cancel();
+  bool cancel();
+  Stage stage() const { return stage_.load(); }
+  uint64_t last_id() const { return next_id_ - 1; }  // submission thread only
 
  private:
   struct Job;
@@ -144,6 +170,7 @@ class Client {
   bool busy_{false};
   bool stop_{false}, waiting_{false}, cancelled_{false};
   std::atomic<size_t> processed_{0};
+  std::atomic<Stage> stage_{Stage::Idle};
   std::atomic<bool> interrupt_{false};
   std::thread thread_;
 };

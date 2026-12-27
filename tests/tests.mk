@@ -54,7 +54,7 @@ tests/test_timestamps$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_metrics_options$(EXE): src/metrics_options.o $(decoder_test_objects)
 tests/test_metrics_options$(EXE): TEST_LIBS = $(LDLIBS)
-pixvqa_test_objects = src/pixvqa_client.o src/pixvqa_process.o src/pixvqa_picture.o src/hdr_color.o src/metrics_options.o src/frame_metadata.o $(decoder_test_objects)
+pixvqa_test_objects = src/metrics_export.o src/metrics_file.o src/version.o src/pixvqa_client.o src/pixvqa_process.o src/pixvqa_picture.o src/hdr_color.o src/metrics_options.o src/frame_metadata.o $(decoder_test_objects)
 tests/test_pixvqa_client$(EXE): $(pixvqa_test_objects)
 tests/test_pixvqa_client$(EXE): TEST_LIBS = $(LDLIBS)
 
@@ -95,6 +95,15 @@ check-pixvqa-vmaf check-pixvqa-vmaf-uhd: $(integration_bin)
 	  PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-vmaf \
 	    "$$media/metrics_ref_$${pair%-*}.mkv" "$$media/metrics_test_$${pair#*-}.mkv"; \
 	done
+
+.PHONY: check-metrics-exports check-pixvqa-exports check-pixvqa-exports-uhd
+check-metrics-exports: tests/test_pixvqa_client$(EXE)
+	python3 tests/check_metrics_exports.py --client $<
+
+check-pixvqa-exports-uhd: export PIXVQA_TEST_VMAF_UHD=1
+check-pixvqa-exports check-pixvqa-exports-uhd: $(integration_bin)
+	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to PixVQA with pinned libvmaf and CVQA configured"; exit 1; }
+	PIXVQA_BIN="$(PIXVQA_BIN)" python3 tests/check_metrics_exports.py --playback $<
 
 .PHONY: check-pixvqa-playback
 check-pixvqa-playback: check-pixvqa-ipc $(integration_bin) tests/test_hdr_preview_display$(EXE)
@@ -211,14 +220,15 @@ tests/test_scope_color$(EXE): TEST_LIBS = $(LDLIBS)
 
 ifeq ($(shell uname),Linux)
 $(integration_obj): override CXXFLAGS += -DTEST_WRAP_SEEK
-integration_wrap_seek = -Wl,--wrap=av_seek_frame -Wl,--wrap=TTF_RenderText_Blended -Wl,--wrap=SDL_PollEvent -Wl,--wrap=SDL_RenderPresent
+integration_wrap_seek = -Wl,--wrap=av_seek_frame -Wl,--wrap=TTF_RenderText_Blended \
+	-Wl,--wrap=TTF_RenderText_Blended_Wrapped -Wl,--wrap=SDL_PollEvent -Wl,--wrap=SDL_RenderPresent
 endif
 
 $(integration_bin): $(integration_obj) $(integration_app_obj)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(integration_wrap_seek) $(LDLIBS)
 
 .PHONY: check
-check: $(test_bin) $(target)
+check: $(test_bin) $(target) check-metrics-exports
 	sh tests/check_input_options.sh ./$(target)
 	PIXVQA_TEST_SCENARIO=preview ./tests/test_hdr_preview_display$(EXE) ./tests/test_pixvqa_client$(EXE)
 	@set -e; temp=$$(mktemp -d); trap 'rm -rf "$$temp"' EXIT; \

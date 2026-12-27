@@ -200,6 +200,18 @@ two complete intervals. At 30 fps use **Alt+M** or set
     video-compare --hdr --metrics pu21,nr --metrics-options preload=on left-hlg.mkv right-pq.mkv
     video-compare --metrics nr --metrics-options nr-sides=right:device=cpu reference.mp4 encode.mp4
 
+Add `--metrics-options export=both` to save a [CSV and JSON report](docs/PIXVQA_EXPORT.md)
+for each PixVQA request. Use `csv` or `json` for one format. The default is
+`off`. For example, to compare HDR VMAF with separate CVQA-HDR-NR scores
+on the same frames, run
+
+    video-compare --hdr --metrics vmaf,cvqa-hdr-nr --metrics-options roi=full:cvqa-interval=0.25:export=both reference-hlg.mkv encode-pq.mkv
+
+Press **Ctrl+M** on a filled buffer or **Alt+M** during playback. The HUD
+shows progress. The console lists the new filenames in the working
+directory. Each report includes timestamps, source transfers, model
+identifiers and the samples used for QCS. A cancelled job writes no report.
+
 Use `--metrics builtin,psnr,ssim` to see both reports. See the
 [PixVQA guide](docs/PIXVQA_IPC.md) for executable discovery, settings,
 region selection and current limits. Both native HDR output and the SDR
@@ -280,8 +292,8 @@ the corresponding FFmpeg filter options. With `--hdr`, see [HDR scope options an
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory
-from which you run `video-compare`. The file is loaded automatically. The executable override
-`--pixvqa` requires the command line or an explicitly selected options file.
+from which you run `video-compare`. The file is loaded automatically. Use the command line or
+an explicitly selected options file to set `--pixvqa` or enable PixVQA exports.
 For example, to reverse the mouse wheel
 zoom direction, add:
 
@@ -361,7 +373,8 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 - `Shift+A`: Seek to the previous frame (best with intra-frame formats)
 - `Ctrl+Shift+D`: Seek to the next keyframe
 - `Ctrl+Shift+A`: Seek to the previous keyframe
-- `Shift+M`: Cycle display mode
+- `Shift+M` cycles the display mode forward
+- `Ctrl+Shift+M` cycles the display mode backwards
 - `Shift+S`: Cycle aspect view mode
 - `Shift+F`: Select a region and save cutouts as PNGs
 - `Shift+4..9`: Physical pixel scale 25–800%

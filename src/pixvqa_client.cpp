@@ -13,6 +13,7 @@ extern "C" {
 #include <libavutil/frame.h>
 }
 #include "frame_metadata.h"
+#include "metrics_export.h"
 #include "pixvqa/fipc.hpp"
 #include "pixvqa_process.h"
 #include "string_utils.h"
@@ -69,8 +70,8 @@ std::string pts(const AVFrame& frame) {
 
 class Session {
  public:
-  Session(const metrics::Options& options, const Timeouts& timeouts, const std::atomic<bool>& interrupt)
-      : options_(options), timeouts_(timeouts), pipe_(interrupt) {}
+  Session(const metrics::Options& options, const Timeouts& timeouts, const std::atomic<bool>& interrupt, std::atomic<Stage>& stage)
+      : options_(options), timeouts_(timeouts), pipe_(interrupt), stage_(stage) {}
 
   void connect(Result& result) {
     if (!pipe_.running()) {
@@ -111,15 +112,22 @@ class Session {
           min_side48_[std::string("pu21-") + name] = min48;
         }
       }
+      protocol_ = "FIPC/3." + to_string(minor);
+      version_ = hello.get("version");
+      build_ = hello.get("build");
       worker_ = path + " " + hello.get("version") + " (" + hello.get("build") + "), formats=" + hello.get("formats") +
                 ", metrics=" + hello.get("metrics") + ", native-devices=" + hello.get("devices") +
                 ", configured-models=" + hello.get("models");
     }
     result.worker = worker_;
+    result.protocol = protocol_;
+    result.version = version_;
+    result.build = build_;
   }
 
   void preload(Result& result, ModelEligibility eligible) {
     const auto request = [&](const std::string& metric, ModelInfo& model) {
+      stage_ = Stage::Loading;
       pipe_.send(fipc::encode("PRELOAD", {{"id", "0"}, {"metric", metric}, {"device", options_.device},
                                           {"threads", to_string(options_.threads)}}), Clock::now() + timeouts_.transfer);
       const auto reply = read("0", Clock::now() + timeouts_.load);
@@ -180,6 +188,7 @@ class Session {
     plan.native = selection;
     plan.nr = nr;
     plan.sequence = sequence;
+    plan.exporting = options_.export_format != metrics::Export::Off;
     plan.simple_requested = wants_simple;
     plan.deferred = deferred_ && (contains(selection, simple) || std::any_of(selection.begin(), selection.end(), fipc::deferred));
     std::vector<std::string> sides;
@@ -205,12 +214,15 @@ class Session {
         }
       }
       // A single pooled SimpleVQA scalar has no temporal QCS.
-      const bool qcs = options_.qcs && !(selection.size() == 1 && selection.front() == simple);
-      fields.insert(fields.end(), {{"qcs", qcs ? "on" : "off"}, {"ranges", ranges.empty() ? "none" : fipc::join(ranges)},
+      result.qcs_enabled = options_.qcs && !(selection.size() == 1 && selection.front() == simple);
+      if (!ranges.empty()) result.qcs_ranges = fipc::join(ranges);
+      fields.insert(fields.end(), {{"qcs", result.qcs_enabled ? "on" : "off"}, {"ranges", ranges.empty() ? "none" : result.qcs_ranges},
                                    {"tick-us", to_string(ctx.rate.tick_us)}, {"cvqa-interval", fipc::decimal(options_.cvqa_interval)}});
     }
     pipe_.send(fipc::encode("BEGIN", fields), Clock::now() + timeouts_.transfer);
+    if (nr) stage_ = Stage::Loading;
     if (!negotiate(id, result, plan, roi, wide)) return;
+    stage_ = Stage::Scoring;
 
     const auto first_accepted = result.scores.size();
     if (sequence) {
@@ -243,6 +255,7 @@ class Session {
     }
     const auto frames = to_string(result.timeline.size());
     result.span_us = span(result.timeline.front(), result.timeline.back());
+    stage_ = Stage::Finishing;
     const auto finish = Clock::now() + timeouts_.transfer;
     if (cancel) {
       pipe_.send(fipc::encode("CANCEL", {{"id", id}}), finish);
@@ -277,7 +290,7 @@ class Session {
 
  private:
   struct Plan {
-    bool nr{false}, partial{false}, sequence{false}, deferred{false}, simple_requested{false};
+    bool nr{false}, partial{false}, sequence{false}, deferred{false}, simple_requested{false}, exporting{false};
     fipc::Schedule schedule;
     std::vector<std::string> native, sides, simple_sides;
     fipc::Rect left, right;
@@ -349,6 +362,13 @@ class Session {
   static void record_score(Result& result, Plan& plan, uint64_t position, Score score) {
     if (!score.unavailable.empty()) plan.partial = true;
     if (!plan.sequence) {
+      if (plan.exporting) {
+        if (score.unavailable.empty()) score.samples.push_back({position, score.value, score.raw, score.perfect});
+        else {
+          score.excluded = 1;
+          score.failures.push_back({position, score.unavailable});
+        }
+      }
       result.scores.push_back(std::move(score));
       return;
     }
@@ -363,6 +383,7 @@ class Session {
       else if (score.clamp != "none" && score.clamp != found->clamp) found->clamp = "both";
     } else {
       ++found->excluded;
+      if (plan.exporting) found->failures.push_back({position, score.unavailable});
       if (found->sample_error.empty()) found->sample_error = score.unavailable;
     }
   }
@@ -676,11 +697,12 @@ class Session {
   const metrics::Options& options_;
   const Timeouts& timeouts_;
   Process pipe_;
+  std::atomic<Stage>& stage_;
   bool extended_{false}, independent_{false}, sequences_{false}, deferred_{false};
   uint64_t max_side_{0}, max_bytes_{0}, max_pixels_{0}, max_frames_{0};
   std::vector<std::string> advertised_, transfers_, modes_, qcs_;
   std::map<std::string, uint64_t> min_side_, min_side48_;
-  std::string worker_;
+  std::string worker_, protocol_, version_, build_;
 };
 
 }  // namespace
@@ -753,6 +775,10 @@ bool Client::Job::retain(const PairView& view, const metrics::Options& options, 
     width = left->width;
     height = left->height;
     first = t;
+    result->first = t;
+    result->canvas = {width, height};
+    result->left_source = {left_geometry[0], left_geometry[1]};
+    result->right_source = {right_geometry[0], right_geometry[1]};
     result->left = a;
     result->right = b;
     result->left_key = FrameMetadata::make_frame_key(left);
@@ -810,25 +836,52 @@ Client::~Client() {
   thread_.join();
 }
 
-void Client::cancel() {
-  std::lock_guard<std::mutex> lock(mutex_);
-  if (!busy_) return;
-  if (completed_) {
-    completed_->scores.clear();
-    completed_->error = "cancelled";
-    return;
+const char* Score::kind(Mode mode) const {
+  if (name == "simplevqa") return "pooled-only";
+  if (mode != Mode::Frame) return name == "cvqa-hdr-nr" ? "sampled" : "per-frame";
+  return name == "cvqa-hdr-nr" || name == "vmaf" ? "single-frame-estimate" : "frame";
+}
+
+const char* Score::pooling() const {
+  if (name == "cvqa-hdr-nr") return "calibrated-raw-mean";
+  if (name == "simplevqa") return "sequence-regression";
+  if (name == "psnr" || name == "pu21-psnr") return "mean-mse";
+  if (name == "xpsnr") return "pooled-distortion";
+  return "mean";
+}
+
+const char* Result::status() const {
+  if (!error.empty()) return "failed";
+  bool usable = false, partial = short_eof;
+  for (const auto& score : scores) {
+    usable |= score.unavailable.empty() || !score.samples.empty();
+    partial |= !score.unavailable.empty() || score.excluded != 0 ||
+               (!score.qcs_unavailable.empty() && score.qcs_unavailable != "disabled");
   }
+  return !usable ? "unavailable" : partial ? "partial" : "complete";
+}
+
+bool Client::cancel() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  // Once a report has been sealed, poll the result. A late keypress must
+  // never announce cancellation after we have published a file.
+  if (!busy_ || completed_ || stage_ == Stage::Publishing) return false;
   cancelled_ = true;
   // A paused capture is between records, so CANCEL can preserve a warm
   // worker. In the middle of I/O, interrupt the transfer and discard it.
   if (!waiting_) interrupt_ = true;
   wake_.notify_one();
+  return true;
 }
 
 bool Client::submit(const AVFrame* left, const AVFrame* right, FrameContext context, std::string& error) {
-  context.mode = Mode::Frame;
   const auto* clock = context.swapped ? right : left;
-  return start({{left, right, clock ? clock->pts : AV_NOPTS_VALUE, context.duration_us, 0}}, context, error);
+  return submit({left, right, clock ? clock->pts : AV_NOPTS_VALUE, context.duration_us, 0}, context, error);
+}
+
+bool Client::submit(const PairView& pair, FrameContext context, std::string& error) {
+  context.mode = Mode::Frame;
+  return start({pair}, context, error);
 }
 
 bool Client::sequence(const std::vector<PairView>& pairs, FrameContext context, std::string& error) {
@@ -904,7 +957,7 @@ bool Client::poll(Result& result) {
 }
 
 void Client::run(ModelEligibility eligible) {
-  Session session(options_, timeouts_, interrupt_);
+  Session session(options_, timeouts_, interrupt_, stage_);
   bool preloading = options_.preload;
   for (;;) {
     Job* job = nullptr;
@@ -933,11 +986,12 @@ void Client::run(ModelEligibility eligible) {
     auto preload = preloading ? std::make_unique<Result>() : nullptr;
     auto& result = preloading ? *preload : *job->result;
     try {
+      stage_ = Stage::Connecting;
       session.connect(result);
       if (preloading) session.preload(result, eligible);
       else {
         session.score(result, std::move(first), count, next, processed_);
-        if (result.context.mode == Mode::Buffer && result.timeline.empty()) {
+        if (result.context.mode != Mode::Capture && result.timeline.empty()) {
           // A short or unsupported snapshot can be rejected before ACCEPT.
           result.timeline.push_back(job->first);
           for (const auto& pair : job->pending) result.timeline.push_back(pair.timing);
@@ -949,22 +1003,48 @@ void Client::run(ModelEligibility eligible) {
       result.scores.clear();
       session.invalidate();
     }
-    // Release an interrupted snapshot outside the producer's lock.
+    // Release retained pictures before exporting. All writes stay off
+    // the playback thread, including a potentially long sample trace.
     std::unique_ptr<Job> retired;
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (stop_) return;
-    if (preloading) {
-      preload_ = std::move(preload);
-      preloading = false;
-    } else {
-      if (cancelled_) {
-        result.scores.clear();
-        result.error = "cancelled";
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stop_) return;
+      if (preloading) {
+        preload_ = std::move(preload);
+        preloading = false;
+        stage_ = Stage::Idle;
+        continue;
       }
+      if (cancelled_) interrupt_ = true;
       result.short_eof = job->short_eof;
-      completed_ = std::move(job->result);
+      result.submitted = job->count;
+      result.processed = processed_;
       retired = std::move(job_);
     }
+    retired->pending.clear();
+    first = {};
+    if (options_.export_format != metrics::Export::Off && !interrupt_) {
+      stage_ = Stage::Exporting;
+      const auto seal = [&] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stop_ || cancelled_) return false;
+        stage_ = Stage::Publishing;
+        return true;
+      };
+      try {
+        metrics::write_export(result, options_, interrupt_, seal);
+      } catch (const std::exception& e) {
+        result.export_error = e.what();  // A disk failure must preserve the scores.
+      }
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stop_) return;
+    if (cancelled_) {
+      result.scores.clear();
+      result.error = "cancelled";
+    }
+    completed_ = std::move(retired->result);
+    stage_ = Stage::Idle;
   }
 }
 

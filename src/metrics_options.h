@@ -9,6 +9,10 @@ namespace metrics {
 
 enum class Region { Auto, Visible, Full };
 enum class Sides { Both, Left, Right };
+enum class Export { Off, Csv, Json, Both };
+
+// Automatic media-directory profiles may disable exports, never enable them.
+bool enables_export(const std::string& settings);
 
 struct Options {
   bool builtin{true};
@@ -22,6 +26,7 @@ struct Options {
   double duration{10.0};
   double cvqa_interval{1.0};
   bool qcs{true};
+  Export export_format{Export::Off};
   std::map<std::string, std::pair<double, double>> ranges;
 
   bool external() const { return !selections.empty(); }

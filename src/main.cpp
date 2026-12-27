@@ -78,6 +78,7 @@ std::vector<std::string> read_options_file(const std::string& path) {
   }
 
   std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  if (contents.find('\0') != std::string::npos) throw std::logic_error("NUL byte in options file: " + path);
   return tokenize_command_line_options(contents);
 }
 
@@ -93,8 +94,16 @@ std::vector<std::string> read_auto_options_file_if_present(bool enabled) {
 
   auto options = read_options_file(AUTO_OPTIONS_FILE_NAME);
   // Keep the source boundary. After merging, a media directory's automatic
-  // options file must never get to choose a program to execute.
-  for (const auto& token : options) {
+  // options file must never choose a program to execute or enable writes.
+  const std::string flag = "--metrics-options";
+  for (size_t i = 0; i < options.size(); ++i) {
+    const auto& token = options[i];
+    if (token == flag || token.find(flag + "=") == 0) {
+      if (token == flag && i + 1 == options.size()) throw std::logic_error("Missing automatic --metrics-options value");
+      if (metrics::enables_export(token == flag ? options[i + 1] : token.substr(flag.size() + 1))) {
+        throw std::logic_error("PixVQA export is not allowed in " + AUTO_OPTIONS_FILE_NAME + " when loaded automatically. Use the command line or -o.");
+      }
+    }
     if (token == "--pixvqa" || token.find("--pixvqa=") == 0) {
       throw std::logic_error("--pixvqa is not allowed in " + AUTO_OPTIONS_FILE_NAME + " when loaded automatically. Use the command line or -o.");
     }
@@ -694,8 +703,8 @@ int main(int argc, char** argv) {
          {"right-hwaccel", {"--right-hwaccel"}, "right FFmpeg video hardware acceleration, specified as [type][:device?[:options?]]", 1},
          {"find-hwaccels", {"--find-hwaccels"}, "find FFmpeg video hardware acceleration types that match the provided search term (e.g. 'videotoolbox' or 'vulkan'; use \"\" to list all)", 1},
          {"libvmaf-options", {"--libvmaf-options"}, "libvmaf FFmpeg filter options (e.g. 'model=version=vmaf_4k_v0.6.1' or 'model=version=vmaf_v0.6.1\\\\:name=hd|version=vmaf_4k_v0.6.1\\\\:name=4k')", 1},
-         {"metrics", {"--metrics"}, "M for a frame, Ctrl+M for the buffer, Alt+M for a timed capture. Combine builtin (default), auto, psnr, ssim, msssim, vmaf, pu21, pu21-{psnr,ssim,msssim}, nr, cvqa-hdr-nr, xpsnr, simplevqa or all with commas. Use --hdr for PQ and HLG. XPSNR and SimpleVQA require a sequence", 1},
-         {"metrics-options", {"--metrics-options"}, "PixVQA settings, e.g. device=auto:threads=4:roi=full:nr-sides=both:preload=on:duration=10:cvqa-interval=1:qcs=on. NR sides can be left, right or both", 1},
+         {"metrics", {"--metrics"}, "M for a frame, Ctrl+M for the buffer, Alt+M for a timed capture. Repeat the active sequence shortcut to cancel. Combine builtin (default), auto, psnr, ssim, msssim, vmaf, pu21, pu21-{psnr,ssim,msssim}, nr, cvqa-hdr-nr, xpsnr, simplevqa or all with commas. Use --hdr for PQ and HLG. XPSNR and SimpleVQA require a sequence", 1},
+         {"metrics-options", {"--metrics-options"}, "PixVQA settings, e.g. device=auto:threads=4:roi=full:nr-sides=both:preload=on:duration=10:cvqa-interval=1:qcs=on:export=both. NR sides can be left, right or both. Export frame, buffer and capture reports in the current directory with export=off (default), csv, json or both", 1},
          {"qcs-range", {"--qcs-range"}, "sequence QCS bounds, e.g. vmaf=70:100,cvqa-hdr-nr=6:9. SimpleVQA only returns a pooled score", 1},
          {"pixvqa", {"--pixvqa"}, "PixVQA executable path (default: discover on PATH when requested). Implies --metrics auto unless specified", 1},
          {"disable-auto-options-file", {"--no-auto-options-file"}, string_sprintf("do not read options from '%s' automatically", AUTO_OPTIONS_FILE_NAME.c_str()), 0},

@@ -42,6 +42,8 @@ expect_error '--metrics unknown metric' --metrics nope left right
 expect_error '--metrics-options duration expects a finite number' --metrics-options duration=NaN left right
 expect_error '--qcs-range requires lower < upper' --metrics auto --qcs-range psnr=50:30 left right
 expect_error '--qcs-range conflicts' --metrics psnr --metrics-options qcs=off --qcs-range psnr=1:2 left right
+expect_error '--metrics-options invalid setting export' --metrics auto --metrics-options export=xml left right
+expect_error '--metrics-options export requires' --metrics builtin --metrics-options export=json left right
 expect_error '--pixvqa expects an executable path' --pixvqa= left right
 
 # Fail after metrics validation, before input files or a process are opened.
@@ -73,4 +75,13 @@ for option in '--pixvqa /tmp/disallowed' '--pixvqa=/tmp/disallowed'; do
     expect_profile '--pixvqa is not allowed'
     expect_profile 'Left: --hdr requires -T off' --no-auto-options-file -o video-compare.opt
 done
+for option in '--metrics-options export=csv' '--metrics-options=threads=1:export=json:qcs=on' '--metrics-options "qcs=off:export=both"'; do
+    echo "--metrics vmaf $option" > video-compare.opt
+    expect_profile 'PixVQA export is not allowed'
+    expect_profile 'Left: --hdr requires -T off' --no-auto-options-file -o video-compare.opt
+done
+printf '%s\000%s\n' '--metrics vmaf --metrics-options' ' export=both' > video-compare.opt
+expect_profile 'NUL byte in options file'
+echo '--metrics vmaf --metrics-options export=off' > video-compare.opt
+expect_profile 'Left: --hdr requires -T off' --metrics-options export=both
 echo 'PASS metrics profiles, precedence and automatic file restrictions'

@@ -2031,7 +2031,8 @@ void VideoCompare::compare() {
             const int64_t frame_duration = comparison_duration();
             const bool display_repaint_gate = display_->possibly_refresh(left_display_frame, right_display_frame, current_total_browsable, frame_duration);
             if (external_metrics) right_ptr->history_.displayed(static_cast<size_t>(frame_offset));
-            metric_jobs.process_request(left_display_frame, right_display_frame, active_right_index_, frame_duration);
+            const auto* position = external_metrics ? right_ptr->history_.get(right_ptr->history_.displayed()) : nullptr;
+            metric_jobs.process_request(left_display_frame, right_display_frame, active_right_index_, frame_duration, position);
             if (display_repaint_gate) {
               ui_refreshes++;
               if (!config_.native_hdr) {

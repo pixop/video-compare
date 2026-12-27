@@ -90,7 +90,11 @@ scores the sequences and the report labels `builtin=frame-only`.
 | **Ctrl+M** | All synchronized pairs still in the buffer, oldest first, including successors of the cursor. Each pair is visited once, even during a ping-pong loop. |
 | **Alt+M** | Start at the displayed pair and use buffered successors, then take newly synchronized pairs until the requested media duration is covered. |
 
-Repeat **Ctrl+M** or **Alt+M** to cancel its job. A capture that needs more
+The HUD shows model loading, capture duration, processing and the result.
+Repeat the active **Ctrl+M** or **Alt+M** shortcut to cancel. A different
+metrics request shows the active job and a cancellation hint.
+**Shift+M** and **Ctrl+Shift+M** cycle the display mode forward and
+backwards. **Escape** quits. A capture that needs more
 pictures waits while paused or looping. Press **Space** to play forward.
 The requested interval includes its start and excludes its end. Playback
 speed, duplicate redraws and dropped screen refreshes do not change the
@@ -130,7 +134,25 @@ A snapshot may retain at most one quarter of installed RAM up to 8 GiB
 in flight, with a 512 MiB limit per pair. Neither operation changes the
 default 50-frame history. Each sequence is limited to 100,000 pairs.
 
-### How to read QCS
+## Saving scores
+
+Choose a format in `--metrics-options` to export the PixVQA part of each
+**M**, **Ctrl+M** or **Alt+M** request. For example, run
+
+```sh
+video-compare --hdr --metrics vmaf,cvqa-hdr-nr \
+  --metrics-options roi=full:duration=10:cvqa-interval=0.25:export=both \
+  reference-hlg.mkv encode-pq.mkv
+```
+
+With a full 50-frame buffer at 30 fps, **Ctrl+M** gives 50 VMAF observations
+and six CVQA midpoints per eligible side. **Alt+M** covers ten seconds,
+including any available successors of the displayed pair. A file ending
+early yields a partial capture. Both jobs have their own files. See the
+[report format and QCS example](PIXVQA_EXPORT.md) for parsing, missing
+values, file naming and failure handling.
+
+## How to read QCS
 
 QCS is a percentage over the observed score distribution. Each unrounded
 score contributes 0% at or below the lower bound, 100% at or above the
@@ -166,7 +188,7 @@ explicitly shorter interval. At 0.25 seconds the step is eight frames,
 giving 3.75 samples/s at indices 4, 12, 20, 28, 36 and 44 with a two-frame
 tail. The player never changes the interval automatically.
 
-### HDR and SDR VMAF
+## HDR and SDR VMAF
 
 Use **Ctrl+M** on a filled buffer or **Alt+M** for ten media seconds.
 Visual left is the reference. For a zoom-independent comparison, use
@@ -206,7 +228,7 @@ change scores compared with measuring the source file directly. With
 `-v`, inspect the model ID, SHA-256, rate, input colors, libvmaf build,
 zimg version and every score at its original comparison timestamp.
 
-### XPSNR and SimpleVQA
+## XPSNR and SimpleVQA
 
 Select `--metrics xpsnr` for a fixed-rate sequence in matching signal
 domains. The worker resets temporal history for each job and uses visual
@@ -304,6 +326,7 @@ a mixed pair. `--libvmaf-options` controls the built-in FFmpeg filter.
 | `duration`, `cvqa-interval` | `10`, `1` | Requested media duration for **Alt+M** and CVQA interval for both sequence modes, in positive finite seconds. |
 | `nr-sides` | `both` | Select `both`, `left` or `right` in visual order for no-reference scoring. |
 | `qcs` | `on` | Enable or disable consistency reporting for eligible sequences. |
+| `export` | `off` | Save `csv`, `json` or `both` for PixVQA jobs in the current working directory. |
 
 Preferences in `video-compare.opt` come first, followed by explicit
 `-o/--options-file` profiles in order, then command-line arguments. Later
@@ -312,8 +335,9 @@ Contradictory assignments in one value are errors. Bounds must be finite,
 strictly increasing and for selected QCS-eligible metrics. `simplevqa`
 has no per-sample QCS range. Explicit ranges conflict with `qcs=off`.
 
-Only a command line or explicitly chosen profile may supply `--pixvqa`.
-Automatic files cannot choose an executable. Use `--no-auto-options-file`
+Only the command line or an explicitly chosen profile may supply
+`--pixvqa` or enable exports. An automatic profile may specify `export=off`.
+Use `--no-auto-options-file`
 to ignore them. Without a path override, discovery considers only absolute
 PATH entries and looks for `pixvqa` (`pixvqa.exe` on Windows). The program
 is invoked directly with an argument vector. Use an explicit trusted path
@@ -324,7 +348,7 @@ when working with untrusted directories.
 An example after **S** swaps the second rendition to the left is
 
 ```text
-PixVQA #2 reference=right-2[520000:1] test=left[520000:1] roi=320x180+0+0 ref-color=bt709 test-color=bt709 converted-comparison-pixels=rgb24->bt709-limited-420p8 cpu psnr=26.7545013 ssim=0.983172886 msssim=0.996655644
+PixVQA #2 reference=right-2[520000:1] test=left[520000:1] roi=320x180+0+0 ref-color=bt709 test-color=bt709 status=complete canvas=320x180 sources=320x180/320x180 pts-us=520000 left-pts-us=520000 right-pts-us=520000 shift-us=0 converted-comparison-pixels=rgb24->bt709-limited-420p8 cpu psnr=26.7545013 ssim=0.983172886 msssim=0.996655644
 ```
 
 * The number identifies the request. Each bracket identifies the requested
@@ -332,6 +356,9 @@ PixVQA #2 reference=right-2[520000:1] test=left[520000:1] roi=320x180+0+0 ref-co
   input names and one-based right rendition survive later swaps or seeks.
   PixVQA treats visual left as reference. Historical built-in SDR VMAF
   uses visual right as reference. Combined reports label both directions.
+  Match immediate built-in `job=2` to `PixVQA #2` even after browsing
+  elsewhere. The comparison time, both source times, filter generations,
+  original dimensions and comparison canvas belong to that request.
   For NR alone, `left` and `right` identify the two inputs in visual order.
   There is no reference or paired crop.
 * `roi=WIDTHxHEIGHT+X+Y` uses comparison-canvas coordinates. The player
@@ -395,6 +422,28 @@ make bench-pixvqa-ipc PIXVQA_BIN=/path/to/pixvqa
 # With the pinned CVQA model and Python environment installed
 make check-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
 make bench-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
+# With both VMAF and CVQA available
+make check-pixvqa-exports PIXVQA_BIN=/path/to/pixvqa
+make check-pixvqa-exports-uhd PIXVQA_BIN=/path/to/pixvqa
+```
+
+Use `make check-metrics-exports` for the Python 3 standard-library
+round-trip and publication tests included in `make check`. The two
+`check-pixvqa-exports` targets also require both HDR VMAF and the CVQA
+model. They drive all three shortcuts at 1080p30 or 2160p60, parse both
+formats, match the timelines and metadata, and recompute QCS, means and
+minima. The checks include HLG/HLG, PQ/PQ, HLG/PQ and a deliberately
+unconfigured learned model. The 1080p target also tests the 30 fps
+midpoint fixture with custom bounds, swapped sides and early EOF.
+
+For a second, independent comparison against the worker's original replies,
+specify the executable verifier from the PixVQA checkout on POSIX. Each
+case uses a fresh temporary directory. The verifier records control
+messages only and checks both files against the same exchange.
+
+```sh
+make check-pixvqa-exports PIXVQA_BIN=/path/to/pixvqa \
+  PIXVQA_EXPORT_VERIFIER=/path/to/scripts/validate_player_exports.py
 ```
 
 Both VMAF targets drive **M**, **Ctrl+M** and **Alt+M** on lossless
