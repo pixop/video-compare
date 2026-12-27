@@ -339,7 +339,8 @@ std::string diagnostics(const Result& result, const Options& options) {
       out << " cvvdp-input=HLG → PQ";
   }
   if (!result.chip_model.device.empty())
-    out << " hdr-chipqa-device=cpu hdr-chipqa-revision=" << result.chip_model.revision;
+    out << " hdr-chipqa-device=cpu hdr-chipqa-revision=" << result.chip_model.revision
+        << " hdr-chipqa-load=" << (result.chip_model.warm ? "warm" : "cold");
   const auto& vmaf = result.vmaf;
   if (!vmaf.model.empty()) {
     out << " vmaf-model=" << vmaf.model << " vmaf-input=";
@@ -419,7 +420,8 @@ std::string preload_message(const Result& result, bool verbose) {
       out << "\n";
     } else if (verbose && !model.device.empty()) {
       out << "PixVQA preloaded";
-      if (metric == "cvvdp") out << " cvvdp-device=" << model.device << " revision=" << model.revision;
+      if (metric == "cvvdp" || metric == "hdr-chipqa")
+        out << " " << metric << "-device=" << model.device << " revision=" << model.revision;
       else describe_model(out, model, metric == "simplevqa");
       out << "\n";
     }
@@ -427,6 +429,7 @@ std::string preload_message(const Result& result, bool verbose) {
   describe_load(result.model, "cvqa-hdr-nr");
   describe_load(result.simple_model, "simplevqa");
   describe_load(result.cvvdp_model, "cvvdp");
+  describe_load(result.chip_model, "hdr-chipqa");
   return out.str();
 }
 

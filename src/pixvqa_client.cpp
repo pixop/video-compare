@@ -131,8 +131,13 @@ class Session {
   void preload(Result& result, ModelEligibility eligible) {
     const auto request = [&](const std::string& metric, ModelInfo& model) {
       stage_ = Stage::Loading;
-      pipe_.send(fipc::encode("PRELOAD", {{"id", "0"}, {"metric", metric}, {"device", options_.device},
-                                          {"threads", to_string(options_.threads)}}), Clock::now() + timeouts_.transfer);
+      std::vector<fipc::Field> fields{{"id", "0"}, {"metric", metric}, {"device", metric == chip ? "cpu" : options_.device},
+                                      {"threads", to_string(options_.threads)}};
+      if (metric == chip) {
+        const auto sides = options_.nr_sides;
+        fields.emplace_back("nr-sides", sides == metrics::Sides::Left ? "left" : sides == metrics::Sides::Right ? "right" : "both");
+      }
+      pipe_.send(fipc::encode("PRELOAD", fields), Clock::now() + timeouts_.transfer);
       const auto reply = read("0", Clock::now() + timeouts_.load);
       if (reply.op == "SKIP") {
         reply.check("SKIP", {"id", "metric", "reason"});
@@ -147,6 +152,8 @@ class Session {
     if (independent_ && eligible.cvqa && contains(selected, cvqa)) request(cvqa, result.model);
     if (deferred_ && eligible.simple && contains(selected, simple)) request(simple, result.simple_model);
     if (deferred_ && contains(advertised_, cvvdp) && contains(selected, cvvdp)) request(cvvdp, result.cvvdp_model);
+    if (deferred_ && contains(modes_, "chipqa-preload") && contains(advertised_, chip) && contains(selected, chip))
+      request(chip, result.chip_model);
   }
 
   void score(Result& result, OwnedPair pair, uint64_t count, const Source& next, std::atomic<size_t>& processed) {

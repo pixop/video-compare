@@ -256,6 +256,12 @@ limited-range 4:2:0, BT.709 for SDR and BT.2020 for HDR. HLG uses
 the original HLG signal and is experimental. Scores can exceed 100.
 There is no per-frame prediction or QCS for this model.
 
+Both sides run concurrently and share up to eight CPU threads by default.
+Use `threads=1` for serial processing. PixVQA keeps each side's worker
+warm for five minutes of inactivity by default and clears the frame history
+after each job. To prepare only the right side at startup, use
+`--metrics-options nr-sides=right:preload=on`.
+
 Both metrics require a worker that advertises them and the corresponding
 [PixVQA model setup](https://github.com/pixop/pixvqa/blob/main/docs/LEARNED_METRICS.md).
 The player uses the comparison frames in memory. Filters, cropping and
@@ -453,7 +459,7 @@ a mixed pair. `--libvmaf-options` controls the built-in FFmpeg filter.
 | `device` | `auto` | Learned models prefer CUDA and can fall back to CPU in `auto`. `cpu` forces CPU, `gpu` or `cuda` require an accelerator. `mps` is unqualified. In mixed jobs native scores stay on CPU. VMAF and HDR-ChipQA always use CPU. Use `auto` or `cpu` for other native-only jobs. |
 | `threads` | `0` | Automatic up to four logical CPUs for RGB24 conversion and eight for RGB48LE. The temporal meters default to at most four. An explicit integer from 1 to 256 also sets the model's CPU thread budget. |
 | `roi` | `auto` | `auto` and `visible` compare the visible overlap. `full` uses the complete comparison area. NR uses each full active picture except with `visible`. All exclude known native-fit padding. |
-| `preload` | `off` | `on` starts the worker after the first synchronized pair and warms eligible CVQA, SimpleVQA and ColorVideoVDP models. HDR-ChipQA starts with each sequence. |
+| `preload` | `off` | `on` starts the worker after the first synchronized pair and warms selected models. Older workers may load HDR-ChipQA on the first sequence. |
 | `cvvdp-display` | `auto` | [ColorVideoVDP display](#colorvideovdp-and-hdr-chipqa) for the comparison signal. |
 | `vmaf-distance` | `auto` | [VMAF viewing distance](#hdr-and-sdr-vmaf) in picture heights, `1.5h`, `3h` or `5h`. |
 | `duration`, `cvqa-interval` | `10`, `1` | Requested media duration for **Alt+M** and CVQA interval for both sequence modes, in positive finite seconds. |

@@ -437,7 +437,7 @@ void Jobs::poll() {
       report_failure(result.error);
     } else if (!result.id) {
       const bool unavailable = !result.model.unavailable.empty() || !result.simple_model.unavailable.empty() ||
-                               !result.cvvdp_model.unavailable.empty();
+                               !result.cvvdp_model.unavailable.empty() || !result.chip_model.unavailable.empty();
       (unavailable ? std::cerr : std::cout) << preload_message(result, config_.verbose) << std::flush;
       if (!pending_) display_.set_pending_message(unavailable ? "Could not load a model. See console for details." : "PixVQA ready");
     } else {

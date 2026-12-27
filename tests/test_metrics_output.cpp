@@ -113,6 +113,12 @@ void perceptual() {
   contains(pooled, "HDR-ChipQA(115.84) [experimental HLG]");
   contains(metrics::result_message(result, options), "experimental HLG");
   expect(pooled.find("QCS") == std::string::npos, "no artificial HDR-ChipQA samples");
+  result.chip_model.device = "cpu";
+  result.chip_model.warm = true;
+  contains(metrics::preload_message(result, true), "hdr-chipqa-device=cpu");
+  contains(metrics::console_report(result, options, true), "hdr-chipqa-load=warm");
+  result.chip_model.unavailable = "hdr-chipqa-not-configured";
+  contains(metrics::preload_message(result, false), "HDR-ChipQA");
   result.cvvdp_model.unavailable = "missing-runtime";
   contains(metrics::preload_message(result, false), "ColorVideoVDP");
 }

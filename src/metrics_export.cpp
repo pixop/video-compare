@@ -303,7 +303,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
   if (!r.chip_model.device.empty()) {
     const auto& m = r.chip_model;
     out.metadata("hdr-chipqa", {{"revision", m.revision}, {"device", "cpu"}, {"svr_sha256", m.checkpoint},
-                                {"scaler_sha256", m.profile},
+                                {"scaler_sha256", m.profile}, {"warm", m.warm},
                                 {"experimental_hlg", std::any_of(r.scores.begin(), r.scores.end(), [&](const Score& score) {
                                    return score.name == "hdr-chipqa" && score.unavailable.empty() &&
                                           (score.side == "left" ? r.left : r.right).transfer == "hlg";

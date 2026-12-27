@@ -76,6 +76,8 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
         for i, (path, trc) in enumerate(zip(paths, pair)):
             video(path, trc, bool(i))
         selection = "cvvdp,pu21-psnr"
+    if chip and not vmaf and pair == ("hlg", "hlg"):
+        settings += ":preload=on"
     if force_pq:
         settings += ":cvvdp-display=standard_hdr_pq"
     env = dict(os.environ, PIXVQA_BIN=str(Path(os.environ["PIXVQA_BIN"]).resolve()),
@@ -132,6 +134,7 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
             assert summary["worst_index"] == np.argmin(expected)
             assert abs(summary["qcs"] - 100*np.clip((np.array(expected)-2)/8, 0, 1).mean()) < .001
             if chip:
+                assert result["models"]["hdr-chipqa"]["warm"] == (mode == "capture" or "preload=on" in settings)
                 sides = {s["side"]: s for s in result["summaries"] if s["metric"] == "hdr-chipqa"}
                 assert set(sides) == {"left", "right"}
                 for side, trc in zip(("left", "right"), pair):
@@ -164,7 +167,7 @@ def main():
             return
         for trc in ("hlg", "pq"):
             check(args.app.resolve(), Path(temp), (trc, trc), args.device, chip=args.chipqa)
-            check(args.app.resolve(), Path(temp), (trc, trc), args.device, live=True)
+            check(args.app.resolve(), Path(temp), (trc, trc), args.device, live=True, chip=args.chipqa)
         for pair in (("hlg", "pq"), ("pq", "hlg")):
             check(args.app.resolve(), Path(temp), pair, args.device)
         check(args.app.resolve(), Path(temp), ("hlg", "hlg"), args.device, force_pq=True)

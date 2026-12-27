@@ -243,6 +243,7 @@ int worker() {
       // A 3.4 worker without the optional trace capability.
       body.erase(body.find(",simplevqa", body.find(" qcs=")), string(",simplevqa").size());
     }
+    if (mode == "vm-chip-old") body.erase(body.find(",chipqa-preload"), string(",chipqa-preload").size());
     if (mode == "vm-old") {
       for (const string token : {",vmaf-distance", ",cvvdp,hdr-chipqa", ",cvvdp"}) body.erase(body.find(token), token.size());
     }
@@ -291,6 +292,17 @@ int worker() {
   if (golden) return 0;
   if (learned) return learned_worker(mode);
   if (sv) return simple_worker(mode);
+  if (mode == "vm-chip" || mode == "vm-chip-old") {
+    if (mode == "vm-chip") {
+      const auto preload = fipc::parse(line());
+      expect(preload.op == "PRELOAD" && preload.get("metric") == "hdr-chipqa" && preload.get("nr-sides") == "right" &&
+             preload.get("device") == "cpu" && preload.get("threads") == "3", "wrong HDR-ChipQA preload");
+      emit("FIPC/3 LOADED id=0 metric=hdr-chipqa device=cpu warm=no fallback=none revision=" + string(40, '1') +
+           " checkpoint=" + string(64, '2') + " scaler=" + string(64, '3') + " rss=123 allocated=0 reserved=0");
+    }
+    expect(fipc::parse(line()).op == "QUIT", "unexpected HDR-ChipQA command");
+    return 0;
+  }
   if (mode == "vm-old") return 0;
   if (vm) return invalid_paired_model(mode);
 
@@ -777,6 +789,13 @@ void check_vmaf(const string& path, bool real) {
   const auto options = metrics::parse({"vmaf"}, {"threads=2:device=cuda"}, {}, {path});
   string error;
   if (!real) {
+    for (const string mode : {"vm-chip", "vm-chip-old"}) {
+      scenario(mode.c_str());
+      Client client(metrics::parse({"hdr-chipqa"}, {"preload=on:nr-sides=right:device=cuda:threads=3"}, {}, {path}));
+      const auto result = wait_result(client);
+      expect(!result.id && result.error.empty() && result.chip_model.device == (mode == "vm-chip" ? "cpu" : ""),
+             "HDR-ChipQA preload capability");
+    }
     scenario("vm-old");
     Client old(metrics::parse({"vmaf,cvvdp,hdr-chipqa"}, {"vmaf-distance=5h"}, {}, {path}));
     expect(old.submit(frames[0], frames[1], ctx, error), "old worker submit");

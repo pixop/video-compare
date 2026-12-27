@@ -101,7 +101,8 @@ text when comparing to JSON. Signed numeric columns retain their sign.
   for the resolved choices. ColorVideoVDP also records the revision, device,
   fallback and whether each side was converted from HLG to PQ.
 * `models.hdr-chipqa` records the extractor revision, scaler and SVR hashes,
-  and `experimental_hlg`. Check each side's `effective_transfer`.
+  `experimental_hlg` and `warm`. The latter is true when all scored sides
+  reused loaded workers. Check each side's `effective_transfer` for HLG.
 * For HDR VMAF check `models.vmaf.id`, `sha256`, `color_ref`, `color_dist`
   and the two `hlg_to_pq_*` flags. CVQA includes checkpoint and profile
   digests. Cross-check each input's original `transfer` with the score's
