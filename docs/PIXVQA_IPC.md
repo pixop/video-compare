@@ -78,7 +78,7 @@ player after changing the worker's configuration or model files.
 
 ## Buffer and timed scoring
 
-Select external metrics and use a **FIPC/3.3** worker. These three shortcuts
+Select external metrics and use a **FIPC/3.4** worker. These three shortcuts
 use the same converted comparison pictures. No additional CLI flags are
 needed to enable sequence scoring. With a selection such as
 `--metrics builtin,pu21,nr`, **M** includes both backends. Only PixVQA
@@ -143,6 +143,8 @@ the first occurrence of the lowest value.
 |---|---|---|
 | PSNR, PU21-PSNR | 30 to 50 dB | Pool normalized mean squared errors, then convert to dB. A perfect pair contributes 100% to QCS. |
 | SSIM, MS-SSIM and PU21 variants | 0.8 to 1 | Average the per-pair similarities. |
+| VMAF | 70 to 100 | Average per-pair scores after the final motion features are available. |
+| XPSNR | 30 to 50 dB | Pool distortion with PixVQA's XPSNR meter. The per-pair average feeds QCS. |
 | CVQA-HDR-NR | 0 to 10 | Average raw FP32 outputs, then apply the model calibration once per visual side. Calculate QCS separately on that side's individually calibrated midpoint scores. |
 
 The bounds apply only to QCS. No sequence score is clipped. Use
@@ -164,16 +166,88 @@ explicitly shorter interval. At 0.25 seconds the step is eight frames,
 giving 3.75 samples/s at indices 4, 12, 20, 28, 36 and 44 with a two-frame
 tail. The player never changes the interval automatically.
 
+### HDR and SDR VMAF
+
+Use **Ctrl+M** on a filled buffer or **Alt+M** for ten media seconds.
+Visual left is the reference. For a zoom-independent comparison, use
+
+```sh
+video-compare --hdr --metrics vmaf,pu21-psnr \
+  --metrics-options roi=full:duration=10:threads=4 \
+  --qcs-range vmaf=70:100 reference-hlg.mkv test-pq.mkv
+```
+
+The worker needs PixVQA's pinned CPU libvmaf with zimg and the matching
+bundled JSON files. VMAF runs without Python or a GPU. It uses the actual
+scoring rectangle after the fit, crop and overlap checks. A zoom that
+leaves 960×540, for example, excludes VMAF and keeps eligible scores such
+as PU21. The report suggests `roi=full` when the entire overlap qualifies.
+The worker never scales a crop to fit a model.
+
+| Effective input | Model family | Scoring geometry |
+|---|---|---|
+| Matching SDR | `vmaf_v1.0.16` | 1920×1080 at 3H or 3840×2160 at 1.5H |
+| BT.2020 PQ, including HLG rendered to PQ | `hdr_vmaf_v1.1.8` | Same two exact sizes |
+
+A comparison rate of 30 fps or less selects the standard model. Higher
+rates select HFR, using the rational rate before rounding. Unknown rates,
+irregular sequences, missing or mismatched assets and incompatible colors
+each give a reason. No SDR fallback is used for HDR. **M** starts a fresh
+one-pair context and reports a **single-frame estimate**. A sequence can
+score that pair differently because motion features depend on neighbors.
+
+For HDR, the worker renders each HLG side with its own peak and gamma.
+It keeps native PQ codes, converts the resulting nonlinear RGB to limited
+10-bit BT.2020 non-constant-luminance YUV 4:2:0 and sets
+`limited:bt2020:pq:bt2020nc` on both libvmaf inputs. It rejects BT.2020
+constant luminance. SDR uses BT.709 limited 4:2:0 at 8 bits for RGB24 or
+10 bits for RGB48LE. Decoding, scaling, gain and RGB reconstruction can
+change scores compared with measuring the source file directly. With
+`-v`, inspect the model ID, SHA-256, rate, input colors, libvmaf build,
+zimg version and every score at its original comparison timestamp.
+
+### XPSNR and SimpleVQA
+
+Select `--metrics xpsnr` for a fixed-rate sequence in matching signal
+domains. The worker resets temporal history for each job and uses visual
+left for activity weighting. RGB24 uses limited BT.709 4:2:0 at 8 bits.
+For RGB48LE it keeps co-sited 4:4:4 chroma and uses 10 bits for the
+backend's signed history. HLG and PQ stay in their own signal domains.
+XPSNR uses first-order differences below 32 integer fps and second-order
+differences from 32 fps. Mixed HLG/PQ pairs can use VMAF and PU21.
+
+For an SDR encode on the right, use **Alt+M** with
+
+```sh
+video-compare --metrics simplevqa,xpsnr \
+  --metrics-options nr-sides=right:duration=10:device=cpu reference.mp4 encode.mp4
+```
+
+Configure `[simplevqa]` in PixVQA's learned-metric config with the Python
+interpreter, pinned SimpleVQA checkout, checkpoint and locally cached
+SlowFast weights. The worker consumes the comparison pictures directly.
+It samples one 448×448 spatial input every rounded frame-rate interval
+and uses a 32-frame motion window at the same start. The minimum is eight
+complete intervals per selected SDR side, typically eight seconds.
+At 30 fps that means 240 pairs. A short job reports available and required
+duration. Motion windows that run past the end repeat the last real
+picture. SimpleVQA produces one pooled score per side and has no QCS. Other metrics in the same job retain their own QCS.
+
 ## Current scope
 
 Use a PixVQA executable that accepts `--frame-ipc-worker`. No-reference
-frame estimates require FIPC/3.2 or newer. Sequence jobs require 3.3. The client also supports 3.1 for native RGB24
-and RGB48LE and 3.0 for SDR RGB24. The FIPC/2 experiments are incompatible.
+CVQA estimates require FIPC/3.2 or newer. Sequence jobs require at least
+3.3. VMAF, XPSNR and SimpleVQA require 3.4. The client also supports 3.1
+for native RGB24 and RGB48LE and 3.0 for SDR RGB24. The FIPC/2 experiments are incompatible.
 
 | Selection | Inputs and measurement |
 |---|---|
 | `psnr,ssim,msssim` | Converted comparison pixels with matching transfers and primaries. SDR/SDR, PQ/PQ and HLG/HLG are supported. |
-| `nr`, `cvqa-hdr-nr` | One independent frame estimate or pooled sequence per selected visual side. SDR, native PQ and HLG rendered to PQ are supported. |
+| `vmaf` | Automatic SDR or HDR model for exact 1080p or 2160p pairs at a known rate. |
+| `xpsnr` | Sequence only, matching transfers and primaries. |
+| `simplevqa` | One pooled result per eligible SDR side, sequence only. |
+| `nr` | CVQA-HDR-NR, plus SimpleVQA on SDR/SDR sequences. |
+| `cvqa-hdr-nr` | One independent frame estimate or pooled sequence per selected visual side. SDR, native PQ and HLG rendered to PQ are supported. |
 | `pu21` | All three full-resolution display-light scores for PQ and HLG, including PQ/HLG comparisons. |
 | `pu21-psnr` | PU21-encoded RGB, pooled mean square error, nominal peak 256. Perfect agreement gives `inf`. A large HDR difference can give a negative dB value. |
 | `pu21-ssim`, `pu21-msssim` | PU21-encoded BT.2020 photometric luminance, with the same Gaussian windows and pooling as the PixVQA file CLI. |
@@ -199,7 +273,7 @@ For consumers that require PQ, PixVQA can encode that display light with
 ST 2084. Native PQ passes through unchanged. The joined PNG export uses
 the same color interpretation. A 75% HLG neutral is about 203.15 nits at
 a 1,000-nit peak and 137.95 nits at 600. The nearest 16-bit HLG sample
-49151 encodes as PQ 38060 and 35435 respectively. The model receives the equivalent
+49151 encodes as PQ 38060 and 35435 respectively. CVQA-HDR-NR receives the equivalent
 full-range RGB8 values 148 and 138. Both `source=hlg` and `effective=pq`
 travel with each HLG estimate.
 
@@ -215,17 +289,18 @@ travel with each HLG estimate.
 The `auto` preset requests `psnr,ssim,msssim,vmaf` for two SDR frames
 and `pu21-psnr,pu21-ssim,pu21-msssim,vmaf` for HDR. Selection follows
 the frames after filtering. Two SDR inputs still get SDR metrics with
-`--hdr` or `--10-bpc`. `all` includes sample and no-reference requests.
-`auto` alone does not request a model. Add `nr` to include CVQA-HDR-NR.
-The worker returns a reason for unavailable scores including VMAF, XPSNR
-and SimpleVQA. Use `pu21,nr` for just the HDR and no-reference scores. `--libvmaf-options` controls the built-in FFmpeg filter.
+`--hdr` or `--10-bpc`. `auto` leaves learned models off. `all` includes
+sample and no-reference requests plus XPSNR in sequence modes. Use
+`cvqa-hdr-nr` to select CVQA alone, or `nr` to include SimpleVQA on SDR
+sequences. Select `simplevqa` explicitly to request it on the SDR side of
+a mixed pair. `--libvmaf-options` controls the built-in FFmpeg filter.
 
 | Setting | Default | Scope |
 |---|---|---|
-| `device` | `auto` | CVQA prefers CUDA and can fall back to CPU in `auto`. `cpu` forces CPU, `gpu` or `cuda` require an accelerator. `mps` is unqualified. In mixed jobs the native scores stay on CPU. For native-only jobs choose `auto` or `cpu`. |
-| `threads` | `0` | Automatic up to four logical CPUs for RGB24 and eight for RGB48LE. An explicit integer from 1 to 256 also sets the model's CPU thread budget. |
+| `device` | `auto` | Learned models prefer CUDA and can fall back to CPU in `auto`. `cpu` forces CPU, `gpu` or `cuda` require an accelerator. `mps` is unqualified. In mixed jobs native scores stay on CPU. VMAF always uses CPU. Use `auto` or `cpu` for other native-only jobs. |
+| `threads` | `0` | Automatic up to four logical CPUs for RGB24 conversion and eight for RGB48LE. The temporal meters default to at most four. An explicit integer from 1 to 256 also sets the model's CPU thread budget. |
 | `roi` | `auto` | `auto` and `visible` compare the visible overlap. `full` uses the complete comparison area. NR uses each full active picture except with `visible`. All exclude known native-fit padding. |
-| `preload` | `off` | `on` starts the worker and warms the selected frame model asynchronously at playback startup. Default starts it on the first request. |
+| `preload` | `off` | `on` starts the worker after the first synchronized pair and warms selected learned models on eligible inputs. |
 | `duration`, `cvqa-interval` | `10`, `1` | Requested media duration for **Alt+M** and CVQA interval for both sequence modes, in positive finite seconds. |
 | `nr-sides` | `both` | Select `both`, `left` or `right` in visual order for no-reference scoring. |
 | `qcs` | `on` | Enable or disable consistency reporting for eligible sequences. |
@@ -313,11 +388,47 @@ with the integration harness and FFmpeg, use a real binary as follows.
 ```sh
 make check-pixvqa-ipc PIXVQA_BIN=/path/to/pixvqa
 make check-pixvqa-playback PIXVQA_BIN=/path/to/pixvqa
+# With the pinned CPU libvmaf, zimg and bundled models
+make check-pixvqa-vmaf PIXVQA_BIN=/path/to/pixvqa
+make check-pixvqa-vmaf-uhd PIXVQA_BIN=/path/to/pixvqa
 make bench-pixvqa-ipc PIXVQA_BIN=/path/to/pixvqa
 # With the pinned CVQA model and Python environment installed
 make check-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
 make bench-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
 ```
+
+Both VMAF targets drive **M**, **Ctrl+M** and **Alt+M** on lossless
+HLG/HLG, PQ/PQ and HLG/PQ comparisons. They check the model, color
+parameters, six scores and timestamps, worst index, mean and QCS against
+the pinned libvmaf CLI. The two fixtures use different distortions.
+Each single-frame flush gives a different estimate from the first
+sequence score.
+
+| Target | Fixture | M | First in sequence | Mean | QCS |
+|---|---|---:|---:|---:|---:|
+| `check-pixvqa-vmaf` | 1080p30 | 80.007124 | 98.553626 | 98.506601 | 95.022002% |
+| `check-pixvqa-vmaf-uhd` | 2160p60 | 69.146486 | 88.139546 | 72.539859 | 15.993619% |
+
+A separate Linux SDL/X11 check used an SDR preview with native HDR analysis.
+For matched HLG and PQ renderings at 1080p30, a 300-pair buffer and a
+ten-second live capture with a six-pair history reproduced all 300 standalone
+PixVQA scores with mean 84.395099 and QCS 59.314791%.
+
+For two 4K HEVC clips, each reference was compared with the same clip at
+0.65 gain on the right. **Ctrl+M** and **Alt+M** delivered identical packed
+comparison pixels and identical traces for the same 24 pairs. Both jobs
+used the HDR v1.1.8 HFR 2160 model on CPU with CVQA-HDR-NR on CUDA.
+
+| Transfer and rate | Capture length | VMAF mean | QCS (70 to 100) |
+|---|---:|---:|---:|
+| HLG at 50 fps | 0.48 s | 90.623665 | 68.745551% |
+| PQ at 60 fps | 0.40 s | 89.345807 | 64.486024% |
+
+Independent conversion of the recorded RGB48 pixels to limited-range
+10-bit PQ 4:2:0 reproduced every score in standalone PixVQA. The largest
+absolute difference from the pinned libvmaf CLI's rounded JSON was below
+0.0000005. These checks cover comparison pixels before display mapping
+and leave physical HDR output untested.
 
 The playback checks also drive **Alt+M** and **Ctrl+M** with lossless
 HLG and PQ fixtures. The 50-frame HLG input alternates two gray levels

@@ -21,13 +21,14 @@ void describe(std::ostream& out, const fipc::Picture& p, bool verbose) {
   }
 }
 
-void describe_model(std::ostream& out, const pixvqa_ipc::ModelInfo& model, bool verbose) {
+void describe_model(std::ostream& out, const pixvqa_ipc::ModelInfo& model, bool verbose, bool simple = false) {
   if (model.device.empty()) return;
-  out << " cvqa-device=" << model.device;
+  const char* name = simple ? "simplevqa" : "cvqa";
+  out << " " << name << "-device=" << model.device;
   if (model.fallback != "none") out << " fallback=" << model.fallback;
   if (verbose) {
-    out << " cvqa-load=" << (model.warm ? "warm" : "cold") << " revision=" << model.revision
-        << " checkpoint=" << model.checkpoint << " profile=" << model.profile
+    out << " " << name << "-load=" << (model.warm ? "warm" : "cold") << " revision=" << model.revision
+        << " checkpoint=" << model.checkpoint << (simple ? " backbone=" : " profile=") << model.profile
         << " peak-rss-bytes=" << model.rss << " peak-allocated-bytes=" << model.allocated
         << " peak-reserved-bytes=" << model.reserved;
   }
@@ -105,7 +106,7 @@ std::string report(const pixvqa_ipc::Result& result, const Options& options, boo
   // A no-reference request uses each input's own picture. A paired ROI
   // would be misleading when zoomed, with padding or with no overlap.
   const bool nr_only = std::all_of(result.scores.begin(), result.scores.end(), [](const pixvqa_ipc::Score& score) {
-    return score.name == "cvqa-hdr-nr";
+    return score.name == "cvqa-hdr-nr" || score.name == "simplevqa";
   });
   out << "PixVQA #" << result.id << (nr_only ? " left=" : " reference=") << (ctx.swapped ? rendition : "left") << "[" << result.left_key << "]"
       << (nr_only ? " right=" : " test=") << (ctx.swapped ? "left" : rendition) << "[" << result.right_key << "]";
@@ -114,14 +115,16 @@ std::string report(const pixvqa_ipc::Result& result, const Options& options, boo
   describe(out, result.left, verbose);
   out << (nr_only ? " right-color=" : " test-color=");
   describe(out, result.right, verbose);
-  bool sample = false, pu = false;
+  bool sample = false, pu = false, xpsnr = false;
   std::string clamp;
   for (const auto& score : result.scores) {
     if (!score.unavailable.empty() || !score.side.empty()) continue;
     if (fipc::pu21(score.name)) {
       pu = true;
       clamp = score.clamp;
-    } else {
+    } else if (score.name == "xpsnr") {
+      xpsnr = true;
+    } else if (score.name != "vmaf") {
       sample = true;
     }
   }
@@ -130,14 +133,37 @@ std::string report(const pixvqa_ipc::Result& result, const Options& options, boo
     if (result.left.rgb_depth == 8) out << "rgb24->bt709-limited-420p8";
     else out << "rgb48le->" << (result.left.hdr() ? "bt2020nc" : "bt709") << "-limited-444p16";
   }
+  if (xpsnr) {
+    out << " xpsnr-input=";
+    if (result.left.rgb_depth == 8) out << "rgb24->bt709-limited-420p8";
+    else out << "rgb48le->" << (result.left.hdr() ? "bt2020nc" : "bt709") << "-limited-444p10";
+    out << " xpsnr-order=" << (ctx.rate.num / ctx.rate.den < 32 ? 1 : 2);
+  }
+  const auto& vmaf = result.vmaf;
+  if (!vmaf.model.empty()) {
+    out << " vmaf-model=" << vmaf.model << " vmaf-input=";
+    if (result.left.hdr()) {
+      if (result.left.transfer == "hlg" || result.right.transfer == "hlg") out << "HLG → PQ ";
+      out << "bt2020nc-pq";
+    } else {
+      out << "bt709";
+    }
+    out << "-limited-420p" << vmaf.depth;
+    if (!sequence) out << " fps=" << ctx.rate.num << "/" << ctx.rate.den;
+    if (verbose) {
+      out << " model-sha256=" << vmaf.sha256 << " libvmaf=" << vmaf.version << " commit=" << vmaf.commit
+          << " zimg=" << vmaf.zimg << " color-ref=" << vmaf.color_ref << " color-dist=" << vmaf.color_dist;
+    }
+  }
   if (pu) {
     out << " pu21=bt2020-display-nits";
     if (clamp != "none") out << " pu21-clamped=" << clamp;
   }
   if (!result.device.empty()) out << " " << result.device;
   describe_model(out, result.model, verbose);
+  describe_model(out, result.simple_model, verbose, true);
   if (sequence) describe_sequence(out, result, options);
-  bool short_window = false, setup = false;
+  bool short_window = false, short_simple = false, cvqa_setup = false, simple_setup = false, full_roi = false;
   for (const auto& score : result.scores) {
     out << (sequence ? "\n  " : " ") << score.name;
     if (!score.side.empty()) out << "[" << score.side << "]";
@@ -145,27 +171,47 @@ std::string report(const pixvqa_ipc::Result& result, const Options& options, boo
     if (!score.unavailable.empty()) {
       out << "unavailable(" << score.unavailable << ")";
       if (score.unavailable == "need-two-complete-intervals") short_window = true;
-      if (score.name == "cvqa-hdr-nr" && (score.unavailable == "cvqa-not-configured" ||
-          score.unavailable.find("missing-") == 0 || score.unavailable == "invalid-learned-config")) setup = true;
+      if (score.unavailable == "need-eight-spatial-samples") short_simple = true;
+      if (score.unavailable == "vmaf-needs-1080p-or-2160p" && options.roi != Region::Full) {
+        const auto& a = result.left.active;
+        const auto& b = result.right.active;
+        full_roi = pixvqa_ipc::vmaf_geometry(std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x),
+                                            std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y));
+      }
+      if (score.unavailable == "cvqa-not-configured" || score.unavailable == "simplevqa-not-configured" ||
+          score.unavailable.find("missing-") == 0 || score.unavailable == "invalid-learned-config") {
+        if (score.name == "cvqa-hdr-nr") cvqa_setup = true;
+        if (score.name == "simplevqa") simple_setup = true;
+      }
     } else if (score.perfect) {
       out << "inf";
     } else {
       if (sequence) out << fipc::decimal(score.value);
       else out << score.value;
+      if (!sequence && score.name == "vmaf") out << " (single-frame estimate)";
       if (!score.side.empty()) {
         const auto& picture = score.side == "left" ? result.left : result.right;
         out << (sequence ? " (pooled, " : " (single-frame estimate, ");
         if (picture.transfer == "hlg") out << "HLG → PQ, " << picture.peak << " nits";
         else out << (score.effective == "pq" ? "PQ" : "SDR");
         if (picture.nr.str() != picture.active.str()) out << ", crop=" << picture.nr.str();
-        if (verbose) out << ", raw=" << fipc::decimal(score.raw) << ", effective=" << score.effective;
+        if (score.name == "simplevqa") out << ", spatial-samples=" << score.spatial_samples;
+        else if (verbose) out << ", raw=" << fipc::decimal(score.raw) << ", effective=" << score.effective;
         out << ")";
       }
     }
-    if (sequence) describe_consistency(out, result, score, verbose);
+    if (sequence && score.name != "simplevqa") describe_consistency(out, result, score, verbose);
+  }
+  if (full_roi) out << "\n  VMAF requires an exact 1920x1080 or 3840x2160 crop. Try --metrics-options roi=full.";
+  if (short_simple && ctx.rate.interval(1)) {
+    const auto step = ctx.rate.interval(1);
+    out << "\n  SimpleVQA has " << result.timeline.size()/step << " of 8 complete spatial samples ("
+        << ctx.rate.seconds(result.timeline.size()) << " s available, " << ctx.rate.seconds(8*step)
+        << " s required). Try a longer Alt+M capture.";
   }
   if (short_window) out << "\n  Need two complete CVQA intervals. Use a longer Alt+M capture or decrease cvqa-interval.";
-  if (setup) out << " Check PixVQA's [cvqa-hdr-nr] setup in PIXVQA_LEARNED_CONFIG.";
+  if (cvqa_setup) out << " Check PixVQA's [cvqa-hdr-nr] setup in PIXVQA_LEARNED_CONFIG.";
+  if (simple_setup) out << " Check PixVQA's [simplevqa] setup in PIXVQA_LEARNED_CONFIG.";
   return out.str();
 }
 
@@ -178,7 +224,7 @@ Jobs::Jobs(const VideoCompareConfig& config, Display& display) : config_(config)
     for (const auto& name : config.metrics.selections) std::cout << " " << name;
     std::cout << ", device=" << config.metrics.device << ", threads=" << config.metrics.threads << std::endl;
   }
-  if (config.metrics.preload) start_client();
+  preload_pending_ = config.metrics.preload;
 }
 
 void Jobs::report_problem(const std::string& reason) {
@@ -186,15 +232,29 @@ void Jobs::report_problem(const std::string& reason) {
   display_.set_pending_message("PixVQA: " + reason);
 }
 
-void Jobs::start_client() {
+void Jobs::start_client(const AVFrame* left, const AVFrame* right) {
+  preload_pending_ = false;
   try {
-    client_ = std::make_unique<pixvqa_ipc::Client>(config_.metrics);
+    const auto& options = config_.metrics;
+    pixvqa_ipc::ModelEligibility eligible{};
+    if (options.preload && options.sequence_nr()) {
+      // Filtering and tone mapping can change the transfer. Resolve it
+      // from the first displayed pair before starting a Python process.
+      const auto a = pixvqa_ipc::describe_picture(*left, config_.conversion_fit, {}, nullptr);
+      const auto b = pixvqa_ipc::describe_picture(*right, config_.conversion_fit, {}, nullptr);
+      const bool l = options.nr_sides != Sides::Right && fipc::nr_error(a, a.rgb_depth, {}).empty();
+      const bool r = options.nr_sides != Sides::Left && fipc::nr_error(b, b.rgb_depth, {}).empty();
+      eligible.cvqa = l || r;
+      eligible.simple = (l && !a.hdr()) || (r && !b.hdr());
+      eligible.hdr = a.hdr() || b.hdr();
+    }
+    client_ = std::make_unique<pixvqa_ipc::Client>(options, pixvqa_ipc::Timeouts{}, eligible);
   } catch (const std::exception& e) {
     report_problem(e.what());
   }
 }
 
-void Jobs::process_request(const AVFrame* left, const AVFrame* right, size_t right_index, int64_t duration_us) {
+void Jobs::process_request(const AVFrame* left, const AVFrame* right, size_t right_index, int64_t duration_us, fipc::Rate rate) {
   const auto request = display_.take_metrics_request();
   if (request == Display::MetricsRequest::None) return;
   const auto& options = config_.metrics;
@@ -219,6 +279,7 @@ void Jobs::process_request(const AVFrame* left, const AVFrame* right, size_t rig
   }
   pixvqa_ipc::FrameContext ctx;
   ctx.duration_us = duration_us;
+  ctx.rate = rate;
   if (!prepare(left, right, right_index, ctx)) return;
   std::string error;
   if (client_->submit(left, right, ctx, error)) {
@@ -237,13 +298,13 @@ bool Jobs::prepare(const AVFrame* left, const AVFrame* right, size_t right_index
       config_.conversion_fit, left->width, left->height, FrameMetadata::get_original_width(left, left->width), FrameMetadata::get_original_height(left, left->height),
       FrameMetadata::get_original_width(right, right->width), FrameMetadata::get_original_height(right, right->height), requested);
   if (roi.w <= 0 || roi.h <= 0) {
-    if (!options.frame_nr()) {
+    if (!(ctx.mode == Mode::Frame ? options.frame_nr() : options.sequence_nr())) {
       report_problem("no overlapping picture content");
       return false;
     }
     roi = {};
   }
-  if (!client_) start_client();
+  if (!client_) start_client(left, right);
   if (!client_) return false;
   ctx.region = roi;
   ctx.right_index = right_index;
@@ -270,6 +331,10 @@ void Jobs::cancel(const std::string& reason) {
 
 void Jobs::input(const Window& window, size_t right_index, bool seeking, bool unseekable) {
   const bool swapped = display_.get_swap_left_right();
+  if (preload_pending_ && !seeking) {
+    pixvqa_ipc::PairView pair;
+    if (window.read(window.history.displayed(), swapped, pair)) start_client(pair.left, pair.right);
+  }
   if (pending_ && context_.mode == Mode::Capture &&
       (seeking || context_.right_index != right_index || context_.swapped != swapped || fast_alignment_ != display_.get_fast_input_alignment())) {
     cancel("seek, rendition or alignment changed");
@@ -279,7 +344,11 @@ void Jobs::input(const Window& window, size_t right_index, bool seeking, bool un
     poll();
     if (!seeking && request == Display::MetricsRequest::Frame && config_.metrics.external()) {
       pixvqa_ipc::PairView pair;
-      if (window.read(window.history.displayed(), swapped, pair)) process_request(pair.left, pair.right, right_index, pair.duration);
+      const auto serial = window.history.displayed();
+      const auto* position = window.history.get(serial);
+      if (position && window.read(serial, swapped, pair)) {
+        process_request(pair.left, pair.right, right_index, pair.duration, position->rate);
+      }
     }
     return;
   }
@@ -431,14 +500,19 @@ void Jobs::poll() {
     }
     if (config_.verbose) std::cout << "PixVQA worker " << result.worker << std::endl;
     if (!result.id) {
-      if (!result.model.unavailable.empty()) {
-        std::cerr << "PixVQA cvqa-hdr-nr preload unavailable (" << result.model.unavailable << ")" << std::endl;
-      } else if (config_.verbose && !result.model.device.empty()) {
-        std::ostringstream line;
-        line << "PixVQA preloaded";
-        describe_model(line, result.model, true);
-        std::cout << line.str() << std::endl;
-      }
+      const auto preloaded = [&](const pixvqa_ipc::ModelInfo& model, bool simple) {
+        if (!model.unavailable.empty()) {
+          std::cerr << "PixVQA " << (simple ? "simplevqa" : "cvqa-hdr-nr")
+                    << " preload unavailable (" << model.unavailable << ")" << std::endl;
+        } else if (config_.verbose && !model.device.empty()) {
+          std::ostringstream line;
+          line << "PixVQA preloaded";
+          describe_model(line, model, true, simple);
+          std::cout << line.str() << std::endl;
+        }
+      };
+      preloaded(result.model, false);
+      preloaded(result.simple_model, true);
       continue;
     }
     std::cout << report(result, config_.metrics, config_.verbose) << std::endl;
@@ -446,14 +520,18 @@ void Jobs::poll() {
       const bool short_window = std::any_of(result.scores.begin(), result.scores.end(), [](const pixvqa_ipc::Score& score) {
         return score.unavailable == "need-two-complete-intervals";
       });
-      if (short_window) display_.set_pending_message("Need two CVQA intervals. Try a longer Alt+M capture or a shorter cvqa-interval.");
+      const bool short_simple = std::any_of(result.scores.begin(), result.scores.end(), [](const pixvqa_ipc::Score& score) {
+        return score.unavailable == "need-eight-spatial-samples";
+      });
+      if (short_simple) display_.set_pending_message("SimpleVQA needs eight complete samples. Try a longer Alt+M capture.");
+      else if (short_window) display_.set_pending_message("Need two CVQA intervals. Try a longer Alt+M capture or a shorter cvqa-interval.");
       else if (result.short_eof) display_.set_pending_message("PixVQA partial capture at EOF. See console.");
       else display_.set_pending_message("PixVQA sequence report in console");
       continue;
     }
     bool estimated = false;
     for (const auto& score : result.scores) {
-      if (!score.side.empty() && score.unavailable.empty()) estimated = true;
+      if ((!score.side.empty() || score.name == "vmaf") && score.unavailable.empty()) estimated = true;
     }
     if (estimated) {
       display_.set_pending_message("PixVQA single-frame estimates in console");

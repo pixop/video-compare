@@ -85,6 +85,17 @@ check-pixvqa-cvqa: $(integration_bin) tests/test_hdr_preview_display$(EXE)
 	PIXVQA_TEST_CVQA=1 PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-frame-metrics "$$media/metrics_hlg.mkv" "$$media/metrics_pq.mkv"; \
 	PIXVQA_TEST_CVQA=1 PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-sequence-metrics "$$media/metrics_sequence_hlg.mkv" "$$media/metrics_sequence_pq.mkv"
 
+.PHONY: check-pixvqa-vmaf check-pixvqa-vmaf-uhd
+check-pixvqa-vmaf-uhd: export PIXVQA_TEST_VMAF_UHD=1
+check-pixvqa-vmaf check-pixvqa-vmaf-uhd: $(integration_bin)
+	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to a PixVQA executable with pinned libvmaf"; exit 1; }
+	@set -e; media=$$(mktemp -d); trap 'rm -rf "$$media"' EXIT; \
+	tests/generate_integration_media.sh "$$media" --vmaf; \
+	for pair in hlg-hlg pq-pq hlg-pq; do \
+	  PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) hdr-vmaf \
+	    "$$media/metrics_ref_$${pair%-*}.mkv" "$$media/metrics_test_$${pair#*-}.mkv"; \
+	done
+
 .PHONY: check-pixvqa-playback
 check-pixvqa-playback: check-pixvqa-ipc $(integration_bin) tests/test_hdr_preview_display$(EXE)
 	./tests/test_hdr_preview_display$(EXE) "$(PIXVQA_BIN)"

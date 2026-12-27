@@ -2,7 +2,7 @@
 set -eu
 
 if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-  echo "usage: $0 OUT_DIR [--stress|--metrics]" >&2
+  echo "usage: $0 OUT_DIR [--stress|--metrics|--vmaf]" >&2
   exit 1
 fi
 
@@ -27,6 +27,33 @@ generate_clip() {
     -pix_fmt yuv420p -c:v mpeg4 -q:v 5 -g 1 \
     "$dest"
 }
+
+if [ "${2:-}" = "--vmaf" ]; then
+  # Matched HLG and PQ grays at 1000 nits. The test side has a darker
+  # third level and a growing strip of shifted edges on the left.
+  rate=30
+  scale=1920:1080
+  shift='lt(X,1+N*3)'
+  if [ -n "${PIXVQA_TEST_VMAF_UHD:-}" ]; then
+    # A wider strip keeps the HFR trace below the model's upper clip.
+    rate=60
+    scale=3840:2160
+    shift='2*lt(X,33+N*5)'
+  fi
+  vmaf_clip() {
+    band="mod(X+2*Y+N*7+floor(X*Y/41)+$4,16)"
+    value="if(lt($band,4),$5,if(lt($band,8),$6,if(lt($band,12),$2,$7)))"
+    ffmpeg -hide_banner -loglevel error -y \
+      -f lavfi -i "nullsrc=s=320x180:r=$rate:d=1,format=gbrp16le,geq=r='$value':g='$value':b='$value',scale=$scale:flags=neighbor:in_range=pc:out_range=pc" \
+      -frames:v 6 -pix_fmt gbrp16le -color_range pc -colorspace rgb -color_primaries bt2020 -color_trc "$3" \
+      -c:v ffv1 -level 3 -threads 4 "$out_dir/metrics_$1.mkv"
+  }
+  vmaf_clip ref_hlg 43690 arib-std-b67 0 13107 26214 56797
+  vmaf_clip ref_pq 34699 smpte2084 0 16792 25683 43138
+  vmaf_clip test_hlg 39321 arib-std-b67 "$shift" 13107 26214 56797
+  vmaf_clip test_pq 32222 smpte2084 "$shift" 16792 25683 43138
+  exit 0
+fi
 
 if [ "${2:-}" = "--metrics" ]; then
   # Lossless full-range BT.2020 sources. 49151 is the nearest RGB48 code

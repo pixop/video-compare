@@ -178,18 +178,24 @@ see all supported options.
 ## Optional PixVQA metrics
 
 Press **M** to print frame metrics. Built-in scoring remains the default.
-With a PixVQA FIPC/3.3 worker on PATH, select sample-domain scores,
-full-resolution PU21 for PQ and HLG, or optional CVQA-HDR-NR estimates
-for each visual side. Configure the model and Python interpreter in
-PixVQA. Use `--hdr` to preserve PQ and HLG for analysis.
+With a PixVQA FIPC/3.4 worker on PATH, select sample-domain scores,
+full-resolution PU21, SDR or HDR VMAF and optional learned estimates.
+Use `--hdr` to preserve PQ and HLG for analysis. PixVQA renders HLG to
+PQ for HDR VMAF. The pinned CPU models require an exact 1920×1080 or
+3840×2160 comparison area and a known rate. **M** gives a single-frame
+estimate. Configure learned models and Python in PixVQA.
 
 With PixVQA selected, **Ctrl+M** scores the synchronized buffer and
 **Alt+M** captures ten seconds of media from the displayed pair. Repeat
-the shortcut to cancel. Both report sequence scores and QCS. CVQA needs
+the shortcut to cancel. Both report sequence scores and eligible QCS.
+XPSNR and SDR SimpleVQA require a sequence. SimpleVQA needs eight complete
+spatial intervals and gives a pooled score without QCS. CVQA needs
 two complete intervals. At 30 fps use **Alt+M** or set
 `--metrics-options cvqa-interval=0.25` for a 50-frame buffer.
 
     video-compare --metrics psnr,ssim,msssim reference.mp4 encode.mp4
+    video-compare --hdr --metrics vmaf,pu21-psnr --metrics-options roi=full reference-hlg.mkv encode-pq.mkv
+    video-compare --metrics simplevqa,xpsnr --metrics-options nr-sides=right:duration=10 reference.mp4 encode.mp4
     video-compare --hdr --metrics pu21 --hlg-peak-nits 600: reference-hlg.mkv encode-pq.mkv
     video-compare --hdr --metrics pu21,nr --metrics-options preload=on left-hlg.mkv right-pq.mkv
     video-compare --metrics nr --metrics-options nr-sides=right:device=cpu reference.mp4 encode.mp4

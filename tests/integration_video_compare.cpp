@@ -120,6 +120,7 @@ enum class Scenario {
   FrameMetrics,
   HdrFrameMetrics,
   HdrSequenceMetrics,
+  HdrVmaf,
   EventInjection,
   HighDpiInput,
   Seek,
@@ -248,6 +249,8 @@ const char* scenario_name(const Scenario scenario) {
       return "hdr-frame-metrics";
     case Scenario::HdrSequenceMetrics:
       return "hdr-sequence-metrics";
+    case Scenario::HdrVmaf:
+      return "hdr-vmaf";
     case Scenario::EventInjection:
       return "event-injection";
     case Scenario::HighDpiInput:
@@ -341,8 +344,14 @@ const char* stress_iteration_label() {
   return (value != nullptr && value[0] != '\0') ? value : "?";
 }
 
+bool vmaf_uhd() {
+  const char* value = std::getenv("PIXVQA_TEST_VMAF_UHD");
+  return value && *value;
+}
+
 int watchdog_ticks_for(const Scenario scenario) {
   if (scenario == Scenario::HdrSequenceMetrics) return std::getenv("PIXVQA_TEST_CVQA") ? 1550 : 160;
+  if (scenario == Scenario::HdrVmaf) return 600;
   if (scenario == Scenario::HdrFrameMetrics && std::getenv("PIXVQA_TEST_CVQA")) return 1250;
   // 100 ms per tick. Stress seeks serialize on drain/restart; 12 s is too tight.
   // crop-copy walks several crop/copy/undo/Shift+X rounds after the shared settle.
@@ -1175,7 +1184,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   // immediately after this thread is launched; wait for first frames.
   sleep_ms(1000);
 
-  if (scenario == Scenario::HdrSequenceMetrics) {
+  if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf) {
     auto browse = [](int offset) {
       for (int i = 0; i < std::abs(offset); ++i) {
         if (offset > 0) push_keydown(SDLK_A, SDL_SCANCODE_A, 0);
@@ -1189,30 +1198,47 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
         sleep_ms(20);
       }
     };
-    // Stream from the oldest displayed position. Already buffered
-    // successors alone cannot fill 1.6 s. Wait for forward playback.
-    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
-    sleep_ms(100);
-    browse(60);
-    push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
-    wait_for("capture waiting for forward playback");
-    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
-    wait_for("PixVQA #1 ");
-    sleep_ms(350);
-    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
-    sleep_ms(100);
-    // Ctrl+M must include frames newer than this cursor and preserve
-    // order even if we swap immediately afterwards.
-    browse(60);
-    browse(-16);
-    push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_CTRL);
-    sleep_ms(100);
-    push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
-    wait_for("PixVQA #2 ");
-    sleep_ms(120);
-    // The remaining 34 pairs can only yield partial coverage.
-    push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
-    wait_for("PixVQA #3 ");
+    if (scenario == Scenario::HdrVmaf) {
+      // Freeze the six-pair loop on its oldest frame. Both requests
+      // must see the same window and M must use a separate flush.
+      sleep_ms(vmaf_uhd() ? 4000 : 1500);
+      push_keydown(SDLK_COMMA, SDL_SCANCODE_COMMA, 0);
+      sleep_ms(120);
+      push_keydown(SDLK_COMMA, SDL_SCANCODE_COMMA, 0);
+      sleep_ms(120);
+      browse(8);
+      push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
+      wait_for("PixVQA #1 ");
+      push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_CTRL);
+      wait_for("PixVQA #2 ");
+      push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
+      wait_for("PixVQA #3 ");
+    } else {
+      // Stream from the oldest displayed position. Already buffered
+      // successors alone cannot fill 1.6 s. Wait for forward playback.
+      push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+      sleep_ms(100);
+      browse(60);
+      push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
+      wait_for("capture waiting for forward playback");
+      push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+      wait_for("PixVQA #1 ");
+      sleep_ms(350);
+      push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+      sleep_ms(100);
+      // Ctrl+M must include frames newer than this cursor and preserve
+      // order even if we swap immediately afterwards.
+      browse(60);
+      browse(-16);
+      push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_CTRL);
+      sleep_ms(100);
+      push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
+      wait_for("PixVQA #2 ");
+      sleep_ms(120);
+      // The remaining 34 pairs can only yield partial coverage.
+      push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
+      wait_for("PixVQA #3 ");
+    }
   } else if (scenario == Scenario::FrameMetrics || scenario == Scenario::HdrFrameMetrics) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(100);
@@ -1954,16 +1980,22 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   reset_helper_counters();
 
   VideoCompareConfig config = make_config(resolved);
-  if (scenario == Scenario::HdrSequenceMetrics) {
+  if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf) {
     const auto* worker = std::getenv("PIXVQA_BIN");
-    if (!worker) throw std::runtime_error("hdr-sequence-metrics requires PIXVQA_BIN");
+    if (!worker) throw std::runtime_error("HDR sequence requires PIXVQA_BIN");
     config.native_hdr = config.use_10_bpc = config.verbose = true;
     config.hdr_output.mode = hdr_output::Mode::Sdr;
     config.left.tone_mapping_mode = config.right_videos.front().tone_mapping_mode = ToneMapping::Off;
-    config.frame_buffer_size = 50;
-    const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
-    const std::vector<std::string> bounds = nr ? std::vector<std::string>{"cvqa-hdr-nr=7:8"} : std::vector<std::string>{};
-    config.metrics = metrics::parse({nr ? "pu21-psnr,nr" : "pu21-psnr"}, {"duration=1.6:cvqa-interval=0.25:threads=4"}, bounds, {worker});
+    if (scenario == Scenario::HdrVmaf) {
+      config.frame_buffer_size = 6;
+      config.auto_loop_mode = Display::Loop::ForwardOnly;
+      config.metrics = metrics::parse({"vmaf"}, {vmaf_uhd() ? "duration=0.1:threads=4" : "duration=0.2:threads=4"}, {}, {worker});
+    } else {
+      config.frame_buffer_size = 50;
+      const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
+      const std::vector<std::string> bounds = nr ? std::vector<std::string>{"cvqa-hdr-nr=7:8"} : std::vector<std::string>{};
+      config.metrics = metrics::parse({nr ? "pu21-psnr,nr" : "pu21-psnr"}, {"duration=1.6:cvqa-interval=0.25:threads=4"}, bounds, {worker});
+    }
   } else if (scenario == Scenario::HdrFrameMetrics) {
     const auto* worker = std::getenv("PIXVQA_BIN");
     if (!worker) throw std::runtime_error("hdr-frame-metrics requires PIXVQA_BIN");
@@ -2171,7 +2203,54 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   const std::string output = integration_stdout.snapshot();
   std::cout << output;
 
-  if (scenario == Scenario::HdrSequenceMetrics) {
+  if (scenario == Scenario::HdrVmaf) {
+    // Independent limited 420p10 reconstruction scored by the pinned
+    // libvmaf CLI. A fresh one-frame flush differs from index zero.
+    struct Expected {
+      const char* model;
+      int fps;
+      double single, mean, qcs, scores[6];
+    };
+    const Expected hd{"hdr_vmaf_v1.1.8_3d0h", 30, 80.007124, 98.506601, 95.022002,
+                      {98.553626, 98.521884, 98.457450, 98.417405, 98.478731, 98.610508}};
+    const Expected uhd{"hdr_vmaf_v1.1.8_hfr_1d5h_2160", 60, 69.146486, 72.539859, 15.993619,
+                       {88.139546, 77.789794, 72.859175, 68.967561, 65.241576, 62.241500}};
+    const auto& expected = vmaf_uhd() ? uhd : hd;
+    const auto pts = [&](int i) { return std::to_string((i * 1000 + expected.fps / 2) / expected.fps * 1000); };
+    const auto worst = std::min_element(expected.scores, expected.scores + 6) - expected.scores;
+    const auto worst_record = "worst-index=" + std::to_string(worst) + " worst-pts-us=" + pts(worst);
+    const auto near_value = [](const std::string& line, const std::string& field, double expected) {
+      const auto pos = line.find(field);
+      return pos != std::string::npos && std::abs(std::stod(line.substr(pos + field.size())) - expected) < 1e-4;
+    };
+    const auto valid = [&](int id) {
+      const auto at = output.find("PixVQA #" + std::to_string(id) + " reference=");
+      if (at == std::string::npos) return false;
+      const auto result = output.substr(at, output.find("PixVQA #", at + 1) - at);
+      const auto header = result.substr(0, result.find('\n'));
+      if (header.find(std::string("vmaf-model=") + expected.model + " ") == std::string::npos ||
+          header.find("color-ref=limited:bt2020:pq:bt2020nc color-dist=limited:bt2020:pq:bt2020nc") == std::string::npos ||
+          header.find("fps=" + std::to_string(expected.fps) + "/1") == std::string::npos) return false;
+      if (id == 1) return header.find("single-frame estimate") != std::string::npos && near_value(header, " vmaf=", expected.single);
+      if (header.find(id == 2 ? "mode=buffer pairs=6 " : "mode=capture pairs=6 ") == std::string::npos ||
+          header.find("start-us=0 ") == std::string::npos || (id == 3 && header.find("coverage=complete") == std::string::npos) ||
+          result.find("samples=6 excluded=0") == std::string::npos || result.find(worst_record) == std::string::npos ||
+          !near_value(result, "  vmaf=", expected.mean) || !near_value(result, "QCS=", expected.qcs)) return false;
+      for (int i = 0; i < 6; ++i) {
+        const auto sample = result.find("sample metric=vmaf side=pair index=" + std::to_string(i) +
+                                        " pts-us=" + pts(i) + " ");
+        if (sample == std::string::npos || !near_value(result.substr(sample, result.find('\n', sample) - sample), " value=", expected.scores[i]))
+          return false;
+      }
+      return true;
+    };
+    if (!valid(1) || !valid(2) || !valid(3)) {
+      std::fprintf(stderr, "FAIL HDR VMAF frame estimate, delayed samples, pooling or QCS\n");
+      exit_code = EXIT_FAILURE;
+    } else {
+      std::printf("PASS HDR VMAF frame, buffer and timed capture\n");
+    }
+  } else if (scenario == Scenario::HdrSequenceMetrics) {
     const auto valid = [&](int id, const std::string& coverage, int count, int intervals, bool swapped) {
       const auto pos = output.find("PixVQA #" + std::to_string(id) + " reference=" + (swapped ? "right-1[" : "left["));
       if (pos == std::string::npos) return false;
@@ -3417,6 +3496,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s frame-metrics LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s hdr-frame-metrics HLG PQ\n", argv0);
   std::fprintf(stderr, "  %s hdr-sequence-metrics HLG PQ\n", argv0);
+  std::fprintf(stderr, "  %s hdr-vmaf REF TEST\n", argv0);
   std::fprintf(stderr, "  %s high-dpi-input LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s still-seek LEFT RIGHT\n", argv0);
@@ -3477,6 +3557,9 @@ int main(int argc, char** argv) {
     }
     if (name == "hdr-sequence-metrics" && files.size() == 2) {
       return run_scenario(Scenario::HdrSequenceMetrics, files);
+    }
+    if (name == "hdr-vmaf" && files.size() == 2) {
+      return run_scenario(Scenario::HdrVmaf, files);
     }
     if (name == "hdr-frame-metrics" && files.size() == 2) {
       return run_scenario(Scenario::HdrFrameMetrics, files);

@@ -66,6 +66,11 @@ bool Options::frame_nr() const {
   return contains(expand(false, false), "cvqa-hdr-nr");
 }
 
+bool Options::sequence_nr() const {
+  const auto selected = expand(false, true);
+  return contains(selected, "simplevqa") || contains(selected, "cvqa-hdr-nr");
+}
+
 std::vector<std::string> Options::expand(bool hdr, bool sequence) const {
   std::vector<std::string> result;
   const auto add = [&](const std::string& metric) {

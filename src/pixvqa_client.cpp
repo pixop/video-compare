@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <deque>
 #include <functional>
 #include <map>
@@ -23,6 +24,7 @@ using fipc::require;
 using std::to_string;
 using Clock = Process::Clock;
 const std::string cvqa = "cvqa-hdr-nr";
+const std::string simple = "simplevqa";
 
 struct FrameDeleter {
   void operator()(AVFrame* frame) const { av_frame_free(&frame); }
@@ -76,10 +78,11 @@ class Session {
       const auto hello = fipc::parse(pipe_.line(Clock::now() + timeouts_.startup));
       const std::initializer_list<const char*> extra = {
           "max-pixels", "alignment48", "min48-psnr", "min48-ssim", "min48-msssim"};
-      const auto minor = hello.integer("minor", 3);
+      const auto minor = hello.integer("minor", 4);
       extended_ = minor >= 1;
       independent_ = minor >= 2;
       sequences_ = minor >= 3;
+      deferred_ = minor >= 4;
       hello.check("READY", {"minor", "version", "build", "formats", "modes", "max-side", "max-bytes", "max-frames",
                             "devices", "metrics", "models", "loaded", "qcs", "transfer", "alignment", "min-psnr", "min-ssim", "min-msssim"},
                   extended_ ? extra : std::initializer_list<const char*>{});
@@ -115,18 +118,22 @@ class Session {
     result.worker = worker_;
   }
 
-  void preload(Result& result) {
-    if (!independent_ || !options_.frame_nr()) return;
-    pipe_.send(fipc::encode("PRELOAD", {{"id", "0"}, {"metric", cvqa}, {"device", options_.device},
-                                        {"threads", to_string(options_.threads)}}), Clock::now() + timeouts_.transfer);
-    const auto reply = read("0", Clock::now() + timeouts_.load);
-    if (reply.op == "SKIP") {
-      reply.check("SKIP", {"id", "metric", "reason"});
-      require(reply.get("metric") == cvqa, "wrong preload metric");
-      result.model.unavailable = reply.get("reason");
-    } else {
-      loaded(reply, result.model);
-    }
+  void preload(Result& result, ModelEligibility eligible) {
+    const auto request = [&](const std::string& metric, ModelInfo& model) {
+      pipe_.send(fipc::encode("PRELOAD", {{"id", "0"}, {"metric", metric}, {"device", options_.device},
+                                          {"threads", to_string(options_.threads)}}), Clock::now() + timeouts_.transfer);
+      const auto reply = read("0", Clock::now() + timeouts_.load);
+      if (reply.op == "SKIP") {
+        reply.check("SKIP", {"id", "metric", "reason"});
+        require(reply.get("metric") == metric, "wrong preload metric");
+        model.unavailable = reply.get("reason");
+      } else {
+        loaded(reply, model, metric);
+      }
+    };
+    const auto selected = options_.expand(eligible.hdr, true);
+    if (independent_ && eligible.cvqa && contains(selected, cvqa)) request(cvqa, result.model);
+    if (deferred_ && eligible.simple && contains(selected, simple)) request(simple, result.simple_model);
   }
 
   void score(Result& result, OwnedPair pair, uint64_t count, const Source& next, std::atomic<size_t>& processed) {
@@ -141,7 +148,9 @@ class Session {
     require(!sequence || (sequences_ && contains(modes_, mode)), "sequence metrics require a PixVQA worker with FIPC/3.3");
     require(count <= max_frames_, "buffer exceeds worker frame limit");
     const auto selection = options_.expand(a.hdr() || b.hdr(), sequence);
-    const bool nr = independent_ && contains(selection, cvqa);
+    const bool wants_cvqa = independent_ && contains(selection, cvqa);
+    const bool wants_simple = sequence && deferred_ && contains(selection, simple);
+    const bool nr = wants_cvqa || wants_simple;
     require(!wide || extended_, "RGB48 requires a PixVQA worker with FIPC/3.1");
     require(extended_ || fipc::domain_error(a, b, "psnr").empty(), "different sample domains");
     if (!nr) {
@@ -171,12 +180,23 @@ class Session {
     plan.native = selection;
     plan.nr = nr;
     plan.sequence = sequence;
+    plan.simple_requested = wants_simple;
+    plan.deferred = deferred_ && (contains(selection, simple) || std::any_of(selection.begin(), selection.end(), fipc::deferred));
+    std::vector<std::string> sides;
     if (nr) {
-      consume(plan.native, cvqa);
-      if (options_.nr_sides != metrics::Sides::Right) plan.sides.push_back("left");
-      if (options_.nr_sides != metrics::Sides::Left) plan.sides.push_back("right");
+      if (options_.nr_sides != metrics::Sides::Right) sides.push_back("left");
+      if (options_.nr_sides != metrics::Sides::Left) sides.push_back("right");
     }
-    if (nr || sequence) fields.emplace_back("nr-sides", plan.side_list());
+    if (wants_cvqa) {
+      consume(plan.native, cvqa);
+      plan.sides = sides;
+    }
+    if (wants_simple) {
+      consume(plan.native, simple);
+      plan.simple_sides = sides;
+    }
+    if (nr || sequence) fields.emplace_back("nr-sides", Plan::side_list(sides));
+    if (plan.deferred) fields.emplace_back("deferred", "on");
     if (sequence) {
       std::vector<std::string> ranges;
       for (const auto& range : options_.ranges) {
@@ -184,7 +204,9 @@ class Session {
           ranges.push_back(range.first + ":" + fipc::decimal(range.second.first) + ":" + fipc::decimal(range.second.second));
         }
       }
-      fields.insert(fields.end(), {{"qcs", options_.qcs ? "on" : "off"}, {"ranges", ranges.empty() ? "none" : fipc::join(ranges)},
+      // A single pooled SimpleVQA scalar has no temporal QCS.
+      const bool qcs = options_.qcs && !(selection.size() == 1 && selection.front() == simple);
+      fields.insert(fields.end(), {{"qcs", qcs ? "on" : "off"}, {"ranges", ranges.empty() ? "none" : fipc::join(ranges)},
                                    {"tick-us", to_string(ctx.rate.tick_us)}, {"cvqa-interval", fipc::decimal(options_.cvqa_interval)}});
     }
     pipe_.send(fipc::encode("BEGIN", fields), Clock::now() + timeouts_.transfer);
@@ -196,11 +218,13 @@ class Session {
         result.scores.emplace_back();
         result.scores.back().name = metric;
       }
-      for (const auto& side : plan.sides) {
-        result.scores.emplace_back();
-        auto& score = result.scores.back();
-        score.name = cvqa;
-        score.side = side;
+      for (const auto& metric : {cvqa, simple}) {
+        for (const auto& side : metric == cvqa ? plan.sides : plan.simple_sides) {
+          result.scores.emplace_back();
+          auto& score = result.scores.back();
+          score.name = metric;
+          score.side = side;
+        }
       }
     }
 
@@ -224,10 +248,24 @@ class Session {
       pipe_.send(fipc::encode("CANCEL", {{"id", id}}), finish);
     } else {
       pipe_.send(fipc::encode("END", {{"id", id}, {"count", frames}}), finish);
+      for (const auto& metric : plan.native) {
+        if (!fipc::deferred(metric)) continue;
+        for (size_t index = 0; index < result.timeline.size(); ++index) {
+          const auto reply = read(id, Clock::now() + (index ? timeouts_.transfer : timeouts_.inference));
+          require(reply.get("metric") == metric && reply.integer("index") == index, "wrong deferred score");
+          Score score;
+          score.name = metric;
+          std::string clamp;
+          native_score(reply, score, clamp);
+          record_score(result, plan, index, std::move(score));
+        }
+      }
       if (sequence) {
         for (size_t i = first_accepted; i < result.scores.size(); ++i) {
           const auto reply = read(id, Clock::now() + timeouts_.inference);
-          summary(reply, result.scores[i], plan, result.timeline.size());
+          auto& score = result.scores[i];
+          if (score.name == simple) pooled(reply, score, plan, result);
+          else summary(reply, score, plan, result.timeline.size());
         }
       }
     }
@@ -239,12 +277,14 @@ class Session {
 
  private:
   struct Plan {
-    bool nr{false}, partial{false}, sequence{false};
+    bool nr{false}, partial{false}, sequence{false}, deferred{false}, simple_requested{false};
     fipc::Schedule schedule;
-    std::vector<std::string> native, sides;
+    std::vector<std::string> native, sides, simple_sides;
     fipc::Rect left, right;
-    bool empty() const { return native.empty() && sides.empty(); }
-    std::string side_list() const { return sides.empty() ? "none" : sides.size() == 2 ? "both" : sides.front(); }
+    bool empty() const { return native.empty() && sides.empty() && simple_sides.empty(); }
+    static std::string side_list(const std::vector<std::string>& sides) {
+      return sides.empty() ? "none" : sides.size() == 2 ? "both" : sides.front();
+    }
   };
 
   void exchange(const std::string& id, uint64_t index, uint64_t count, fipc::Rect roi,
@@ -255,8 +295,8 @@ class Session {
     const bool wide = left.format == AV_PIX_FMT_RGB48LE;
     const bool midpoint = !plan.sequence || plan.schedule.midpoint(index, count);
     const auto paired = plan.native.empty() ? fipc::Rect{} : roi;
-    const auto lrect = midpoint ? plan.left : paired;
-    const auto rrect = midpoint ? plan.right : paired;
+    const auto lrect = midpoint || contains(plan.simple_sides, "left") ? plan.left : paired;
+    const auto rrect = midpoint || contains(plan.simple_sides, "right") ? plan.right : paired;
     pipe_.send(fipc::encode("FRAME", {{"id", id}, {"index", to_string(index)}, {"pts", t.pts == AV_NOPTS_VALUE ? "unknown" : to_string(t.pts)},
                                       {"duration", to_string(std::max<int64_t>(0, t.duration))},
                                       {"left-pts", pts(left)}, {"right-pts", pts(right)}, {"left-key", FrameMetadata::make_frame_key(&left)}, {"right-key", FrameMetadata::make_frame_key(&right)},
@@ -267,8 +307,9 @@ class Session {
     send_picture(right, rrect);
 
     auto native = plan.native;
+    native.erase(std::remove_if(native.begin(), native.end(), fipc::deferred), native.end());
     auto sides = !plan.sequence || plan.schedule.complete(index) ? plan.sides : std::vector<std::string>{};
-    const auto deadline = Clock::now() + (sides.empty() ? timeouts_.scoring : timeouts_.inference);
+    const auto deadline = Clock::now() + (sides.empty() && plan.simple_sides.empty() ? timeouts_.scoring : timeouts_.inference);
     std::string clamp;
     while (!native.empty() || !sides.empty()) {
       const auto reply = read(id, deadline);
@@ -298,28 +339,49 @@ class Session {
         consume(native, score.name);
         native_score(reply, score, clamp);
       }
-      if (!score.unavailable.empty()) plan.partial = true;
-      if (!plan.sequence) {
-        result.scores.push_back(std::move(score));
-        continue;
-      }
-      const auto found = std::find_if(result.scores.begin(), result.scores.end(), [&](const Score& entry) {
-        return entry.name == score.name && entry.side == score.side;
-      });
-      require(found != result.scores.end() && found->unavailable.empty(), "unexpected trace");
-      if (score.unavailable.empty()) {
-        found->samples.push_back({position, score.value, score.raw, score.perfect});
-        found->effective = score.effective;
-        if (found->clamp.empty() || found->clamp == "none") found->clamp = score.clamp;
-        else if (score.clamp != "none" && score.clamp != found->clamp) found->clamp = "both";
-      } else {
-        ++found->excluded;
-        if (found->sample_error.empty()) found->sample_error = score.unavailable;
-      }
+      record_score(result, plan, position, std::move(score));
     }
     const auto ack = read(id, deadline);
     ack.check("ACK", {"id", "index"});
     require(ack.integer("index") == index, "wrong acknowledgement");
+  }
+
+  static void record_score(Result& result, Plan& plan, uint64_t position, Score score) {
+    if (!score.unavailable.empty()) plan.partial = true;
+    if (!plan.sequence) {
+      result.scores.push_back(std::move(score));
+      return;
+    }
+    const auto found = std::find_if(result.scores.begin(), result.scores.end(), [&](const Score& entry) {
+      return entry.name == score.name && entry.side == score.side;
+    });
+    require(found != result.scores.end() && found->unavailable.empty(), "unexpected trace");
+    if (score.unavailable.empty()) {
+      found->samples.push_back({position, score.value, score.raw, score.perfect});
+      found->effective = score.effective;
+      if (found->clamp.empty() || found->clamp == "none") found->clamp = score.clamp;
+      else if (score.clamp != "none" && score.clamp != found->clamp) found->clamp = "both";
+    } else {
+      ++found->excluded;
+      if (found->sample_error.empty()) found->sample_error = score.unavailable;
+    }
+  }
+
+  static void pooled(const Record& reply, Score& score, Plan& plan, Result& result) {
+    reply.check("POOLED", {"id", "metric", "side", "samples", "value", "reason", "rss", "allocated", "reserved"});
+    require(reply.get("metric") == simple && reply.get("side") == score.side, "wrong pooled metric");
+    const auto step = result.context.rate.interval(1);
+    score.spatial_samples = reply.integer("samples");
+    require(step && score.spatial_samples == result.timeline.size() / step, "wrong spatial sample count");
+    memory(reply, result.simple_model);
+    if (reply.get("reason") == "none") {
+      require(score.spatial_samples >= 8, "insufficient spatial samples");
+      score.value = parse_strict_double(reply.get("value"));
+    } else {
+      require(reply.get("value") == "none", "unexpected pooled score");
+      score.unavailable = reply.get("reason");
+      plan.partial = true;
+    }
   }
 
   void summary(const Record& reply, Score& score, Plan& plan, uint64_t frames) const {
@@ -354,12 +416,17 @@ class Session {
       score.unavailable = reason;
       plan.partial = true;
     } else {
-      require(n && (!nr || (n >= 2 && !score.excluded)), "incomplete pooled score");
+      require(n && (!nr || n >= 2) && (!(nr || fipc::deferred(score.name)) || !score.excluded), "incomplete pooled score");
       if (nr) score.raw = parse_strict_double(reply.get("raw"));
       else require(reply.get("raw") == "none", "unexpected raw score");
       score.perfect = score.minimum_perfect;
       if (score.perfect) require(reply.get("value") == "inf", "invalid perfect score");
       else score.value = parse_strict_double(reply.get("value"));
+      if (score.name == "vmaf") {
+        double sum = 0;
+        for (const auto& sample : score.samples) sum += sample.value;
+        require(std::abs(score.value - sum / n) < 1e-6, "inconsistent VMAF mean");
+      }
     }
     const auto& why = reply.get("qcs-reason");
     if (why == "none") {
@@ -379,15 +446,16 @@ class Session {
     require(model.allocated <= model.reserved, "invalid learned memory statistics");
   }
 
-  void loaded(const Record& reply, ModelInfo& model) const {
-    reply.check("LOADED", {"id", "metric", "device", "warm", "fallback", "revision", "checkpoint", "profile",
+  void loaded(const Record& reply, ModelInfo& model, const std::string& metric = cvqa) const {
+    const auto* asset = metric == simple ? "backbone" : "profile";
+    reply.check("LOADED", {"id", "metric", "device", "warm", "fallback", "revision", "checkpoint", asset,
                            "rss", "allocated", "reserved"});
-    require(reply.get("metric") == cvqa && contains(advertised_, cvqa) && model.device.empty(), "unexpected loaded model");
+    require(reply.get("metric") == metric && contains(advertised_, metric) && model.device.empty(), "unexpected loaded model");
     const auto& device = reply.get("device");
     require(contains({"cpu", "cuda", "mps"}, device) && (options_.device == "auto" || options_.device == device ||
             (options_.device == "gpu" && device != "cpu")), "unexpected learned device");
     require(reply.get("warm") == "yes" || reply.get("warm") == "no", "invalid model state");
-    for (const auto* key : {"revision", "checkpoint", "profile"}) {
+    for (const auto* key : {"revision", "checkpoint", asset}) {
       const auto& hash = reply.get(key);
       require(hash.size() == (std::string(key) == "revision" ? 40 : 64) &&
               hash.find_first_not_of("0123456789abcdef") == std::string::npos, "invalid model identifier");
@@ -397,7 +465,7 @@ class Session {
     model.fallback = reply.get("fallback");
     model.revision = reply.get("revision");
     model.checkpoint = reply.get("checkpoint");
-    model.profile = reply.get("profile");
+    model.profile = reply.get(asset);
     memory(reply, model);
   }
 
@@ -411,6 +479,28 @@ class Session {
     require(p.unsupported(wide ? 16 : 8).empty(), "worker accepted an unsupported picture");
   }
 
+  static void vmaf_info(const Record& reply, Result& result, bool wide) {
+    reply.check("VMAF", {"id", "model", "sha256", "libvmaf", "commit", "zimg", "fps-num", "fps-den",
+                         "depth", "chroma", "color-ref", "color-dist"});
+    auto& m = result.vmaf;
+    const auto& rate = result.context.rate;
+    const auto& roi = result.context.region;
+    require(m.model.empty() && vmaf_geometry(roi.w, roi.h), "unexpected VMAF geometry or duplicate model");
+    require(rate.num && rate.den && rate.num == reply.integer("fps-num", INT32_MAX) &&
+            rate.den == reply.integer("fps-den", INT32_MAX), "wrong VMAF cadence");
+    const bool hdr = result.left.hdr();
+    const auto color = hdr ? "limited:bt2020:pq:bt2020nc" : "unset";
+    std::string expected = hdr ? "hdr_vmaf_v1.1.8" : "vmaf_v1.0.16";
+    if (rate.num > 30 * rate.den) expected += "_hfr";
+    expected += roi.h == 2160 ? "_1d5h_2160" : "_3d0h";
+    m = {reply.get("model"), reply.get("sha256"), reply.get("libvmaf"), reply.get("commit"),
+         reply.get("zimg"), reply.get("color-ref"), reply.get("color-dist"), int(reply.integer("depth", 16))};
+    require(m.model == expected && m.sha256.size() == 64 &&
+            m.sha256.find_first_not_of("0123456789abcdef") == std::string::npos, "wrong VMAF model");
+    require(m.color_ref == color && m.color_dist == color && m.depth == (wide ? 10 : 8) &&
+            reply.get("chroma") == "420", "wrong VMAF input representation");
+  }
+
   bool negotiate(const std::string& id, Result& result, Plan& plan, fipc::Rect roi, bool wide) {
     auto deadline = Clock::now() + (plan.nr ? timeouts_.load : timeouts_.transfer);
     for (;;) {
@@ -418,10 +508,11 @@ class Session {
       if (reply.op == "SKIP") {
         Score skipped;
         skipped.name = reply.get("metric");
-        if (plan.nr && skipped.name == cvqa) {
+        if ((plan.nr && skipped.name == cvqa) || (plan.simple_requested && skipped.name == simple)) {
           reply.check("SKIP", {"id", "metric", "side", "reason"});
           skipped.side = reply.get("side");
-          consume(plan.sides, skipped.side);
+          deadline = Clock::now() + timeouts_.load;
+          consume(skipped.name == cvqa ? plan.sides : plan.simple_sides, skipped.side);
         } else {
           reply.check("SKIP", {"id", "metric", "reason"});
           consume(plan.native, skipped.name);
@@ -431,40 +522,61 @@ class Session {
         plan.partial = true;
         continue;
       }
-      if (reply.op == "LOADED") {
-        require(!plan.sides.empty(), "unsolicited model load");
-        loaded(reply, result.model);
-        deadline = Clock::now() + timeouts_.transfer;
+      if (reply.op == "VMAF") {
+        require(plan.deferred && contains(plan.native, "vmaf"), "unsolicited VMAF model");
+        vmaf_info(reply, result, wide);
         continue;
       }
+      if (reply.op == "LOADED") {
+        const bool sv = reply.get("metric") == simple;
+        require(!(sv ? plan.simple_sides : plan.sides).empty(), "unsolicited model load");
+        loaded(reply, sv ? result.simple_model : result.model, sv ? simple : cvqa);
+        deadline = Clock::now() + timeouts_.load;
+        continue;
+      }
+      require(result.vmaf.model.empty() || contains(plan.native, "vmaf"), "skipped VMAF after model selection");
       if (plan.empty()) {
-        require(result.model.device.empty(), "loaded a skipped metric");
+        require(result.model.device.empty() && result.simple_model.device.empty(), "loaded a skipped metric");
         done(reply, "0", "0", "unavailable");
         return false;
       }
       const std::initializer_list<const char*> extra = {"nr-sides", "left-region", "right-region"};
       const std::initializer_list<const char*> seq_extra = {"nr-sides", "left-region", "right-region", "cvqa-step"};
-      reply.check("ACCEPT", {"id", "metrics", "device"}, plan.sequence ? seq_extra : plan.nr ? extra : std::initializer_list<const char*>{});
+      const std::initializer_list<const char*> simple_extra = {"nr-sides", "left-region", "right-region", "cvqa-step", "simple-sides"};
+      reply.check("ACCEPT", {"id", "metrics", "device"}, plan.simple_requested ? simple_extra :
+                  plan.sequence ? seq_extra : plan.nr ? extra : std::initializer_list<const char*>{});
       auto accepted = plan.native;
       if (!plan.sides.empty()) accepted.push_back(cvqa);
+      if (!plan.simple_sides.empty()) accepted.push_back(simple);
       require(reply.get("metrics") == fipc::join(accepted), "wrong accepted metrics");
       const auto& limits = wide ? min_side48_ : min_side_;
       for (const auto& metric : plan.native) {
-        require(contains(advertised_, metric) && limits.count(metric), "unadvertised or unsupported metric");
+        require(contains(advertised_, metric), "unadvertised metric");
         require(fipc::domain_error(result.left, result.right, metric).empty(), "worker accepted an incompatible sample domain");
-        require(!roi.empty() && (wide || (roi.w % 2 == 0 && roi.h % 2 == 0)) &&
-                static_cast<uint64_t>(std::min(roi.w, roi.h)) >= limits.at(metric), "worker accepted an invalid region");
+        const bool even = (roi.w % 2 == 0 && roi.h % 2 == 0);
+        require(!roi.empty() && (wide || even), "worker accepted an invalid region");
+        if (metric == "vmaf") {
+          require(plan.deferred && !result.vmaf.model.empty(), "missing VMAF model");
+        } else if (metric == "xpsnr") {
+          const auto& rate = result.context.rate;
+          require(plan.deferred && plan.sequence && rate.num >= rate.den && (even || roi.pixels() <= 2048*1152),
+                  "invalid XPSNR plan");
+        } else {
+          require(limits.count(metric) && static_cast<uint64_t>(std::min(roi.w, roi.h)) >= limits.at(metric),
+                  "unsupported metric or invalid region");
+        }
       }
       if (!plan.native.empty()) {
         result.device = reply.get("device");
-        require(result.device == "cpu" && (plan.nr || options_.device == "auto" || options_.device == "cpu"),
+        const bool vmaf_only = plan.native.size() == 1 && plan.native.front() == "vmaf";
+        require(result.device == "cpu" && (plan.nr || vmaf_only || options_.device == "auto" || options_.device == "cpu"),
                 "unexpected worker device");
       } else {
         require(reply.get("device") == "none", "unexpected native device");
       }
       if (plan.sequence) {
         if (options_.qcs) {
-          for (const auto& name : accepted) require(contains(qcs_, name), "worker lacks requested QCS capability");
+          for (const auto& name : accepted) require(name == simple || contains(qcs_, name), "worker lacks requested QCS capability");
         }
         if (!plan.sides.empty()) {
           plan.schedule.step = result.context.rate.interval(options_.cvqa_interval);
@@ -472,15 +584,22 @@ class Session {
         }
         require(reply.integer("cvqa-step") == plan.schedule.step, "wrong sample interval");
       }
+      if (plan.simple_requested) {
+        const auto step = result.context.rate.interval(1);
+        require(reply.get("simple-sides") == Plan::side_list(plan.simple_sides) &&
+                plan.simple_sides.empty() == result.simple_model.device.empty() &&
+                (plan.simple_sides.empty() || (step && step <= max_frames_ / 8)), "unexpected SimpleVQA plan");
+      }
       if (plan.nr || plan.sequence) {
-        require(reply.get("nr-sides") == plan.side_list() && plan.sides.empty() == result.model.device.empty(),
+        require(reply.get("nr-sides") == Plan::side_list(plan.sides) && plan.sides.empty() == result.model.device.empty(),
                 "unexpected learned metric plan");
       }
       // Reconstruct both payloads from our snapshot. Never accept a worker's
       // request for extra pixels, pitch padding or an unselected side.
       auto region = [&](const fipc::Picture& p, const std::string& side) {
         auto rect = plan.native.empty() ? fipc::Rect{} : roi;
-        if (contains(plan.sides, side)) {
+        if (contains(plan.simple_sides, side)) require(!p.hdr(), "SimpleVQA requires SDR");
+        if (contains(plan.sides, side) || contains(plan.simple_sides, side)) {
           require(fipc::nr_error(p, wide ? 16 : 8, rect).empty(), "invalid learned region or transfer");
           rect = rect.joined(p.nr);
         }
@@ -514,12 +633,13 @@ class Session {
       reply.check("SCORE", {"id", "index", "metric", "value"});
     }
     const auto& value = reply.get("value");
-    score.perfect = (score.name == "psnr" || score.name == "pu21-psnr") && value == "inf";
+    score.perfect = (score.name == "psnr" || score.name == "pu21-psnr" || score.name == "xpsnr") && value == "inf";
     if (!score.perfect) {
       score.value = parse_strict_double(value);
       // PU21 has nominal peak 256 and can have negative PSNR on bright HDR.
       if (score.name == "psnr") require(score.value >= 0, "invalid PSNR");
-      else if (score.name != "pu21-psnr") require(score.value >= -1.00001 && score.value <= 1.00001, "invalid similarity");
+      else if (score.name == "vmaf") require(score.value >= 0 && score.value <= 100, "invalid VMAF");
+      else if (score.name != "pu21-psnr" && score.name != "xpsnr") require(score.value >= -1.00001 && score.value <= 1.00001, "invalid similarity");
     }
   }
 
@@ -556,7 +676,7 @@ class Session {
   const metrics::Options& options_;
   const Timeouts& timeouts_;
   Process pipe_;
-  bool extended_{false}, independent_{false}, sequences_{false};
+  bool extended_{false}, independent_{false}, sequences_{false}, deferred_{false};
   uint64_t max_side_{0}, max_bytes_{0}, max_pixels_{0}, max_frames_{0};
   std::vector<std::string> advertised_, transfers_, modes_, qcs_;
   std::map<std::string, uint64_t> min_side_, min_side48_;
@@ -587,7 +707,7 @@ struct Client::Job {
 
 bool Client::Job::retain(const PairView& view, const metrics::Options& options, std::string& error) {
   const auto& context = result->context;
-  const bool nr = options.frame_nr();
+  const bool nr = context.mode == Mode::Frame ? options.frame_nr() : options.sequence_nr();
   const auto& roi = context.region;
   error.clear();
   const auto* left = view.left;
@@ -673,9 +793,9 @@ bool Client::Job::retain(const PairView& view, const metrics::Options& options, 
   return true;
 }
 
-Client::Client(metrics::Options options, Timeouts timeouts)
-    : options_(std::move(options)), timeouts_(timeouts), thread_([this] {
-        run();
+Client::Client(metrics::Options options, Timeouts timeouts, ModelEligibility eligible)
+    : options_(std::move(options)), timeouts_(timeouts), thread_([this, eligible] {
+        run(eligible);
         // std::thread has no SDL thread trampoline to release the error buffer.
         SDL_CleanupTLS();
       }) {}
@@ -707,7 +827,6 @@ void Client::cancel() {
 
 bool Client::submit(const AVFrame* left, const AVFrame* right, FrameContext context, std::string& error) {
   context.mode = Mode::Frame;
-  context.rate = {};
   const auto* clock = context.swapped ? right : left;
   return start({{left, right, clock ? clock->pts : AV_NOPTS_VALUE, context.duration_us, 0}}, context, error);
 }
@@ -784,7 +903,7 @@ bool Client::poll(Result& result) {
   return true;
 }
 
-void Client::run() {
+void Client::run(ModelEligibility eligible) {
   Session session(options_, timeouts_, interrupt_);
   bool preloading = options_.preload;
   for (;;) {
@@ -815,7 +934,7 @@ void Client::run() {
     auto& result = preloading ? *preload : *job->result;
     try {
       session.connect(result);
-      if (preloading) session.preload(result);
+      if (preloading) session.preload(result, eligible);
       else {
         session.score(result, std::move(first), count, next, processed_);
         if (result.context.mode == Mode::Buffer && result.timeline.empty()) {

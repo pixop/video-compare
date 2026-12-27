@@ -694,9 +694,9 @@ int main(int argc, char** argv) {
          {"right-hwaccel", {"--right-hwaccel"}, "right FFmpeg video hardware acceleration, specified as [type][:device?[:options?]]", 1},
          {"find-hwaccels", {"--find-hwaccels"}, "find FFmpeg video hardware acceleration types that match the provided search term (e.g. 'videotoolbox' or 'vulkan'; use \"\" to list all)", 1},
          {"libvmaf-options", {"--libvmaf-options"}, "libvmaf FFmpeg filter options (e.g. 'model=version=vmaf_4k_v0.6.1' or 'model=version=vmaf_v0.6.1\\\\:name=hd|version=vmaf_4k_v0.6.1\\\\:name=4k')", 1},
-         {"metrics", {"--metrics"}, "M for a frame, Ctrl+M for the buffer, Alt+M for a timed capture. Comma-separated choices include builtin (default), auto, psnr, ssim, msssim, pu21, pu21-{psnr,ssim,msssim}, nr (cvqa-hdr-nr) or all. Use --hdr for PQ and HLG", 1},
+         {"metrics", {"--metrics"}, "M for a frame, Ctrl+M for the buffer, Alt+M for a timed capture. Combine builtin (default), auto, psnr, ssim, msssim, vmaf, pu21, pu21-{psnr,ssim,msssim}, nr, cvqa-hdr-nr, xpsnr, simplevqa or all with commas. Use --hdr for PQ and HLG. XPSNR and SimpleVQA require a sequence", 1},
          {"metrics-options", {"--metrics-options"}, "PixVQA settings, e.g. device=auto:threads=4:roi=full:nr-sides=both:preload=on:duration=10:cvqa-interval=1:qcs=on. NR sides can be left, right or both", 1},
-         {"qcs-range", {"--qcs-range"}, "sequence QCS bounds, e.g. cvqa-hdr-nr=6:9,pu21-psnr=30:50", 1},
+         {"qcs-range", {"--qcs-range"}, "sequence QCS bounds, e.g. vmaf=70:100,cvqa-hdr-nr=6:9. SimpleVQA only returns a pooled score", 1},
          {"pixvqa", {"--pixvqa"}, "PixVQA executable path (default: discover on PATH when requested). Implies --metrics auto unless specified", 1},
          {"disable-auto-options-file", {"--no-auto-options-file"}, string_sprintf("do not read options from '%s' automatically", AUTO_OPTIONS_FILE_NAME.c_str()), 0},
          {"disable-auto-filters", {"--no-auto-filters"}, "disable the default behaviour of automatically injecting filters for deinterlacing, DAR correction, frame rate harmonization, rotation and colorimetry", 0}}};

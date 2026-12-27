@@ -104,6 +104,50 @@ int learned_worker(const string& mode) {
 
 // The same test executable is a small out-of-process worker. Use real pipes
 // to exercise SDL's partial I/O, process exit, back pressure and reaping.
+// The learned side carries every picture for motion, followed by one pooled
+// record. An explicit SimpleVQA-only job must never request temporal QCS.
+int simple_worker(const string& mode) {
+  const string memory = " rss=1024 allocated=256 reserved=512";
+  const auto loaded = [&](const string& id, const string& warm) {
+    emit("FIPC/3 LOADED id=" + id + " metric=simplevqa device=cpu warm=" + warm + " fallback=none revision=" +
+         string(40, '1') + " checkpoint=" + string(64, 'a') + " backbone=" + string(64, 'b') + memory);
+  };
+  const auto preload = fipc::parse(line());
+  expect(preload.op == "PRELOAD" && preload.get("metric") == "simplevqa", "missing SimpleVQA preload");
+  loaded("0", "no");
+  const auto begin = fipc::parse(line());
+  expect(begin.get("metrics") == "simplevqa" && begin.get("deferred") == "on" && begin.get("qcs") == "off" &&
+         begin.get("nr-sides") == "right", "incorrect SimpleVQA selection");
+  loaded("1", "yes");
+  emit("FIPC/3 ACCEPT id=1 metrics=simplevqa device=none nr-sides=none left-region=0:0:0:0 right-region=0:0:2:2 cvqa-step=0 simple-sides=right");
+  for (int i = 0; i < 8; ++i) {
+    const auto frame = fipc::parse(line());
+    expect(frame.integer("left-bytes") == 0 && frame.integer("right-bytes") == 12, "incorrect motion payload");
+    for (int j = 0; j < 12; ++j) expect(std::cin.get() == 0, "unexpected motion pixels");
+    emit("FIPC/3 ACK id=1 index=" + std::to_string(i));
+  }
+  expect(line() == "FIPC/3 END id=1 count=8", "incorrect SimpleVQA end");
+  emit("FIPC/3 POOLED id=1 metric=simplevqa side=right samples=" + string(mode == "sv-count" ? "9" : "8") +
+       " value=2.75 reason=none" + memory);
+  emit("FIPC/3 DONE id=1 count=8 span-us=8000000 status=ok");
+  return mode == "sv-count" || line() == "FIPC/3 QUIT" ? 0 : 1;
+}
+
+// Reject inconsistent model metadata before transferring any picture.
+int invalid_vmaf_worker(const string& mode) {
+  const auto begin = fipc::parse(line());
+  expect(begin.get("metrics") == "vmaf" && begin.get("deferred") == "on", "missing VMAF negotiation");
+  const string color = "limited:bt2020:pq:bt2020nc";
+  if (mode != "vm-missing") {
+    const string model = mode == "vm-sdr" ? "vmaf_v1.0.16_3d0h" : "hdr_vmaf_v1.1.8_3d0h";
+    emit("FIPC/3 VMAF id=1 model=" + model + " sha256=" + string(64, '1') +
+         " libvmaf=74f930d commit=74f930d zimg=3.0.6 fps-num=30 fps-den=1 depth=10 chroma=420 color-ref=" +
+         color + " color-dist=" + (mode == "vm-color" ? "unset" : color));
+  }
+  emit("FIPC/3 ACCEPT id=1 metrics=vmaf device=cpu");
+  return std::cin.get() == EOF ? 0 : 1;
+}
+
 int worker() {
 #ifdef _WIN32
   _setmode(_fileno(stdin), _O_BINARY);
@@ -126,7 +170,10 @@ int worker() {
   const bool learned = mode.compare(0, 3, "nr-") == 0;
   const bool sequence = mode.compare(0, 3, "seq") == 0;
   const bool golden = sequence || mode == "golden" || golden48 || mode == "golden-nr";
-  std::ifstream fixture(sequence ? "tests/fixtures/fipc33.golden" : learned || mode == "golden-nr" ? "tests/fixtures/fipc32.golden" :
+  const bool deferred = mode.compare(0, 7, "seq-end") == 0;
+  const bool sv = mode.compare(0, 3, "sv-") == 0;
+  const bool vm = mode.compare(0, 3, "vm-") == 0;
+  std::ifstream fixture(deferred || sv || vm ? "tests/fixtures/fipc34.golden" : sequence ? "tests/fixtures/fipc33.golden" : learned || mode == "golden-nr" ? "tests/fixtures/fipc32.golden" :
                         golden48 || mode == "preview" ? "tests/fixtures/fipc31.golden" : "tests/fixtures/fipc3.golden");
   expect(bool(fixture), "cannot open shared FIPC/3 fixture");
   string record;
@@ -137,6 +184,8 @@ int worker() {
       const auto replace = [&](const string& from, const string& to) {
         if (body.find(from) != string::npos) body.replace(body.find(from), from.size(), to);
       };
+      if (mode == "seq-end-index") replace("index=1 metric=xpsnr", "index=0 metric=xpsnr");
+      if (mode == "seq-end-metric") replace("index=1 metric=xpsnr", "index=1 metric=psnr");
       if (mode == "seq-count") replace("samples=2", "samples=1");
       if (mode == "seq-range") replace("lower=30", "lower=31");
       if (mode == "seq-index") replace("ACK id=1 index=1", "ACK id=1 index=0");
@@ -175,6 +224,8 @@ int worker() {
   }
   if (golden) return 0;
   if (learned) return learned_worker(mode);
+  if (sv) return simple_worker(mode);
+  if (vm) return invalid_vmaf_worker(mode);
 
   int serial = 0;
   for (;;) {
@@ -468,6 +519,44 @@ void check_sequence(const string& path, bool real) {
   expect(!window.read(1, false, view), "accepted an evicted slot");
   history.clear();
   expect(!window.read(2, false, view) && !history.displayed(), "history survived seek");
+  for (const auto* mode : {"seq-end", "seq-end-index", "seq-end-metric"}) {
+    const bool success = string(mode) == "seq-end";
+    if (real && !success) continue;
+    if (!real) scenario(mode);
+    Client deferred(metrics::parse({"psnr,xpsnr"}, {"device=cpu:threads=1"}, {}, {path}));
+    expect(deferred.sequence({p, q}, ctx, error), "deferred exchange submit failed");
+    const auto result = wait_result(deferred);
+    if (!success) {
+      expect(!result.error.empty() && result.scores.empty(), "accepted invalid delayed score");
+      continue;
+    }
+    expect(result.error.empty() && result.scores.size() == 2, "wrong deferred exchange " + result.error);
+    const auto& score = result.scores.back();
+    expect(score.name == "xpsnr" && score.perfect && score.samples.size() == 2 && score.qcs == 100 &&
+           score.samples.front().index == 0 && score.samples.back().index == 1, "wrong deferred score");
+  }
+  if (!real) {
+    for (const string mode : {"sv-ok", "sv-count"}) {
+      scenario(mode.c_str());
+      Client client(metrics::parse({"simplevqa"}, {"preload=on:nr-sides=right"}, {}, {path}));
+      const auto preload = wait_result(client);
+      expect(!preload.id && preload.simple_model.device == "cpu", "SimpleVQA preload");
+      auto slow = ctx;
+      slow.rate = {1, 1, 1};
+      std::vector<PairView> pairs;
+      for (int i = 0; i < 8; ++i) pairs.push_back({a, a, i * 1000000, 1000000, 0});
+      expect(client.sequence(pairs, slow, error), "SimpleVQA submission");
+      const auto result = wait_result(client);
+      if (mode == "sv-count") {
+        expect(!result.error.empty() && result.scores.empty(), "incorrect spatial count accepted");
+      } else {
+        expect(result.error.empty() && result.scores.size() == 1 && result.simple_model.warm, "SimpleVQA " + result.error);
+        const auto& score = result.scores.front();
+        expect(score.name == "simplevqa" && score.side == "right" && score.value == 2.75 &&
+               score.samples.empty() && score.spatial_samples == 8, "wrong pooled SimpleVQA score");
+      }
+    }
+  }
   if (!real) scenario("seq");
   {
     Client client(options);
@@ -556,10 +645,102 @@ void check_sequence(const string& path, bool real) {
   av_frame_free(&b);
 }
 
+void check_vmaf(const string& path, bool real) {
+  // Gray ramp in HLG and its independently rendered PQ16 codes at 1000 nits.
+  // Put the supported scoring region inside a larger, padded RGB48 canvas.
+  const unsigned pq[] = {0, 7107, 12571, 16792, 20238, 23154, 25683, 27915,
+                         29971, 32222, 34699, 37368, 40192, 43138, 46173, 49271};
+  VideoFrameBufferPool pool;
+  AVFrame* frames[] = {av_frame_alloc(), av_frame_alloc(), av_frame_alloc(), av_frame_alloc()};
+  for (int i = 0; i < 4; ++i) {
+    auto* f = frames[i];
+    pool.allocate(f, 1924, 1082, AV_PIX_FMT_RGB48LE);
+    f->format = AV_PIX_FMT_RGB48LE;
+    f->width = 1924;
+    f->height = 1082;
+    f->color_range = AVCOL_RANGE_JPEG;
+    f->color_primaries = AVCOL_PRI_BT2020;
+    f->color_trc = i < 2 ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084;
+    f->pts = 17000;
+    std::memset(f->buf[0]->data, i * 49, f->buf[0]->size);
+    for (int y = 0; y < 1080; ++y) {
+      auto* line = f->data[0] + (y + 1) * f->linesize[0] + 12;
+      for (int x = 0; x < 1920; ++x) {
+        const int band = ((x + 2 * y + (i % 2)) / 32) % 16;
+        const unsigned value = i < 2 ? band * 4369u : pq[band];
+        for (int c = 0; c < 3; ++c) AV_WL16(line + 6 * x + 2 * c, value);
+      }
+    }
+  }
+  FrameContext ctx{{2, 1, 1920, 1080}};
+  ctx.rate = {30, 1, 1};
+  ctx.duration_us = 33333;
+  // VMAF remains on the CPU even with a preferred learned accelerator.
+  const auto options = metrics::parse({"vmaf"}, {"threads=2:device=cuda"}, {}, {path});
+  string error;
+  if (!real) {
+    for (const char* mode : {"vm-missing", "vm-sdr", "vm-color"}) {
+      scenario(mode);
+      Client client(options);
+      expect(client.submit(frames[0], frames[1], ctx, error), "VMAF metadata test submit");
+      const auto reply = wait_result(client);
+      expect(reply.error.find("VMAF") != string::npos && reply.scores.empty(), "invalid VMAF metadata accepted");
+    }
+  } else {
+    Client client(options);
+    double expected = -1;
+    for (int variant = 0; variant < 3; ++variant) {
+      auto* left = frames[variant == 1 ? 2 : 0];
+      auto* right = frames[variant == 0 ? 1 : 3];
+      ctx.mode = Mode::Frame;
+      expect(client.submit(left, right, ctx, error), "VMAF frame submit");
+      const auto frame = wait_result(client, 30000);
+      expect(frame.error.empty() && frame.scores.size() == 1, "invalid frame response " + frame.error);
+      if (frame.scores.front().unavailable == "libvmaf-unavailable") break;  // portable build
+      const auto& meta = frame.vmaf;
+      expect(frame.device == "cpu" && meta.model == "hdr_vmaf_v1.1.8_3d0h" && meta.depth == 10 && meta.color_ref == "limited:bt2020:pq:bt2020nc" &&
+             meta.color_dist == meta.color_ref && meta.sha256 == "10c9ad02b10ebf77507cf2ba5825c9b60d0a1d95c811e5f382085bb9f26103ad",
+             "incorrect VMAF model " + frame.scores.front().unavailable);
+      const auto value = frame.scores.front().value;
+      if (!variant) expected = value;
+      expect(value > 0 && value <= 100 && std::abs(value - expected) < 1e-6, "different HLG and PQ scores");
+      const PairView p{left, right, 17000, 33333, 0}, q{left, right, 50333, 33333, 0};
+      for (const auto mode : {Mode::Buffer, Mode::Capture}) {
+        ctx.mode = mode;
+        if (mode == Mode::Buffer) {
+          expect(client.sequence({p, q}, ctx, error), "VMAF snapshot");
+        } else {
+          expect(client.sequence({p}, ctx, error) && client.append(q, error), "VMAF capture");
+          client.finish(false);
+        }
+        const auto result = wait_result(client, 30000);
+        expect(result.error.empty() && result.vmaf.sha256 == meta.sha256 && result.scores.size() == 1,
+               "VMAF sequence response " + result.error);
+        const auto& score = result.scores.front();
+        expect(score.samples.size() == 2 && score.samples[0].index == 0 && score.samples[1].index == 1 &&
+               result.timeline.at(1).pts == 50333 && score.qcs_unavailable.empty() && score.bounds == fipc::Bounds{70, 100} &&
+               std::abs(score.value - expected) < 1e-6, "wrong VMAF trace, clock or pool");
+      }
+    }
+  }
+  for (auto*& f : frames) av_frame_free(&f);
+}
+
 void check_real(const string& path) {
   check_sequence(path, true);
+  check_vmaf(path, true);
   check_golden48(path);
   check_levels(path);
+  {
+    Client client(metrics::parse({"psnr,simplevqa,xpsnr"}, {}, {}, {path}));
+    submit(client, 64, true);
+    const auto reply = success(client);
+    expect(reply.scores.size() == 3, "missing mixed single-frame results");
+    for (const auto& score : reply.scores) {
+      expect(score.name == "psnr" ? score.perfect : score.unavailable == "requires-sequence",
+             "single-frame request lost PSNR or the sequence-only diagnostic");
+    }
+  }
   Client client(metrics::parse({"psnr,ssim,msssim,vmaf"}, {"threads=2"}, {}, {path}));
   for (unsigned i = 1; i <= 2; ++i) {
     submit(client, 64, true);
@@ -569,7 +750,7 @@ void check_real(const string& path) {
       if (score.name == "psnr") {
         expect(score.perfect, "perfect PSNR");
       } else if (score.name == "vmaf") {
-        expect(score.unavailable == "unsupported-metric", "no worker VMAF yet");
+        expect(score.unavailable == "unknown-cadence" || score.unavailable == "vmaf-needs-1080p-or-2160p", "invalid VMAF inputs");
       } else {
         expect(score.value > 0.99999, "identical pair similarity");
       }
@@ -645,6 +826,7 @@ void check_fake(const string& path) {
   check_discovery();
   check_sequence(path, false);
   check_learned(path);
+  check_vmaf(path, false);
   scenario("golden48");
   check_golden48(path);
   for (const string mode : {"bad-clamp", "bad-domain"}) {

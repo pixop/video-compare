@@ -100,6 +100,8 @@ inline bool pu21(const std::string& metric) {
 // Applies after the worker has checked the individual pictures.
 inline std::string domain_error(const Picture& a, const Picture& b, const std::string& metric) {
   if (a.hdr() != b.hdr()) return "mixed-sdr-hdr-use-builtin";
+  // VMAF consumes PQ on both sides after HLG display conversion.
+  if (metric == "vmaf" && a.hdr()) return {};
   if (pu21(metric)) return a.hdr() ? "" : "requires-hdr-pair";
   if (a.transfer != b.transfer || a.primaries != b.primaries) return "different-sample-domains";
   return {};

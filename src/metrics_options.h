@@ -26,6 +26,7 @@ struct Options {
 
   bool external() const { return !selections.empty(); }
   bool frame_nr() const;
+  bool sequence_nr() const;
   std::vector<std::string> expand(bool hdr, bool sequence) const;
 };
 

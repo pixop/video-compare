@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Pixop ApS. SPDX-License-Identifier: MIT
-// FIPC/3.3 scheduling and timing. Shared by the sender and coordinator.
+// FIPC/3.4 scheduling and timing. Shared by the sender and coordinator.
 #pragma once
 
 #include "fipc_frame.hpp"
@@ -8,15 +8,19 @@
 
 namespace fipc {
 
+// Returned in metric order at END after validating the complete timeline.
+inline bool deferred(const std::string& name) { return name == "vmaf" || name == "xpsnr"; }
+
 inline bool sequence_metric(const std::string& name) {
-  return pu21(name) || name == "psnr" || name == "ssim" || name == "msssim" || name == "cvqa-hdr-nr";
+  return deferred(name) || pu21(name) || name == "psnr" || name == "ssim" || name == "msssim" || name == "cvqa-hdr-nr";
 }
 
 using Bounds = std::pair<double, double>;
 
 inline Bounds default_bounds(const std::string& metric) {
   if (metric == "cvqa-hdr-nr") return {0, 10};
-  if (metric == "psnr" || metric == "pu21-psnr") return {30, 50};
+  if (metric == "vmaf") return {70, 100};
+  if (metric == "psnr" || metric == "pu21-psnr" || metric == "xpsnr") return {30, 50};
   return {0.8, 1};
 }
 

@@ -19,6 +19,11 @@ struct AVFrame;
 
 namespace pixvqa_ipc {
 
+// Startup hints only. Every job negotiates its own actual input domains.
+struct ModelEligibility {
+  bool cvqa{true}, simple{true}, hdr{false};
+};
+
 struct Timeouts {
   std::chrono::milliseconds startup{5000};
   std::chrono::milliseconds transfer{5000};
@@ -69,7 +74,7 @@ struct Score {
   std::string side, effective;
   double raw{0};
   std::vector<Sample> samples;
-  uint64_t excluded{0}, worst_index{0};
+  uint64_t excluded{0}, worst_index{0}, spatial_samples{0};
   double minimum{0}, qcs{0};
   bool minimum_perfect{false};
   fipc::Bounds bounds{};
@@ -82,6 +87,11 @@ struct ModelInfo {
   uint64_t rss{0}, allocated{0}, reserved{0};
 };
 
+struct VmafInfo {
+  std::string model, sha256, version, commit, zimg, color_ref, color_dist;
+  int depth{0};
+};
+
 struct Result {
   uint64_t id{0};  // zero is a preload report
   FrameContext context;
@@ -89,7 +99,8 @@ struct Result {
   std::string left_key, right_key;
   std::string worker;
   std::string device;
-  ModelInfo model;
+  ModelInfo model, simple_model;
+  VmafInfo vmaf;
   std::vector<Score> scores;
   std::vector<Timing> timeline;
   uint64_t span_us{0};
@@ -99,7 +110,7 @@ struct Result {
 
 class Client {
  public:
-  explicit Client(metrics::Options options, Timeouts timeouts = {});
+  explicit Client(metrics::Options options, Timeouts timeouts = {}, ModelEligibility eligible = {});
   ~Client();
   Client(const Client&) = delete;
   Client& operator=(const Client&) = delete;
@@ -121,7 +132,7 @@ class Client {
  private:
   struct Job;
   bool start(const std::vector<PairView>& pairs, FrameContext context, std::string& error);
-  void run();
+  void run(ModelEligibility eligible);
 
   const metrics::Options options_;
   const Timeouts timeouts_;
