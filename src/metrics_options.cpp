@@ -60,16 +60,73 @@ void set_option(Options& out, const std::string& key, const std::string& value) 
   } else if (key == "nr-sides" && contains({"both", "left", "right"}, value)) {
     out.nr_sides = value == "both" ? Sides::Both : value == "left" ? Sides::Left : Sides::Right;
   } else {
-    throw std::logic_error("--metrics-options invalid setting " + key + "=" + value);
+    throw std::logic_error("Invalid --metrics-options setting '" + key + "=" + value + "'. See --metrics help.");
   }
 }
 
 }  // namespace
 
-bool enables_export(const std::string& settings) {
-  const auto entries = assignments("--metrics-options", settings, ':');
-  const auto it = entries.find("export");
-  return it != entries.end() && it->second != "off";
+const char* help() {
+  return R"(Press M to print frame metrics. The default is 'builtin'.
+
+With PixVQA, press Ctrl+M to measure the buffer or Alt+M to measure
+the next 10 seconds. Press the same shortcut again to cancel.
+
+--metrics  Choose one or more names, separated by commas
+  builtin   Built-in frame metrics
+  auto      PSNR, SSIM, MS-SSIM and VMAF for SDR, PU21 and VMAF for HDR
+  pu21      PU21-PSNR, PU21-SSIM and PU21-MS-SSIM for HDR
+  nr        No-reference scores (CVQA-HDR-NR and, for SDR, SimpleVQA)
+  all       All applicable PixVQA metrics
+
+  Individual metrics
+    psnr, ssim, msssim, vmaf, cvqa-hdr-nr
+    pu21-psnr, pu21-ssim, pu21-msssim
+    xpsnr, simplevqa (buffer or timed capture only)
+
+--metrics-options  Separate settings with a colon
+  duration=10          Seconds to capture
+  roi=auto             Visible overlap, full picture for no-reference metrics
+                       Use 'visible' or 'full' to override both
+  export=off           Save 'csv', 'json' or 'both' in the current directory
+  nr-sides=both        Score 'left', 'right' or 'both' without a reference
+  cvqa-interval=1      Seconds between samples (two intervals required)
+  simplevqa-step=32    One score per 32 frames, or 'native' for original timing
+  qcs=on               Set to 'off' to skip quality consistency scores
+  device=auto          Use 'cpu' or 'cuda' to run models on a specific device
+  threads=0            CPU threads (0 selects automatically)
+  preload=off          Set to 'on' to load models at startup
+
+--qcs-range  Set lower and upper limits, e.g. 'vmaf=70:100,simplevqa=1:5'
+--pixvqa     Path to PixVQA if it is outside PATH
+
+VMAF requires 1920x1080 or 3840x2160. Configure learned models in PixVQA.
+Use -v for individual samples and model details.
+
+Examples
+  video-compare --hdr --metrics vmaf,nr reference.mkv encode.mkv
+  video-compare --metrics nr --metrics-options duration=5:export=csv a.mp4 b.mp4
+)";
+}
+
+void validate_auto_profile(const std::vector<std::string>& options, const std::string& path) {
+  // Keep the source boundary. After merging, a media directory's automatic
+  // options file must never choose a program to execute or enable writes.
+  const std::string flag = "--metrics-options";
+  for (size_t i = 0; i < options.size(); ++i) {
+    const auto& token = options[i];
+    if (token == flag || token.find(flag + "=") == 0) {
+      if (token == flag && i + 1 == options.size()) throw std::logic_error("Missing value for --metrics-options in " + path);
+      const auto entries = assignments(flag, token == flag ? options[i + 1] : token.substr(flag.size() + 1), ':');
+      const auto format = entries.find("export");
+      if (format != entries.end() && format->second != "off") {
+        throw std::logic_error("PixVQA export is not allowed in " + path + " when loaded automatically. Use the command line or -o.");
+      }
+    }
+    if (token == "--pixvqa" || token.find("--pixvqa=") == 0) {
+      throw std::logic_error("--pixvqa is not allowed in " + path + " when loaded automatically. Use the command line or -o.");
+    }
+  }
 }
 
 bool Options::frame_nr() const {
@@ -135,7 +192,7 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
       } else if (contains(named, token) || contains({"auto", "pu21", "nr", "all"}, token)) {
         if (!contains(out.selections, token)) out.selections.push_back(token);
       } else {
-        throw std::logic_error("--metrics unknown metric or preset " + token);
+        throw std::logic_error("Unknown metric '" + token + "'. Use --metrics help to list the choices.");
       }
     }
   }
@@ -143,7 +200,7 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
     for (const auto& pair : assignments("--metrics-options", text, ':')) set_option(out, pair.first, pair.second);
   }
   if (out.export_format != Export::Off && !out.external()) {
-    throw std::logic_error("--metrics-options export requires a PixVQA metric. Select --metrics auto or another external metric.");
+    throw std::logic_error("--metrics-options export requires PixVQA. Try --metrics auto.");
   }
   if (!ranges.empty() && !out.qcs) throw std::logic_error("--qcs-range conflicts with qcs=off");
   const auto sdr = out.expand(false, true);
@@ -152,7 +209,7 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
     for (const auto& pair : assignments("--qcs-range", text, ',')) {
       const auto& metric = pair.first;
       if (!contains(sdr, metric) && !contains(hdr, metric)) {
-        throw std::logic_error("--qcs-range requires a selected, QCS-eligible metric, got " + metric);
+        throw std::logic_error("--qcs-range requires a selected metric. Check '" + metric + "' with --metrics help.");
       }
       const auto bounds = split("--qcs-range", pair.second, ':');
       if (bounds.size() != 2) throw std::logic_error("--qcs-range expects metric=lower:upper");

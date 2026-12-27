@@ -19,6 +19,7 @@ constexpr const char* FILTER_GENERATION = "filter_generation";
 constexpr const char* RESOLVED_FILTERS = "resolved_filters";
 constexpr const char* ORIGINAL_WIDTH = "original_width";
 constexpr const char* ORIGINAL_HEIGHT = "original_height";
+constexpr const char* SOURCE_DURATION = "video_compare_source_duration";
 constexpr const char* SOURCE_FORMAT = "video_compare_source_format";
 constexpr const char* RATE_NUM = "video_compare_rate_num";
 constexpr const char* RATE_DEN = "video_compare_rate_den";
@@ -122,8 +123,16 @@ int conversion_flags(const AVFrame* frame) {
 
 void set_conversion_source(AVFrame* converted, const AVFrame* filtered, int flags) {
   set_int(converted, "video_compare_conversion_flags", flags);
+  // Playback replaces frame duration with a rolling average. Timed
+  // measurements need the actual duration of the last filtered picture.
+  set_int(converted, SOURCE_DURATION, ffmpeg::frame_duration(filtered));
   set_int(converted, SOURCE_FORMAT, filtered->format);
   set_int(converted, SOURCE_RANGE, filtered->color_range);
+}
+
+int64_t source_duration(const AVFrame* frame) {
+  const auto* duration = find_cstr(frame, SOURCE_DURATION);
+  return duration ? std::strtoll(duration, nullptr, 10) : 0;
 }
 
 AVPixelFormat source_format(const AVFrame* frame) {

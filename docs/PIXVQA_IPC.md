@@ -1,10 +1,10 @@
 # Optional PixVQA metrics
 
-Press **M** to score the current comparison pair. The default is the
-existing built-in calculation. It needs no PixVQA installation and starts
-no external client thread or process.
+Press **M** for the built-in frame metrics. The default requires no
+PixVQA installation. Run `video-compare --metrics help` for the list of
+metrics, settings and shortcuts.
 
-With a compatible PixVQA executable on PATH, try the following for an SDR pair.
+With PixVQA on your PATH, try this for an SDR pair.
 
 ```sh
 video-compare --metrics psnr,ssim,msssim reference.mp4 encode.mp4
@@ -53,11 +53,13 @@ on demand. Neither the video-compare build nor the native PixVQA scores
 require Python, PyTorch or a GPU. A CPU PixVQA executable can also use
 a CUDA-enabled PyTorch environment.
 
-For **M**, read `cvqa-hdr-nr[left]` and `cvqa-hdr-nr[right]` as **single-frame estimates**.
-For example, the same neutral patch in two encodings can produce
+Press **M** for a single-frame estimate on each side. The same neutral
+patch in HLG on the left and PQ on the right can give
 
 ```text
-cvqa-device=cuda cvqa-hdr-nr[left]=7.85103637 (single-frame estimate, HLG → PQ, 1000 nits) cvqa-hdr-nr[right]=7.85103637 (single-frame estimate, PQ)
+PixVQA: [00:00:00.000|00:00:00.000]
+  Left   CVQA-HDR-NR(7.85) (estimate) [HLG → PQ, 1000 nits]
+  Right  CVQA-HDR-NR(7.85) (estimate)
 ```
 
 Each score applies the pinned model's logistic calibration to one raw
@@ -82,7 +84,7 @@ Select external metrics and use a **FIPC/3.4** worker. These three shortcuts
 use the same converted comparison pictures. No additional CLI flags are
 needed to enable sequence scoring. With a selection such as
 `--metrics builtin,pu21,nr`, **M** includes both backends. Only PixVQA
-scores the sequences and the report labels `builtin=frame-only`.
+scores the sequences.
 
 | Shortcut | What is measured |
 |---|---|
@@ -90,17 +92,16 @@ scores the sequences and the report labels `builtin=frame-only`.
 | **Ctrl+M** | All synchronized pairs still in the buffer, oldest first, including successors of the cursor. Each pair is visited once, even during a ping-pong loop. |
 | **Alt+M** | Start at the displayed pair and use buffered successors, then take newly synchronized pairs until the requested media duration is covered. |
 
-The HUD shows model loading, capture duration, processing and the result.
-Repeat the active **Ctrl+M** or **Alt+M** shortcut to cancel. A different
-metrics request shows the active job and a cancellation hint.
+The player shows progress and the result on screen. Repeat **Ctrl+M**
+or **Alt+M** to cancel the current measurement.
 **Shift+M** and **Ctrl+Shift+M** cycle the display mode forward and
 backwards. **Escape** quits. A capture that needs more
 pictures waits while paused or looping. Press **Space** to play forward.
 The requested interval includes its start and excludes its end. Playback
 speed, duplicate redraws and dropped screen refreshes do not change the
-sample schedule. At EOF, `coverage=partial-eof` identifies a shorter
-capture. Read the actual pair count and `span-us`, which includes the last
-frame's duration and can reflect container timestamp rounding.
+sample schedule. If the video ends early, the console shows the frame
+count and actual duration, including the last frame. Use `-v` to see
+`coverage=partial-eof` and the duration in microseconds (`span-us`).
 
 For a quick check on the default 50-frame buffer at 30 fps, allow at
 least 16 pairs to accumulate, then press **Ctrl+M**.
@@ -126,7 +127,7 @@ capture cancels on seek, swap, rendition, synchronization, input alignment,
 filter generation or geometry change. Zooming during a job leaves its
 original crop intact. Progress and cancellation remain available when
 scoring limits playback. A gap on a non-seekable stream stops a timed
-capture with an incomplete-coverage warning.
+capture and displays the reason.
 
 A snapshot may retain at most one quarter of installed RAM up to 8 GiB
 (2 GiB if RAM is unknown). For larger windows use **Alt+M** or lower
@@ -155,7 +156,7 @@ values, file naming and failure handling.
 ## Comparing CVQA estimated MOS with SimpleVQA
 
 With a current PixVQA worker, **Ctrl+M** and **Alt+M** automatically
-report `estimated-mos` beside each successful pooled CVQA result. Use
+show the estimated mean opinion score (MOS) beside each pooled CVQA result. Use
 `nr` for both no-reference models on SDR. For example, to compare the
 first two 32-frame SimpleVQA windows with CVQA on the same input frames, run
 
@@ -190,9 +191,8 @@ The height comes from each side after any input filters, independently
 of the visible crop and the other input's size. Scaling and cropping
 can still change the pixels scored by the model. Use `roi=full` for
 repeatable comparisons. A worker without the optional `cvqa-mos`
-capability reports the ordinary CVQA score and the player shows
-`estimated-mos=unavailable(worker-unsupported)`. Update both PixVQA
-and its Python adapter for this feature.
+capability still reports the ordinary CVQA score. Update both PixVQA
+and its Python adapter for MOS.
 
 ## How to read QCS
 
@@ -200,8 +200,8 @@ QCS is a percentage over the observed score distribution. Each unrounded
 score contributes 0% at or below the lower bound, 100% at or above the
 upper bound, and a proportional amount in between. The result is the mean
 of those contributions. It cannot tell you whether drops were clustered.
-Check the minimum, zero-based worst index and comparison timestamp for
-the first occurrence of the lowest value.
+Use `-v` for the minimum, zero-based frame index and comparison timestamp
+of the first occurrence of the lowest value.
 
 | Metric | Default QCS bounds | Sequence score |
 |---|---|---|
@@ -216,14 +216,14 @@ The bounds apply only to QCS. No sequence score is clipped. Use
 `--metrics-options qcs=off` to retain predictions and omit QCS. A regular clock and
 at least two valid observations are required for QCS. Independent native
 scores remain available on irregular or unknown clocks. Failed samples
-are counted in `excluded`. A missing or inconsistent CVQA sample
+appear as skipped in the console and as `excluded` with `-v`. A missing or inconsistent CVQA sample
 invalidates both the pool and QCS for the affected side. Use `-v` for
 individual scores, timestamps, shifts, source keys and raw model outputs.
 
 CVQA uses complete intervals only. It follows PixVQA's file adapter by
 rounding the comparison rate to the nearest integer (ties to even),
 multiplying by `cvqa-interval`, then rounding half up to at least one
-frame. The midpoint is at offset `floor(step/2)`. The report shows the
+frame. The midpoint is at offset `floor(step/2)`. Verbose output shows the
 requested interval, frame step, effective spacing, samples per second,
 complete intervals and unused tail. At 30 fps a 50-frame buffer gives
 only one complete default interval, so CVQA needs a longer capture or an
@@ -318,12 +318,10 @@ from 32 consecutive pictures.
 The default `simplevqa-step=32` starts at the first pair of each request.
 Changing the frame rate changes the time covered by a window. An
 incomplete tail contributes no prediction. For example, a 50-frame
-buffer uses frames 0–31 and leaves 18 frames unused. The player
-reports the step and tail. For two to eight predictions, the console
-also shows each start frame and score, e.g.
-`predictions=[0:3.28790045,32:3.35065985]`. Use `-v` or
-[export](PIXVQA_EXPORT.md) for the full series with timestamps at any
-length. The same 32 inputs use the same regression batch size even when
+buffer uses frames 0–31 and leaves 18 frames unused. With two to eight
+predictions, the console shows each score in order, e.g.
+`Predictions(3.29, 3.35)`. Use `-v` or a [report](PIXVQA_EXPORT.md) for
+the full series with start indices, timestamps and the unused frame count. The same 32 inputs use the same regression batch size even when
 later windows are present.
 
 For the original file-adapter cadence use
@@ -439,22 +437,36 @@ when working with untrusted directories.
 
 ## Reading the result
 
-An example after **S** swaps the second rendition to the left is
+The two timestamps identify the displayed frames at the start of the
+measurement. A crop adds its corner coordinates. For example, after
+**S** swaps the second rendition to the left, **M** can print
 
 ```text
-PixVQA #2 reference=right-2[520000:1] test=left[520000:1] roi=320x180+0+0 ref-color=bt709 test-color=bt709 status=complete canvas=320x180 sources=320x180/320x180 pts-us=520000 left-pts-us=520000 right-pts-us=520000 shift-us=0 converted-comparison-pixels=rgb24->bt709-limited-420p8 cpu psnr=26.7545013 ssim=0.983172886 msssim=0.996655644
+PixVQA: [00:00:00.520|00:00:00.520] [Right 2] [swapped] PSNR(26.755), SSIM(0.98317), MS-SSIM(0.99666)
 ```
 
-* The number identifies the request. Each bracket identifies the requested
-  frame by timestamp in microseconds and filter generation. The original
-  input names and one-based right rendition survive later swaps or seeks.
-  PixVQA treats visual left as reference. Historical built-in SDR VMAF
-  uses visual right as reference. Combined reports label both directions.
-  Match immediate built-in `job=2` to `PixVQA #2` even after browsing
-  elsewhere. The comparison time, both source times, filter generations,
-  original dimensions and comparison canvas belong to that request.
-  For NR alone, `left` and `right` identify the two inputs in visual order.
-  There is no reference or paired crop.
+**Ctrl+M** and **Alt+M** add a frame count, duration and eligible QCS.
+For example, a one-second capture can give
+
+```text
+PixVQA capture: [00:00:00.480|00:00:00.480] 25 frames (1.00 s)
+  PSNR(40.212), QCS(51.2%)
+  SSIM(0.98672), QCS(93.4%)
+```
+
+PixVQA takes the reference from the visual left. Built-in SDR VMAF
+uses the visual right. No-reference scores follow the visual sides
+independently. The result keeps the original order even if you swap
+inputs or seek while a measurement is running.
+
+### Verbose output
+
+Use `-v` to inspect a measurement or diagnose an unavailable score.
+
+* The request number links the PixVQA report to any built-in frame
+  calculation. Each frame key contains its timestamp in microseconds
+  and filter generation. The report also identifies the right rendition,
+  source dimensions, comparison canvas and time shift.
 * `roi=WIDTHxHEIGHT+X+Y` uses comparison-canvas coordinates. The player
   retains the aligned post-filter frames and sends the selected packed
   rows after range conversion and input gain. `roi=auto` uses the visible
@@ -485,8 +497,8 @@ PixVQA #2 reference=right-2[520000:1] test=left[520000:1] roi=320x180+0+0 ref-co
 * The client holds one job at a time and shows busy feedback for another
   request. It polls results even during pause. A missing, incompatible or
   hung worker leaves playback available. **M** retries with a fresh process
-  after failure. `-v` prints selection, resolved executable, version and
-  advertised capabilities.
+  after failure. `-v` prints the selection, executable, version and
+  capabilities, and includes the worker's own diagnostics.
 
 ## Development and verification
 

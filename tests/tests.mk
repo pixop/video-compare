@@ -55,6 +55,8 @@ tests/test_timestamps$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_metrics_options$(EXE): src/metrics_options.o $(decoder_test_objects)
 tests/test_metrics_options$(EXE): TEST_LIBS = $(LDLIBS)
 pixvqa_test_objects = src/metrics_export.o src/metrics_file.o src/version.o src/pixvqa_client.o src/pixvqa_process.o src/pixvqa_picture.o src/hdr_color.o src/metrics_options.o src/frame_metadata.o $(decoder_test_objects)
+tests/test_metrics_output$(EXE): src/metrics_output.o $(pixvqa_test_objects)
+tests/test_metrics_output$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_pixvqa_client$(EXE): $(pixvqa_test_objects)
 tests/test_pixvqa_client$(EXE): TEST_LIBS = $(LDLIBS)
 
@@ -239,7 +241,10 @@ check: $(test_bin) $(target) check-metrics-exports
 	@set -e; temp=$$(mktemp -d); trap 'rm -rf "$$temp"' EXIT; \
 	mkdir -p "$$temp/worker bin"; \
 	cp ./tests/test_pixvqa_client$(EXE) "$$temp/worker bin/pixvqa$(EXE)"; \
-	PATH="$$temp/worker bin:$$PATH" ./tests/test_pixvqa_client$(EXE) --discover
+	PATH="$$temp/worker bin:$$PATH" ./tests/test_pixvqa_client$(EXE) --discover 2>"$$temp/stderr" || { cat "$$temp/stderr"; exit 1; }; \
+	if grep -q 'Test worker quiet' "$$temp/stderr" || ! grep -q 'Test worker verbose' "$$temp/stderr"; then \
+		echo "Unexpected PixVQA diagnostics"; cat "$$temp/stderr"; exit 1; \
+	fi
 	@set -e; \
 	for test in $(test_bin); do \
 		echo "Running $$test"; \

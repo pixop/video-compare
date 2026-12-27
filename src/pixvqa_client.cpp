@@ -76,7 +76,7 @@ class Session {
 
   void connect(Result& result) {
     if (!pipe_.running()) {
-      const auto path = pipe_.open(options_.executable);
+      const auto path = pipe_.open(options_.executable, options_.worker_diagnostics);
       const auto hello = fipc::parse(pipe_.line(Clock::now() + timeouts_.startup));
       const std::initializer_list<const char*> extra = {
           "max-pixels", "alignment48", "min48-psnr", "min48-ssim", "min48-msssim"};

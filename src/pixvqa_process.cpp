@@ -100,11 +100,22 @@ bool Process::running() {
   return process_ != nullptr;
 }
 
-std::string Process::open(const std::string& executable) {
+std::string Process::open(const std::string& executable, bool diagnostics) {
   check(Clock::time_point::max(), "startup");
   const auto path = resolve(executable);
   const char* args[] = {path.c_str(), "--frame-ipc-worker", nullptr};
-  process_ = SDL_CreateProcess(args, true);
+  // Keep the worker's diagnostics separate from the player's messages.
+  // Never redirect stderr into stdout, which carries the frame protocol.
+  const auto props = SDL_CreateProperties();
+  if (props) {
+    if (SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args) &&
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP) &&
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP) &&
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, diagnostics ? SDL_PROCESS_STDIO_INHERITED : SDL_PROCESS_STDIO_NULL)) {
+      process_ = SDL_CreateProcessWithProperties(props);
+    }
+    SDL_DestroyProperties(props);
+  }
   if (!process_) throw std::runtime_error("could not launch " + path + ": " + SDL_GetError());
   input_ = SDL_GetProcessInput(process_);
   output_ = SDL_GetProcessOutput(process_);

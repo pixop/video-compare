@@ -255,7 +255,8 @@ Display::Display(const int display_number,
                  const std::string& right_file_name,
                  hdr_output::Inputs hdr_inputs,
                  const float hdr_text_boost,
-                 const hdr_output::Options hdr_options)
+                 const hdr_output::Options hdr_options,
+                 const bool external_metrics)
     : display_number_{display_number},
       mode_{mode},
       fit_window_to_usable_bounds_{fit_window_to_usable_bounds},
@@ -279,6 +280,7 @@ Display::Display(const int display_number,
       start_in_fullscreen_{start_in_fullscreen},
       subtraction_mode_{start_in_subtraction_mode},
       pending_verbose_print_{verbose},
+      external_metrics_{external_metrics},
       diff_mode_{native_hdr ? DiffMode::LegacyAbs : DiffMode::AbsLinear},
       wheel_sensitivity_{wheel_sensitivity} {
   const int auto_width = mode == Mode::HStack ? width * 2 : width;
@@ -1038,6 +1040,7 @@ void Display::rebuild_help_textures() {
 
     for (size_t j = 0; j < section.entries.size(); ++j) {
       const auto& entry = section.entries[j];
+      if (entry.requires_external_metrics && !external_metrics_) continue;
       primary_color = !primary_color;
 
       if (entry.key.empty()) {
@@ -1876,12 +1879,6 @@ std::string Display::get_and_format_rgb_yuv_pixel(uint8_t* rgb_plane, const size
   const std::array<int, 3> yuv = convert_rgb_to_yuv(rgb, rgb_format, frame->colorspace, frame->color_range);
 
   return "RGB" + format_pixel(rgb) + ", YUV" + format_pixel(yuv);
-}
-
-Display::MetricsRequest Display::take_metrics_request() {
-  const auto request = metrics_request_;
-  metrics_request_ = MetricsRequest::None;
-  return request;
 }
 
 void Display::print_builtin_metrics(const AVFrame* left, const AVFrame* right) {
@@ -2766,6 +2763,11 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     print_mouse_position_and_color_ = false;
   }
 
+  if (print_image_similarity_metrics_) {
+    print_builtin_metrics(left_frame, right_frame);
+    print_image_similarity_metrics_ = false;
+  }
+
   // clear everything
   SDL_SetRenderDrawColor(renderer_, BACKGROUND_COLOR.r, BACKGROUND_COLOR.g, BACKGROUND_COLOR.b, BACKGROUND_COLOR.a);
   SDL_RenderClear(renderer_);
@@ -3124,28 +3126,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
   // render (optional) message
   if (!pending_message_.empty()) {
-    // Long status messages (including PixVQA capture controls) must stay
-    // readable in a small window. Keep the usual size for short notices.
-    const auto* text = pending_message_.c_str();
-    const auto length = pending_message_.size();
-    const int available = std::max(1, drawable_width_ - 16);
-    int width = 0, height = 0;
-    SDL_Surface* surface = nullptr;
-    const bool large = TTF_GetStringSizeWrapped(big_font_, text, length, 0, &width, &height) && width <= available;
-    if (large && pending_message_.find('\n') == std::string::npos) {
-      surface = TTF_RenderText_Blended(big_font_, text, length, overlay_colors_.text);
-    } else {
-      auto* font = large ? big_font_ : small_font_;
-      if (!large) TTF_GetStringSizeWrapped(font, text, length, 0, &width, &height);
-      // A width close to the measured line length can wrap the last
-      // word before an explicit newline. Use newline-only wrapping when
-      // the measured lines already fit the window.
-      const int wrap = width > 0 && width <= available ? 0 : available;
-      const auto alignment = TTF_GetFontWrapAlignment(font);
-      TTF_SetFontWrapAlignment(font, TTF_HORIZONTAL_ALIGN_CENTER);
-      surface = TTF_RenderText_Blended_Wrapped(font, text, length, overlay_colors_.text, wrap);
-      TTF_SetFontWrapAlignment(font, alignment);
-    }
+    SDL_Surface* surface = render_pending_message();
     if (surface) {
       if (message_texture_) SDL_DestroyTexture(message_texture_);
       message_texture_ = SDL_CreateTextureFromSurface(renderer_, surface);
@@ -3226,6 +3207,28 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   previous_right_frame_key_ = right_frame_key;
 
   return true;
+}
+
+SDL_Surface* Display::render_pending_message() const {
+  const auto* text = pending_message_.c_str();
+  const auto length = pending_message_.size();
+  const auto single_line = [&] { return TTF_RenderText_Blended(big_font_, text, length, overlay_colors_.text); };
+  if (!external_metrics_) return single_line();
+
+  const int available = std::max(1, drawable_width_ - 16);
+  int width = 0, height = 0;
+  const bool large = TTF_GetStringSizeWrapped(big_font_, text, length, 0, &width, &height) && width <= available;
+  if (large && pending_message_.find('\n') == std::string::npos) return single_line();
+
+  auto* font = large ? big_font_ : small_font_;
+  if (!large) TTF_GetStringSizeWrapped(font, text, length, 0, &width, &height);
+  // When the lines fit, wrap only at explicit newlines.
+  const int wrap = width > 0 && width <= available ? 0 : available;
+  const auto alignment = TTF_GetFontWrapAlignment(font);
+  TTF_SetFontWrapAlignment(font, TTF_HORIZONTAL_ALIGN_CENTER);
+  auto* surface = TTF_RenderText_Blended_Wrapped(font, text, length, overlay_colors_.text, wrap);
+  TTF_SetFontWrapAlignment(font, alignment);
+  return surface;
 }
 
 void Display::set_pending_message(const std::string& message) {
@@ -3994,6 +3997,8 @@ void Display::handle_event(const SDL_Event& event) {
 
             const std::string mode_name = mode_to_string(mode_);
             notify_user(string_sprintf("Display mode set to '%s'", to_upper_case(mode_name).c_str()));
+          } else if (!external_metrics_) {
+            print_image_similarity_metrics_ = true;
           } else if (!event_.key.repeat) {
             metrics_request_ = is_ctrl_down ? MetricsRequest::Buffer : is_alt_down ? MetricsRequest::Capture : MetricsRequest::Frame;
           }

@@ -177,53 +177,21 @@ see all supported options.
 
 ## Optional PixVQA metrics
 
-Press **M** to print frame metrics. Built-in scoring remains the default.
-With a PixVQA FIPC/3.4 worker on PATH, select sample-domain scores,
-full-resolution PU21, SDR or HDR VMAF and optional learned estimates.
-Use `--hdr` to preserve PQ and HLG for analysis. PixVQA renders HLG to
-PQ for HDR VMAF. The pinned CPU models require an exact 1920×1080 or
-3840×2160 comparison area and a known rate. **M** gives a single-frame
-estimate. Configure learned models and Python in PixVQA.
+Press **M** to print the built-in frame metrics. To use [PixVQA](docs/PIXVQA_IPC.md),
+put `pixvqa` on your PATH or supply its path with `--pixvqa`. Run
+`video-compare --metrics help` for the available metrics and settings.
 
-With PixVQA selected, **Ctrl+M** scores the synchronized buffer and
-**Alt+M** captures ten seconds of media from the displayed pair. Repeat
-the shortcut to cancel. Both report sequence scores and eligible QCS.
-XPSNR and SDR SimpleVQA require a sequence. Each complete 32-frame window
-gives one SimpleVQA prediction per selected SDR side. Use 64 frames for
-two predictions and QCS, or `simplevqa-step=native` for the original
-eight-interval minimum. CVQA needs two complete intervals.
+    video-compare --hdr --metrics vmaf,nr reference-hlg.mkv encode-pq.mkv
+    video-compare -f 64 -a on --metrics nr --metrics-options cvqa-interval=0.25 reference.mp4 encode.mp4
 
-For a short [SDR benchmark](docs/PIXVQA_IPC.md#xpsnr-and-simplevqa), wait
-for the 64-frame loop and press **Ctrl+M**. This compares VMAF with
-both no-reference models and exports their predictions.
+With PixVQA selected, **Ctrl+M** measures the buffered frames and **Alt+M**
+measures ten seconds from the displayed frame. Repeat the shortcut to cancel.
+The first example compares HDR VMAF with CVQA-HDR-NR on each side.
+The second loops 64 SDR frames for two SimpleVQA predictions per side and
+a [quality consistency score](docs/PIXVQA_IPC.md#how-to-read-qcs).
 
-    video-compare -f 64 -a on --metrics vmaf,nr --metrics-options roi=full:cvqa-interval=0.25:export=both reference.mp4 encode.mp4
-
-Other examples
-
-    video-compare --metrics psnr,ssim,msssim reference.mp4 encode.mp4
-    video-compare --hdr --metrics vmaf,pu21-psnr --metrics-options roi=full reference-hlg.mkv encode-pq.mkv
-    video-compare --metrics simplevqa,xpsnr --metrics-options nr-sides=right:duration=10 reference.mp4 encode.mp4
-    video-compare --hdr --metrics pu21 --hlg-peak-nits 600: reference-hlg.mkv encode-pq.mkv
-    video-compare --hdr --metrics pu21,nr --metrics-options preload=on left-hlg.mkv right-pq.mkv
-    video-compare --metrics nr --metrics-options nr-sides=right:device=cpu reference.mp4 encode.mp4
-
-Add `--metrics-options export=both` to save a [CSV and JSON report](docs/PIXVQA_EXPORT.md)
-for each PixVQA request. Use `csv` or `json` for one format. The default is
-`off`. For example, to compare HDR VMAF with separate CVQA-HDR-NR scores
-on the same frames, run
-
-    video-compare --hdr --metrics vmaf,cvqa-hdr-nr --metrics-options roi=full:cvqa-interval=0.25:export=both reference-hlg.mkv encode-pq.mkv
-
-Press **Ctrl+M** on a filled buffer or **Alt+M** during playback. The HUD
-shows progress. The console lists the new filenames in the working
-directory. Each report includes timestamps, source transfers, model
-identifiers and the samples used for QCS. A cancelled job writes no report.
-
-Use `--metrics builtin,psnr,ssim` to see both reports. See the
-[PixVQA guide](docs/PIXVQA_IPC.md) for executable discovery, settings,
-region selection and current limits. Both native HDR output and the SDR
-preview use the same analysis frames.
+Use `-v` for individual samples or `--metrics-options export=both` for
+[CSV and JSON reports](docs/PIXVQA_EXPORT.md). Configure learned models in PixVQA.
 
 ## HDR playback
 
@@ -354,7 +322,7 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 
 - `P`: Print mouse position and pixel value under cursor to console
 - `M` prints [frame metrics](docs/PIXVQA_IPC.md) to the console
-- `Ctrl+M` scores the synchronized buffer with PixVQA or cancels that job
+- `Ctrl+M` starts or cancels PixVQA analysis of buffered frames
 - `Alt+M` starts or cancels a timed PixVQA capture
 - `F`: Save both frames and the on-screen content as PNG images
 - `I`: Toggle fast/high-quality resizing for input alignment
@@ -381,8 +349,7 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 - `Shift+A`: Seek to the previous frame (best with intra-frame formats)
 - `Ctrl+Shift+D`: Seek to the next keyframe
 - `Ctrl+Shift+A`: Seek to the previous keyframe
-- `Shift+M` cycles the display mode forward
-- `Ctrl+Shift+M` cycles the display mode backwards
+- `Shift+M`: Cycle display mode
 - `Shift+S`: Cycle aspect view mode
 - `Shift+F`: Select a region and save cutouts as PNGs
 - `Shift+4..9`: Physical pixel scale 25–800%

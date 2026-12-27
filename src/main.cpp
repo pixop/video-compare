@@ -93,21 +93,7 @@ std::vector<std::string> read_auto_options_file_if_present(bool enabled) {
   }
 
   auto options = read_options_file(AUTO_OPTIONS_FILE_NAME);
-  // Keep the source boundary. After merging, a media directory's automatic
-  // options file must never choose a program to execute or enable writes.
-  const std::string flag = "--metrics-options";
-  for (size_t i = 0; i < options.size(); ++i) {
-    const auto& token = options[i];
-    if (token == flag || token.find(flag + "=") == 0) {
-      if (token == flag && i + 1 == options.size()) throw std::logic_error("Missing automatic --metrics-options value");
-      if (metrics::enables_export(token == flag ? options[i + 1] : token.substr(flag.size() + 1))) {
-        throw std::logic_error("PixVQA export is not allowed in " + AUTO_OPTIONS_FILE_NAME + " when loaded automatically. Use the command line or -o.");
-      }
-    }
-    if (token == "--pixvqa" || token.find("--pixvqa=") == 0) {
-      throw std::logic_error("--pixvqa is not allowed in " + AUTO_OPTIONS_FILE_NAME + " when loaded automatically. Use the command line or -o.");
-    }
-  }
+  metrics::validate_auto_profile(options, AUTO_OPTIONS_FILE_NAME);
   return options;
 }
 
@@ -703,10 +689,10 @@ int main(int argc, char** argv) {
          {"right-hwaccel", {"--right-hwaccel"}, "right FFmpeg video hardware acceleration, specified as [type][:device?[:options?]]", 1},
          {"find-hwaccels", {"--find-hwaccels"}, "find FFmpeg video hardware acceleration types that match the provided search term (e.g. 'videotoolbox' or 'vulkan'; use \"\" to list all)", 1},
          {"libvmaf-options", {"--libvmaf-options"}, "libvmaf FFmpeg filter options (e.g. 'model=version=vmaf_4k_v0.6.1' or 'model=version=vmaf_v0.6.1\\\\:name=hd|version=vmaf_4k_v0.6.1\\\\:name=4k')", 1},
-         {"metrics", {"--metrics"}, "M for a frame, Ctrl+M for the buffer, Alt+M for a timed capture. Repeat the active sequence shortcut to cancel. Combine builtin (default), auto, psnr, ssim, msssim, vmaf, pu21, pu21-{psnr,ssim,msssim}, nr, cvqa-hdr-nr, xpsnr, simplevqa or all with commas. Use --hdr for PQ and HLG. XPSNR and SimpleVQA require a sequence", 1},
-         {"metrics-options", {"--metrics-options"}, "PixVQA settings, e.g. device=auto:threads=4:roi=full:nr-sides=both:preload=on:duration=10:cvqa-interval=1:qcs=on:export=both. NR sides can be left, right or both. SimpleVQA uses complete 32-frame SDR windows. Set simplevqa-step=native for the original cadence (at least eight intervals). Export frame, buffer and capture reports in the current directory with export=off (default), csv, json or both", 1},
-         {"qcs-range", {"--qcs-range"}, "sequence QCS bounds, e.g. vmaf=70:100,cvqa-hdr-nr=6:9,simplevqa=1:5. SimpleVQA QCS requires two windows", 1},
-         {"pixvqa", {"--pixvqa"}, "PixVQA executable path (default: discover on PATH when requested). Implies --metrics auto unless specified", 1},
+         {"metrics", {"--metrics"}, "select metrics ('builtin' by default, 'auto' for PixVQA). See --metrics help", 1},
+         {"metrics-options", {"--metrics-options"}, "set PixVQA options (e.g. 'duration=5:export=csv')", 1},
+         {"qcs-range", {"--qcs-range"}, "set quality consistency score (QCS) limits per metric (e.g. 'vmaf=70:100')", 1},
+         {"pixvqa", {"--pixvqa"}, "path to PixVQA (selects 'auto' if --metrics is omitted)", 1},
          {"disable-auto-options-file", {"--no-auto-options-file"}, string_sprintf("do not read options from '%s' automatically", AUTO_OPTIONS_FILE_NAME.c_str()), 0},
          {"disable-auto-filters", {"--no-auto-filters"}, "disable the default behaviour of automatically injecting filters for deinterlacing, DAR correction, frame rate harmonization, rotation and colorimetry", 0}}};
 
@@ -737,6 +723,7 @@ int main(int argc, char** argv) {
       std::cout << "Command line: " << format_command_line_for_log(merged_args) << std::endl;
     }
 
+    const auto metric_names = option_values(args["metrics"]);
     if (args["show-controls"]) {
       print_controls();
     } else if (args["version"]) {
@@ -751,6 +738,8 @@ int main(int argc, char** argv) {
       find_matching_video_decoders(args["find-decoders"]);
     } else if (args["find-hwaccels"]) {
       find_matching_hw_accels(args["find-hwaccels"]);
+    } else if (!metric_names.empty() && metric_names.back() == "help") {
+      std::cout << metrics::help();
     } else if (args["help"] || args.count() == 0) {
       std::ostringstream usage;
       usage << "video-compare " << VersionInfo::version << " " << VersionInfo::copyright << std::endl << std::endl;
@@ -769,7 +758,9 @@ int main(int argc, char** argv) {
       InputVideo right_template{RIGHT, "Right"};
 
       config.verbose = args["verbose"];
-      config.metrics = metrics::parse(option_values(args["metrics"]), option_values(args["metrics-options"]), option_values(args["qcs-range"]), option_values(args["pixvqa"]));
+      if (args["metrics"] || args["metrics-options"] || args["qcs-range"] || args["pixvqa"]) {
+        config.metrics = metrics::parse(metric_names, option_values(args["metrics-options"]), option_values(args["qcs-range"]), option_values(args["pixvqa"]));
+      }
       config.fit_window_to_usable_bounds = args["window-fit-display"];
       config.high_dpi_allowed = args["high-dpi"];
       if (args["font"]) {

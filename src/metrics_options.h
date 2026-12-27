@@ -11,13 +11,16 @@ enum class Region { Auto, Visible, Full };
 enum class Sides { Both, Left, Right };
 enum class Export { Off, Csv, Json, Both };
 
-// Automatic media-directory profiles may disable exports, never enable them.
-bool enables_export(const std::string& settings);
+const char* help();
+
+// Check automatic options before merging them with trusted command-line arguments.
+void validate_auto_profile(const std::vector<std::string>& options, const std::string& path);
 
 struct Options {
   bool builtin{true};
   std::vector<std::string> selections;
   std::string executable;
+  bool worker_diagnostics{false};  // Forward worker stderr only for --verbose.
   std::string device{"auto"};
   int threads{0};
   bool preload{false};

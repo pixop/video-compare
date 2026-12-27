@@ -17,7 +17,7 @@ class Process {
   Process(const Process&) = delete;
   Process& operator=(const Process&) = delete;
 
-  std::string open(const std::string& executable);
+  std::string open(const std::string& executable, bool diagnostics);
   bool running();
   void send(const std::string& control, Clock::time_point deadline);
   void write(const uint8_t* pixels, size_t size, Clock::duration inactivity);

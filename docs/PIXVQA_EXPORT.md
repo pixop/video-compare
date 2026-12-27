@@ -14,13 +14,13 @@ seconds starting with the displayed pair. A timed capture can extend beyond
 the buffer. Press **Space** if it is waiting for forward playback. Press
 **M** for a single-frame estimate. The player writes a separate report for
 each job, including jobs with unavailable metrics or a worker error. The
-console prints the job number and each saved filename.
+console prints each saved filename. Use `-v` for the job number.
 
 Use `export=csv`, `export=json` or `export=both` in `--metrics-options`.
 The default is `off`. Only the command line or an explicit `-o` profile may
 enable writing. Select at least one PixVQA metric. Built-in frame scores
-stay in the console, where they share the PixVQA job number and frame keys
-when used together. Preloading, rejected shortcuts and cancelled jobs
+stay in the console. With `-v`, the two reports share a job number and
+frame keys. Preloading, rejected shortcuts and cancelled jobs
 produce no report.
 
 ## Finding a report

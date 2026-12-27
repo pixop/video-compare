@@ -263,6 +263,8 @@ class Display {
   bool seek_from_start_{false};
   bool save_image_frames_{false};
   bool print_mouse_position_and_color_{false};
+  bool print_image_similarity_metrics_{false};
+  const bool external_metrics_;
   MetricsRequest metrics_request_{MetricsRequest::None};
   bool metrics_padding_warned_{false};
   bool mouse_is_inside_window_{false};
@@ -449,6 +451,7 @@ class Display {
 
   void render_progress_dots(const float position, const float progress, const bool is_top);
 
+  SDL_Surface* render_pending_message() const;
   SDL_Surface* render_text_with_fallback(const std::string& text);
 
   void apply_video_texture_filter();
@@ -531,7 +534,7 @@ class Display {
           const bool start_in_fullscreen,
           const std::string& left_file_name,
           const std::string& right_file_name,
-          hdr_output::Inputs hdr_inputs = {}, float hdr_text_boost = overlay::kDefaultHdrTextBoost, hdr_output::Options hdr_options = {});
+          hdr_output::Inputs hdr_inputs = {}, float hdr_text_boost = overlay::kDefaultHdrTextBoost, hdr_output::Options hdr_options = {}, bool external_metrics = false);
   ~Display();
 
   // Reinitialize size-dependent rendering resources while preserving the SDL window.
@@ -540,7 +543,7 @@ class Display {
   // Copy frame to display
   bool possibly_refresh(const AVFrame* left_frame, const AVFrame* right_frame, const std::string& current_total_browsable, const int64_t frame_duration);
   MetricsRequest metrics_request() const { return metrics_request_; }
-  MetricsRequest take_metrics_request();
+  void clear_metrics_request() { metrics_request_ = MetricsRequest::None; }
   void print_builtin_metrics(const AVFrame* left, const AVFrame* right);
 
   // Set a pending message to be displayed

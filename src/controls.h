@@ -6,6 +6,7 @@
 struct ControlEntry {
   std::string key;
   std::string description;
+  bool requires_external_metrics{false};
 };
 
 struct ControlSection {

@@ -1256,7 +1256,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       sleep_ms(100);
       browse(60);
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
-      wait_for("capture waiting for forward playback");
+      wait_for("Capture paused");
       push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
       wait_for("PixVQA #1 ");
       sleep_ms(350);
@@ -1292,9 +1292,9 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       // Change sides before the delayed worker answers. A result always
       // describes the original request, including while playback is paused.
       push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
-      wait_for("PixVQA #1 ");
+      wait_for(scenario == Scenario::FrameMetrics ? "PixVQA: [" : "PixVQA #1 ");
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
-      wait_for("PixVQA #2 ");
+      wait_for(scenario == Scenario::FrameMetrics ? "[swapped] PSNR(" : "PixVQA #2 ");
     }
   } else if (scenario == Scenario::EventInjection) {
     // Display::handle_event does not filter KEYDOWN by windowID. ScopeManager
@@ -2407,12 +2407,13 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::FrameMetrics) {
     const bool external = std::getenv("PIXVQA_BIN") != nullptr;
+    const auto first = output.find("PixVQA: [");
+    const auto second = first == std::string::npos ? first : output.find("PixVQA: [", first + 1);
     if (output.find("Metrics: [") == std::string::npos ||
         (!external && output.find("PixVQA") != std::string::npos) ||
-        (external && (output.find("Built-in VMAF reference=visual-right test=visual-left") == std::string::npos ||
-                      output.find("PixVQA #1 reference=left[") == std::string::npos || output.find(" test=right-1[") == std::string::npos ||
-                      output.find("PixVQA #2 reference=right-1[") == std::string::npos || output.find(" test=left[") == std::string::npos ||
-                      output.find(" cpu psnr=") == std::string::npos))) {
+        (external && (second == std::string::npos || output.find("] PSNR(", first) >= second ||
+                      output.find("[swapped] PSNR(") < second || output.find("[swapped] PSNR(") == std::string::npos ||
+                      output.find("reference=") != std::string::npos || output.find("PixVQA #") != std::string::npos))) {
       std::fprintf(stderr, "FAIL frame metrics on paused pair\n");
       exit_code = EXIT_FAILURE;
     } else {

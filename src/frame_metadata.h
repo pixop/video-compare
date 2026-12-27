@@ -30,6 +30,7 @@ void set_original_dimensions(AVFrame* frame, int width, int height);
 // Before range expansion to packed comparison RGB.
 void set_conversion_source(AVFrame* converted, const AVFrame* filtered, int flags = 0);
 int conversion_flags(const AVFrame* frame);
+int64_t source_duration(const AVFrame* frame);
 AVPixelFormat source_format(const AVFrame* frame);
 AVColorRange source_range(const AVFrame* frame);
 

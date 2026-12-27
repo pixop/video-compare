@@ -76,7 +76,7 @@ Scores exercise_preview(hdr_output::Mode mode, const char* worker, bool nr) {
   const hdr_color::ReferenceLevels second{203, hdr_color::HlgReference(1000)};
   const hdr_output::Inputs inputs{{1.5F, first}, {{2, first}, {0.75F, second}}};
   Display display(0, Display::Mode::Split, false, false, false, 1, {}, Display::AspectLockMode::Off, Display::AspectViewMode::Stretch, true, true, false, false, ConversionFit::Stretch,
-                  {width, height}, width, height, 1, 1, false, false, l + ".mkv", r + ".mkv", inputs, 2, {mode, -0.5F});
+                  {width, height}, width, height, 1, 1, false, false, l + ".mkv", r + ".mkv", inputs, 2, {mode, -0.5F}, worker != nullptr);
   if (mode == hdr_output::Mode::Auto) {
     // The same SDR-only backend must fail when the user explicitly requires HDR.
     const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(SDL_CreateWindow("Strict HDR", 64, 64, SDL_WINDOW_HIDDEN), SDL_DestroyWindow);
@@ -150,26 +150,35 @@ Scores exercise_preview(hdr_output::Mode mode, const char* worker, bool nr) {
     right_input.hdr = input;
     config.right_videos.push_back(right_input);
   }
-  if (worker) config.metrics = metrics::parse({nr ? "pu21-psnr,nr" : "pu21-psnr"}, {"roi=full"}, {}, {worker});
-  metrics::Jobs jobs(config, display);
+  std::unique_ptr<metrics::Jobs> jobs;
+  if (worker) {
+    config.verbose = true;
+    config.metrics = metrics::parse({nr ? "pu21-psnr,nr" : "pu21-psnr"}, {"roi=full"}, {}, {worker});
+    jobs = std::make_unique<metrics::Jobs>(config, display, [&](const Side& side, size_t) {
+      const auto* frame = side == LEFT ? left.get() : right.get();
+      return metrics::BufferView{frame, 1, frame->pts, 40000, 1, 0};
+    });
+    jobs->update(true, true, false);
+  }
   int serial = 0;
   auto score = [&](size_t index) {
     const bool swapped = display.get_swap_left_right();
     const auto* a = swapped ? right.get() : left.get();
     const auto* b = swapped ? left.get() : right.get();
-    key(display, SDLK_M);
-    jobs.process_request(a, b, index, 40000);
+    jobs->input(index, false, false);
+    jobs->displayed(0, a, b, 40000);
+    const auto expected = "PixVQA #" + std::to_string(++serial) + " reference=" +
+                          (swapped ? "right-" + std::to_string(index + 1) : "left");
     std::ostringstream capture;
     auto* out = std::cout.rdbuf(capture.rdbuf());
+    key(display, SDLK_M);
     const auto start = SDL_GetTicks();
-    while (capture.str().empty() && SDL_GetTicks() - start < (nr ? 105000u : 5000u)) {
-      jobs.poll();
+    while (capture.str().find(expected) == std::string::npos && SDL_GetTicks() - start < (nr ? 105000u : 5000u)) {
+      jobs->input(index, false, false);
       SDL_Delay(1);
     }
     std::cout.rdbuf(out);
     const auto report = capture.str();
-    const auto expected = "PixVQA #" + std::to_string(++serial) + " reference=" +
-                          (swapped ? "right-" + std::to_string(index + 1) : "left");
     check(report.find(expected) != std::string::npos, "lost visual reference in preview");
     check(report.find(index ? "hlg(1000nits" : "hlg(600nits") != std::string::npos, "wrong HLG reference in preview");
     check(report.find(index ? "gain=0.75" : "gain=2") != std::string::npos, "lost per-input gain");

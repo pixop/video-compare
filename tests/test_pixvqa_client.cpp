@@ -202,6 +202,7 @@ int worker() {
   const char* scenario = std::getenv("PIXVQA_TEST_SCENARIO");
   expect(scenario != nullptr, "missing test scenario");
   const string mode = scenario;
+  if (mode == "quiet" || mode == "verbose") std::cerr << "Test worker " << mode << std::endl;
   if (mode == "silent") return hang();
   if (mode == "old") {
     emit("FIPC/2 READY");
@@ -1091,10 +1092,14 @@ int main(int argc, char** argv) {
     if (argc == 3 && string(argv[1]) == "--export-case") {
       export_case(argv[0], argv[2]);
     } else if (argc == 2 && string(argv[1]) == "--discover") {
-      scenario("reuse");
-      Client client(metrics::parse({"psnr"}, {}, {}, {}));
-      submit(client);
-      expect(success(client).scores.at(0).value == 1, "failed to discover worker");
+      for (bool verbose : {false, true}) {
+        scenario(verbose ? "verbose" : "quiet");
+        auto options = metrics::parse({"psnr"}, {}, {}, {});
+        options.worker_diagnostics = verbose;
+        Client client(options);
+        submit(client);
+        expect(success(client).scores.at(0).value == 1, "failed to discover worker");
+      }
     } else if (argc == 2) {
       check_real(argv[1]);
     } else {
