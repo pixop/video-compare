@@ -1,0 +1,51 @@
+#include <iostream>
+#include <stdexcept>
+#include "metrics_options.h"
+
+namespace {
+using Names = std::vector<std::string>;
+
+void expect(bool ok, const char* message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+void invalid(const Names& selections, const Names& settings = {}, const Names& ranges = {}, const Names& paths = {}) {
+  try {
+    metrics::parse(selections, settings, ranges, paths);
+  } catch (const std::logic_error&) {
+    return;
+  }
+  throw std::runtime_error("invalid metric configuration accepted");
+}
+}  // namespace
+
+int main() {
+  using metrics::parse;
+  const auto defaults = parse({}, {}, {}, {});
+  expect(defaults.builtin && !defaults.external() && !defaults.preload, "built-in default");
+  const auto automatic = parse({}, {}, {}, {"some directory/pixvqa"});
+  expect(!automatic.builtin && automatic.expand(false, false) == Names{"psnr", "ssim", "msssim", "vmaf"}, "implicit auto");
+  expect(automatic.expand(true, false) == Names{"pu21-psnr", "pu21-ssim", "pu21-msssim", "vmaf"}, "HDR auto");
+  expect(!parse({"builtin"}, {}, {}, {"override"}).external(), "explicit built-in wins");
+
+  const auto opts = parse({"psnr", "builtin,ssim,auto,nr,ssim"},
+                          {"device=mps:threads=1:roi=full:preload=on", "device=cpu:duration=.125:cvqa-interval=2:nr-sides=right:threads=0"},
+                          {"psnr=10:30,ssim=-1:1", "psnr=25:40"}, {"earlier", "later"});
+  expect(opts.builtin && opts.expand(false, false) == Names{"ssim", "psnr", "msssim", "vmaf", "cvqa-hdr-nr"}, "ordered de-duplication");
+  expect(opts.expand(false, true).back() == "simplevqa" && opts.expand(true, true).back() == "cvqa-hdr-nr", "sequence eligibility");
+  expect(opts.executable == "later" && opts.device == "cpu" && !opts.threads && opts.roi == metrics::Region::Full && opts.preload &&
+             opts.duration == 0.125 && opts.cvqa_interval == 2 && opts.nr_sides == metrics::Sides::Right, "settings precedence");
+  expect(opts.ranges.at("psnr").first == 25 && opts.ranges.at("ssim").first == -1, "range precedence");
+  expect(parse({"simplevqa"}, {}, {}, {}).external(), "simplevqa without QCS ranges");
+  expect(parse({"all,pu21"}, {}, {"xpsnr=20:45,pu21-psnr=30:50"}, {}).expand(true, true).size() == 9, "all preset");
+  for (const char* value : {"", "auto,", ",auto", "psnr,,ssim", "unknown", "Auto", "builtin, vmaf"}) invalid({value});
+  for (const char* value : {"", "threads=257", "threads=-1", "threads=", "device=both", "qcs=1", "roi=left", "preload=auto",
+                            "device=cpu:device=cuda", "duration=NaN", "duration=0", "duration=1e999", "duration=inf", "duration=0x1",
+                            "cvqa-interval=-1", "nr-sides=test", "duration=5:", "python=app", "qcs=on=off"}) invalid({"auto"}, {value});
+  for (const char* value : {"", "vmaf=3:3", "psnr=3:1", "ssim=0:nan", "psnr=1:2:3", "psnr=1:", "psnr=:1",
+                            "ssim=-inf:1", "psnr=1:2,psnr=2:3", "simplevqa=5:10", "nr=1:2", "blah=0:1"}) invalid({"all"}, {}, {value});
+  invalid({"psnr"}, {"qcs=off"}, {"psnr=0:1"});
+  invalid({"psnr"}, {}, {"ssim=0:1"});
+  invalid({}, {}, {}, {""});
+  std::cout << "PASS metrics options" << std::endl;
+}

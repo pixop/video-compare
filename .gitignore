@@ -18,6 +18,7 @@ video-compare.exe
 
 # Unit-test binaries and debug symbols (keep sources)
 /tests/test_*
+/tests/benchmark_pixvqa_ipc
 !/tests/test_*.cpp
 /tests/integration_*
 !/tests/integration_*.cpp

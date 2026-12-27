@@ -33,7 +33,7 @@ static const std::vector<ControlSection> control_sections{
       {"-", "Time-shift right video 1 frame backward"}}},
     {"Advanced",
      {{"P", "Print mouse position and pixel value under cursor to console"},
-      {"M", "Print image similarity metrics to console"},
+      {"M", "Print frame metrics to console (see --metrics)"},
       {"F", "Save both frames and the on-screen content as PNG images"},
       {"I", "Toggle fast/high-quality resizing for input alignment"},
       {"T", "Toggle nearest-neighbor/bilinear video texture filtering"},

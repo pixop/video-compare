@@ -37,3 +37,40 @@ for opt in hdr-gain sdr-white-nits hlg-peak-nits color-space color-range color-p
     expect_error "--$opt expects" --hdr "--$opt" 1:2: left right
 done
 echo 'PASS per-input CLI options and right-file overrides'
+
+expect_error '--metrics unknown metric' --metrics nope left right
+expect_error '--metrics-options duration expects a finite number' --metrics-options duration=NaN left right
+expect_error '--qcs-range requires lower < upper' --metrics auto --qcs-range psnr=50:30 left right
+expect_error '--qcs-range conflicts' --metrics psnr --metrics-options qcs=off --qcs-range psnr=1:2 left right
+expect_error '--pixvqa expects an executable path' --pixvqa= left right
+
+# Fail after metrics validation, before input files or a process are opened.
+case "$app" in /*) ;; *) app="$PWD/$app";; esac
+tmp=$(mktemp -d)
+original_directory=$PWD
+trap 'cd "$original_directory" && rm -rf "$tmp"' EXIT
+cd "$tmp"
+echo '--metrics ssim --metrics-options device=cuda:qcs=off' > video-compare.opt
+echo '--metrics vmaf --metrics-options threads=1 --pixvqa "my folder/pixvqa"' > first.opt
+echo '--metrics psnr --metrics-options qcs=on --qcs-range psnr=30:50' > second.opt
+expect_profile() {
+    expected=$1
+    shift
+    if output=$("$app" "$@" --hdr -T on left right 2>&1); then
+        echo "Unexpected profile success" >&2
+        exit 1
+    fi
+    case "$output" in
+        *"Error: $expected"*) ;;
+        *) echo "Expected '$expected' for $*, got '$output'" >&2; exit 1 ;;
+    esac
+}
+expect_profile 'Left: --hdr requires -T off' -o first.opt -o second.opt --metrics-options device=cpu
+expect_profile '--qcs-range requires a selected' -o first.opt -o second.opt --metrics ssim
+expect_profile '--qcs-range conflicts' -o first.opt -o second.opt --metrics-options qcs=off
+for option in '--pixvqa /tmp/disallowed' '--pixvqa=/tmp/disallowed'; do
+    echo "$option" > video-compare.opt
+    expect_profile '--pixvqa is not allowed'
+    expect_profile 'Left: --hdr requires -T off' --no-auto-options-file -o video-compare.opt
+done
+echo 'PASS metrics profiles, precedence and automatic file restrictions'

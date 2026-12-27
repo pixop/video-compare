@@ -15,9 +15,10 @@ stress_timeout_s ?= 35
 # Override with STRESS_RUNS=100 make stress
 stress_runs ?= $(if $(STRESS_RUNS),$(STRESS_RUNS),20)
 
-test_artifacts = $(test_obj) $(test_dep) $(test_bin) $(integration_obj) $(integration_dep) $(integration_bin)
+test_artifacts = $(test_obj) $(test_dep) $(test_bin) $(integration_obj) $(integration_dep) $(integration_bin) \
+	tests/benchmark_pixvqa_ipc.o tests/benchmark_pixvqa_ipc.d tests/benchmark_pixvqa_ipc$(EXE)
 
--include $(test_dep) $(integration_dep)
+-include $(test_dep) $(integration_dep) tests/benchmark_pixvqa_ipc.d
 
 test: $(target)
 	./$(target) -w 800x docs/images/screenshot_1.jpg docs/images/screenshot_2.jpg
@@ -50,6 +51,31 @@ decoder_test_objects = src/demuxer.o src/keyframe_index_probe.o src/keyframe_nav
 	src/ffmpeg.o src/side_aware_logger.o src/core_types.o src/string_utils.o src/video_decoder.o src/duration_deriver.o
 tests/test_timestamps$(EXE): $(decoder_test_objects)
 tests/test_timestamps$(EXE): TEST_LIBS = $(LDLIBS)
+
+tests/test_metrics_options$(EXE): src/metrics_options.o $(decoder_test_objects)
+tests/test_metrics_options$(EXE): TEST_LIBS = $(LDLIBS)
+pixvqa_test_objects = src/pixvqa_client.o src/pixvqa_process.o src/metrics_options.o src/frame_metadata.o $(decoder_test_objects)
+tests/test_pixvqa_client$(EXE): $(pixvqa_test_objects)
+tests/test_pixvqa_client$(EXE): TEST_LIBS = $(LDLIBS)
+
+tests/benchmark_pixvqa_ipc$(EXE): tests/benchmark_pixvqa_ipc.o $(pixvqa_test_objects)
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS)
+
+.PHONY: bench-pixvqa-ipc
+bench-pixvqa-ipc: tests/benchmark_pixvqa_ipc$(EXE)
+	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to the PixVQA executable"; exit 1; }
+	./tests/benchmark_pixvqa_ipc$(EXE) "$(PIXVQA_BIN)"
+
+.PHONY: check-pixvqa-ipc
+check-pixvqa-ipc: tests/test_pixvqa_client$(EXE)
+	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to the PixVQA executable"; exit 1; }
+	./tests/test_pixvqa_client$(EXE) "$(PIXVQA_BIN)"
+
+.PHONY: check-pixvqa-playback
+check-pixvqa-playback: check-pixvqa-ipc $(integration_bin)
+	@set -e; media=$$(mktemp -d); trap 'rm -rf "$$media"' EXIT; \
+	tests/generate_integration_media.sh "$$media" --stress; \
+	PIXVQA_BIN="$(PIXVQA_BIN)" ./$(integration_bin) frame-metrics "$$media/stress_left_25.mp4" "$$media/stress_right_25.mp4"
 
 tests/test_demuxer_keyframe_seekable$(EXE): $(decoder_test_objects)
 tests/test_demuxer_keyframe_seekable$(EXE): TEST_LIBS = $(LDLIBS)
@@ -164,6 +190,10 @@ $(integration_bin): $(integration_obj) $(integration_app_obj)
 .PHONY: check
 check: $(test_bin) $(target)
 	sh tests/check_input_options.sh ./$(target)
+	@set -e; temp=$$(mktemp -d); trap 'rm -rf "$$temp"' EXIT; \
+	mkdir -p "$$temp/worker bin"; \
+	cp ./tests/test_pixvqa_client$(EXE) "$$temp/worker bin/pixvqa$(EXE)"; \
+	PATH="$$temp/worker bin:$$PATH" ./tests/test_pixvqa_client$(EXE) --discover
 	@set -e; \
 	for test in $(test_bin); do \
 		echo "Running $$test"; \
@@ -181,7 +211,7 @@ check: $(test_bin) $(target)
 	fi
 
 .PHONY: integration
-integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_seek_decoder$(EXE) tests/test_demuxer_keyframe_seekable$(EXE) tests/test_video_filterer$(EXE)
+integration: $(integration_bin) tests/test_pixvqa_client$(EXE) tests/test_playback_keyframe$(EXE) tests/test_seek_decoder$(EXE) tests/test_demuxer_keyframe_seekable$(EXE) tests/test_video_filterer$(EXE)
 	@set -e; \
 	if command -v timeout >/dev/null 2>&1 && timeout --version >/dev/null 2>&1; then \
 		wrap="timeout $(integration_timeout_s)s"; \
@@ -217,6 +247,8 @@ integration: $(integration_bin) tests/test_playback_keyframe$(EXE) tests/test_se
 	./tests/test_demuxer_keyframe_seekable "$$media/seek_right_gop25.mp4" "$$media/kf_ffv1_default.mkv" "$$media/kf_ffv1_gop1.mkv"; \
 	echo "Running $(integration_bin) baseline"; \
 	$$wrap ./$(integration_bin) baseline "$$media/left_25.mp4" "$$media/right0_25.mp4"; \
+	(unset PIXVQA_BIN; $$wrap ./$(integration_bin) frame-metrics "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"); \
+	PIXVQA_TEST_SCENARIO=playback PIXVQA_BIN=./tests/test_pixvqa_client$(EXE) $$wrap ./$(integration_bin) frame-metrics "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
 	echo "Running $(integration_bin) event-injection"; \
 	$$wrap ./$(integration_bin) event-injection "$$media/left_25.mp4" "$$media/right0_25.mp4" "$$media/right1_25.mp4"; \
 	echo "Running $(integration_bin) high-dpi-input"; \

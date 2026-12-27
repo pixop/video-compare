@@ -1,0 +1,323 @@
+#include "pixvqa_client.h"
+
+#include <algorithm>
+#include <map>
+#include <utility>
+extern "C" {
+#include <libavutil/avutil.h>
+#include <libavutil/frame.h>
+}
+#include "frame_metadata.h"
+#include "pixvqa/fipc.hpp"
+#include "pixvqa_process.h"
+#include "string_utils.h"
+
+namespace pixvqa_ipc {
+namespace {
+using fipc::Record;
+using fipc::require;
+using std::to_string;
+using Clock = Process::Clock;
+
+struct FrameDeleter {
+  void operator()(AVFrame* frame) const { av_frame_free(&frame); }
+};
+using Frame = std::unique_ptr<AVFrame, FrameDeleter>;
+
+bool contains(const std::vector<std::string>& values, const std::string& value) {
+  return std::find(values.begin(), values.end(), value) != values.end();
+}
+
+bool valid(const AVFrame* frame, const SDL_Rect& roi) {
+  if (!frame || frame->format != AV_PIX_FMT_RGB24 || !frame->buf[0] || !frame->data[0] ||
+      frame->width <= 0 || frame->height <= 0 || frame->linesize[0] < int64_t{3} * frame->width ||
+      roi.x < 0 || roi.y < 0 || roi.w <= 0 || roi.h <= 0 ||
+      roi.x > frame->width - roi.w || roi.y > frame->height - roi.h) return false;
+  // The player's pool may align data[0] away from the start of buf[0].
+  const auto offset = reinterpret_cast<uintptr_t>(frame->data[0]) - reinterpret_cast<uintptr_t>(frame->buf[0]->data);
+  const uint64_t end = uint64_t(roi.y + roi.h - 1) * frame->linesize[0] + uint64_t(roi.x + roi.w) * 3;
+  if (offset > frame->buf[0]->size || end > frame->buf[0]->size - offset) return false;
+  switch (frame->color_trc) {
+    case AVCOL_TRC_UNSPECIFIED:
+    case AVCOL_TRC_BT709:
+    case AVCOL_TRC_SMPTE170M:
+    case AVCOL_TRC_IEC61966_2_1:
+    case AVCOL_TRC_GAMMA22:
+    case AVCOL_TRC_GAMMA28:
+      return true;
+    default:
+      return false;
+  }
+}
+
+std::string pts(const AVFrame& frame) {
+  return frame.pts == AV_NOPTS_VALUE ? "unknown" : to_string(frame.pts);
+}
+
+class Session {
+ public:
+  Session(const metrics::Options& options, const Timeouts& timeouts, const std::atomic<bool>& interrupt)
+      : options_(options), timeouts_(timeouts), pipe_(interrupt) {}
+
+  void connect(Result& result) {
+    if (!pipe_.running()) {
+      const auto path = pipe_.open(options_.executable);
+      const auto hello = fipc::parse(pipe_.line(Clock::now() + timeouts_.startup));
+      hello.check("READY", {"minor", "version", "build", "formats", "modes", "max-side", "max-bytes", "max-frames",
+                            "devices", "metrics", "models", "loaded", "qcs", "transfer", "alignment", "min-psnr", "min-ssim", "min-msssim"});
+      require(hello.integer("minor") == 0 && contains(fipc::list(hello.get("formats")), "rgb24") &&
+                  contains(fipc::list(hello.get("modes")), "frame") && contains(fipc::list(hello.get("transfer")), "sdr") &&
+                  contains(fipc::list(hello.get("devices")), "cpu"), "worker lacks the SDR frame profile");
+      max_side_ = hello.integer("max-side");
+      max_bytes_ = hello.integer("max-bytes");
+      require(max_side_ && max_bytes_ && hello.integer("max-frames") && hello.integer("alignment") == 2, "invalid worker limits");
+      advertised_ = fipc::list(hello.get("metrics"));
+      for (const auto* name : {"psnr", "ssim", "msssim"}) {
+        const auto min = hello.integer(std::string("min-") + name, max_side_);
+        require(min > 0, "invalid minimum dimensions");
+        min_side_[name] = min;
+      }
+      worker_ = path + " " + hello.get("version") + " (" + hello.get("build") + "), metrics=" + hello.get("metrics") + ", devices=" + hello.get("devices");
+    }
+    result.worker = worker_;
+  }
+
+  void score(const AVFrame& left, const AVFrame& right, Result& result) {
+    const auto& ctx = result.context;
+    const auto& roi = ctx.region;
+    const uint64_t bytes = uint64_t{3} * roi.w * roi.h;
+    require(static_cast<uint64_t>(std::max(roi.w, roi.h)) <= max_side_ && bytes <= max_bytes_, "picture exceeds worker limits");
+    const auto id = to_string(result.id);
+    const auto selection = options_.expand(false, false);
+    const auto rendition = "right-" + to_string(ctx.right_index + 1);
+    auto deadline = Clock::now() + timeouts_.transfer;
+    pipe_.send(fipc::encode("BEGIN", {{"id", id}, {"mode", "frame"}, {"count", "1"}, {"metrics", fipc::join(selection)},
+                                      {"device", options_.device}, {"threads", to_string(options_.threads)},
+                                      {"width", to_string(roi.w)}, {"height", to_string(roi.h)}, {"format", "rgb24"},
+                                      {"left", ctx.swapped ? rendition : "left"}, {"right", ctx.swapped ? "left" : rendition},
+                                      {"left-trc", "sdr"}, {"right-trc", "sdr"}, {"reference", "left"}, {"timebase", "1:1000000"},
+                                      {"fps-num", "0"}, {"fps-den", "1"}, {"fps-confidence", "unknown"}}), deadline);
+
+    auto remaining = selection;
+    bool partial = false;
+    for (;;) {
+      auto reply = read(id, deadline);
+      if (reply.op == "SKIP") {
+        reply.check("SKIP", {"id", "metric", "reason"});
+        const auto name = reply.get("metric");
+        consume(remaining, name);
+        result.scores.push_back({name, 0, false, reply.get("reason")});
+        partial = true;
+        continue;
+      }
+      if (remaining.empty()) {
+        done(reply, "0", "0", "unavailable");
+        return;
+      }
+      reply.check("ACCEPT", {"id", "metrics", "device"});
+      require(reply.get("metrics") == fipc::join(remaining), "wrong accepted metrics");
+      for (const auto& metric : remaining) {
+        require(contains(advertised_, metric) && min_side_.count(metric), "unadvertised or unsupported metric");
+        require(roi.w % 2 == 0 && roi.h % 2 == 0 && static_cast<uint64_t>(std::min(roi.w, roi.h)) >= min_side_.at(metric),
+                "worker accepted an invalid region");
+      }
+      result.device = reply.get("device");
+      require(result.device == "cpu" && (options_.device == "auto" || options_.device == "cpu"), "unexpected worker device");
+      break;
+    }
+
+    deadline = Clock::now() + timeouts_.transfer;
+    const auto comparison_pts = ctx.swapped ? pts(right) : pts(left);
+    pipe_.send(fipc::encode("FRAME", {{"id", id}, {"index", "0"}, {"pts", comparison_pts},
+                                      {"duration", to_string(std::max<int64_t>(0, ctx.duration_us))},
+                                      {"left-pts", pts(left)}, {"right-pts", pts(right)}, {"left-key", result.left_key}, {"right-key", result.right_key},
+                                      {"left-bytes", to_string(bytes)}, {"right-bytes", to_string(bytes)}}), deadline);
+    send_picture(left, roi);
+    send_picture(right, roi);
+
+    deadline = Clock::now() + timeouts_.scoring;
+    while (!remaining.empty()) {
+      const auto reply = read(id, deadline);
+      Score score;
+      score.name = reply.get("metric");
+      consume(remaining, score.name);
+      require(reply.integer("index") == 0, "wrong sample index");
+      if (reply.op == "ERROR") {
+        reply.check("ERROR", {"id", "index", "metric", "reason"});
+        score.unavailable = reply.get("reason");
+        partial = true;
+      } else {
+        reply.check("SCORE", {"id", "index", "metric", "value"});
+        const auto& value = reply.get("value");
+        score.perfect = score.name == "psnr" && value == "inf";
+        if (!score.perfect) {
+          score.value = parse_strict_double(value);
+          require(score.name == "psnr" ? score.value >= 0 : (score.value >= -1.00001 && score.value <= 1.00001), "invalid score");
+        }
+      }
+      result.scores.push_back(std::move(score));
+    }
+    const auto ack = read(id, deadline);
+    ack.check("ACK", {"id", "index"});
+    require(ack.integer("index") == 0, "wrong acknowledgement");
+    pipe_.send(fipc::encode("END", {{"id", id}, {"count", "1"}}), deadline);
+    const auto span = comparison_pts != "unknown" && ctx.duration_us > 0 ? to_string(ctx.duration_us) : "unknown";
+    done(read(id, deadline), "1", span, partial ? "partial" : "ok");
+  }
+
+  void invalidate() { pipe_.close(false); }
+
+ private:
+  Record read(const std::string& id, Clock::time_point deadline) {
+    auto reply = fipc::parse(pipe_.line(deadline));
+    require(reply.get("id") == id, "wrong job id");
+    return reply;
+  }
+
+  static void consume(std::vector<std::string>& remaining, const std::string& metric) {
+    const auto it = std::find(remaining.begin(), remaining.end(), metric);
+    require(it != remaining.end(), "duplicate or unexpected metric");
+    remaining.erase(it);
+  }
+
+  static void done(const Record& reply, const std::string& count, const std::string& span, const std::string& status) {
+    reply.check("DONE", {"id", "count", "span-us", "status"});
+    require(reply.get("count") == count && reply.get("span-us") == span && reply.get("status") == status, "unexpected final status");
+  }
+
+  void send_picture(const AVFrame& frame, const SDL_Rect& roi) {
+    const size_t row = static_cast<size_t>(roi.w) * 3;
+    const size_t pitch = frame.linesize[0];
+    const auto* start = frame.data[0] + static_cast<size_t>(roi.y) * pitch + static_cast<size_t>(roi.x) * 3;
+    if (pitch == row) {
+      pipe_.write(start, row * roi.h, timeouts_.transfer);
+    } else {
+      for (int y = 0; y < roi.h; ++y) pipe_.write(start + y * pitch, row, timeouts_.transfer);
+    }
+  }
+
+  const metrics::Options& options_;
+  const Timeouts& timeouts_;
+  Process pipe_;
+  uint64_t max_side_{0}, max_bytes_{0};
+  std::vector<std::string> advertised_;
+  std::map<std::string, uint64_t> min_side_;
+  std::string worker_;
+};
+
+}  // namespace
+
+struct Client::Job {
+  Frame left, right;
+  std::unique_ptr<Result> result;
+};
+
+Client::Client(metrics::Options options, Timeouts timeouts)
+    : options_(std::move(options)), timeouts_(timeouts), thread_([this] {
+        run();
+        // std::thread has no SDL thread trampoline to release the error buffer.
+        SDL_CleanupTLS();
+      }) {}
+
+Client::~Client() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    stop_ = true;
+    interrupt_ = true;
+  }
+  wake_.notify_one();
+  thread_.join();
+}
+
+void Client::cancel() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (busy_ && !completed_) interrupt_ = true;
+}
+
+bool Client::submit(const AVFrame* left, const AVFrame* right, FrameContext context, std::string& error) {
+  const auto& roi = context.region;
+  error.clear();
+  if (!valid(left, roi) || !valid(right, roi) || left->width != right->width || left->height != right->height) {
+    error = "requires matching reference-counted SDR RGB24 frames and a valid region";
+    return false;
+  }
+  if (std::max(roi.w, roi.h) > static_cast<int>(fipc::max_dimension) || uint64_t{3} * roi.w * roi.h > fipc::max_frame_bytes) {
+    error = "comparison region is too large for PixVQA";
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (busy_) {
+    error = "previous request is still pending";
+    return false;
+  }
+  auto next = std::make_unique<Job>();
+  next->left.reset(av_frame_clone(left));
+  next->right.reset(av_frame_clone(right));
+  if (!next->left || !next->right) {
+    error = "could not retain frames";
+    return false;
+  }
+  next->result = std::make_unique<Result>();
+  next->result->id = next_id_++;
+  next->result->context = context;
+  next->result->left_key = FrameMetadata::make_frame_key(left);
+  next->result->right_key = FrameMetadata::make_frame_key(right);
+  interrupt_ = false;
+  job_ = std::move(next);
+  busy_ = true;
+  wake_.notify_one();
+  return true;
+}
+
+bool Client::poll(Result& result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (preload_) {
+    result = std::move(*preload_);
+    preload_.reset();
+    return true;
+  }
+  if (!completed_) return false;
+  result = std::move(*completed_);
+  completed_.reset();
+  busy_ = false;
+  return true;
+}
+
+void Client::run() {
+  Session session(options_, timeouts_, interrupt_);
+  bool preloading = options_.preload;
+  for (;;) {
+    std::unique_ptr<Job> job;
+    if (!preloading) {
+      std::unique_lock<std::mutex> lock(mutex_);
+      wake_.wait(lock, [&] { return stop_ || job_; });
+      if (stop_) return;
+      job = std::move(job_);
+    }
+    auto result = preloading ? std::make_unique<Result>() : std::move(job->result);
+    try {
+      session.connect(*result);
+      if (job) session.score(*job->left, *job->right, *result);
+    } catch (const std::exception& e) {
+      result->error = e.what();
+      result->scores.clear();
+      session.invalidate();
+    }
+    job.reset();
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stop_) return;
+    if (preloading) {
+      preload_ = std::move(result);
+      preloading = false;
+    } else {
+      if (interrupt_) {
+        result->scores.clear();
+        result->error = "cancelled";
+      }
+      completed_ = std::move(result);
+    }
+  }
+}
+
+}  // namespace pixvqa_ipc

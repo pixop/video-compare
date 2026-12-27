@@ -5,6 +5,7 @@
 #include "core_types.h"
 #include "display.h"
 #include "hdr_color.h"
+#include "metrics_options.h"
 #include "scope_color.h"
 #include "hdr_scope_options.h"
 #include "tone_mapping.h"
@@ -104,4 +105,5 @@ struct VideoCompareConfig {
   std::vector<InputVideo> right_videos;
 
   ScopesConfig scopes;
+  metrics::Options metrics;
 };

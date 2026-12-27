@@ -175,6 +175,19 @@ right video's filename and leaves its overrides on the right.
 The above features can be combined in any order, of course. Launch `video-compare` without any arguments to
 see all supported options.
 
+## Optional PixVQA metrics
+
+Press **M** to print frame metrics. Built-in scoring remains the default.
+With a compatible PixVQA FIPC/3 worker on PATH, score an SDR RGB24 pair
+on CPU with the following command.
+
+    video-compare --metrics psnr,ssim,msssim reference.mp4 encode.mp4
+
+Use `--metrics builtin,psnr,ssim` to see both reports. See the
+[PixVQA guide](docs/PIXVQA_IPC.md) for executable discovery, settings,
+region selection and current limits. HDR and 10-bit comparisons continue
+to use the built-in metrics.
+
 ## HDR playback
 
 By default, `video-compare` tone-maps HDR video for SDR displays. Use `-T rel` to approximate the
@@ -250,8 +263,9 @@ the corresponding FFmpeg filter options. With `--hdr`, see [HDR scope options an
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory
-from which you run `video-compare`. The file is loaded automatically and can contain the same
-options you would normally pass on the command line. For example, to reverse the mouse wheel
+from which you run `video-compare`. The file is loaded automatically. The executable override
+`--pixvqa` requires the command line or an explicitly selected options file.
+For example, to reverse the mouse wheel
 zoom direction, add:
 
 ```text
@@ -302,7 +316,7 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 ### Advanced
 
 - `P`: Print mouse position and pixel value under cursor to console
-- `M`: Print image similarity metrics to console
+- `M` prints [frame metrics](docs/PIXVQA_IPC.md) to the console
 - `F`: Save both frames and the on-screen content as PNG images
 - `I`: Toggle fast/high-quality resizing for input alignment
 - `T`: Toggle nearest-neighbor/bilinear video texture filtering

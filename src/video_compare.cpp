@@ -13,6 +13,7 @@
 #include "frame_buffer_budget.h"
 #include "frame_metadata.h"
 #include "keyframe_navigation.h"
+#include "metrics_jobs.h"
 #include "playback_navigation.h"
 #include "playback_seek.h"
 #include "playback_timing.h"
@@ -1209,8 +1210,11 @@ void VideoCompare::compare() {
     double next_refresh_at = 0;
 
     const bool log_event_routing = env_flag_enabled("VIDEO_COMPARE_LOG_EVENT_ROUTING");
+    metrics::Jobs metric_jobs(config_, *display_);
 
     for (uint64_t frame_number = 0;; ++frame_number) {
+      // Results also arrive during pause, ahead of any repaint throttling.
+      metric_jobs.poll();
       // Set FPS message if needed
       if (display_->get_show_fps()) {
         display_->set_pending_message(fps_message);
@@ -1953,6 +1957,7 @@ void VideoCompare::compare() {
 
             const int64_t frame_duration = comparison_duration();
             const bool display_repaint_gate = display_->possibly_refresh(left_display_frame, right_display_frame, current_total_browsable, frame_duration);
+            metric_jobs.process_request(left_display_frame, right_display_frame, active_right_index_, frame_duration);
             if (display_repaint_gate) {
               ui_refreshes++;
               if (!config_.native_hdr) {

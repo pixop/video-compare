@@ -117,6 +117,7 @@ struct PendingCropRequest {
 class Display {
  public:
   enum class Mode { Split, VStack, HStack };
+  enum class MetricsRequest { None, Frame, Buffer, Capture };
   enum class Loop { Off, ForwardOnly, PingPong };
   enum class AspectLockMode { Off, Window, Content };
   enum class AspectViewMode { Stretch, Original, Dynamic, Preset16x9, Preset4x3, Preset1x1, Count };
@@ -262,7 +263,7 @@ class Display {
   bool seek_from_start_{false};
   bool save_image_frames_{false};
   bool print_mouse_position_and_color_{false};
-  bool print_image_similarity_metrics_{false};
+  MetricsRequest metrics_request_{MetricsRequest::None};
   bool metrics_padding_warned_{false};
   bool mouse_is_inside_window_{false};
   float playback_speed_level_{0.0F};
@@ -538,6 +539,8 @@ class Display {
 
   // Copy frame to display
   bool possibly_refresh(const AVFrame* left_frame, const AVFrame* right_frame, const std::string& current_total_browsable, const int64_t frame_duration);
+  MetricsRequest take_metrics_request();
+  void print_builtin_metrics(const AVFrame* left, const AVFrame* right);
 
   // Set a pending message to be displayed
   void set_pending_message(const std::string& message);

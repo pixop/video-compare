@@ -91,7 +91,21 @@ std::vector<std::string> read_auto_options_file_if_present(bool enabled) {
     return {};
   }
 
-  return read_options_file(AUTO_OPTIONS_FILE_NAME);
+  auto options = read_options_file(AUTO_OPTIONS_FILE_NAME);
+  // Keep the source boundary. After merging, a media directory's automatic
+  // options file must never get to choose a program to execute.
+  for (const auto& token : options) {
+    if (token == "--pixvqa" || token.find("--pixvqa=") == 0) {
+      throw std::logic_error("--pixvqa is not allowed in " + AUTO_OPTIONS_FILE_NAME + " when loaded automatically. Use the command line or -o.");
+    }
+  }
+  return options;
+}
+
+static std::vector<std::string> option_values(const argagg::option_results& values) {
+  std::vector<std::string> result;
+  for (const auto& value : values.all) result.emplace_back(value.arg ? value.arg : "");
+  return result;
 }
 
 std::vector<std::string> expand_options_files(const argagg::option_results& results) {
@@ -680,6 +694,10 @@ int main(int argc, char** argv) {
          {"right-hwaccel", {"--right-hwaccel"}, "right FFmpeg video hardware acceleration, specified as [type][:device?[:options?]]", 1},
          {"find-hwaccels", {"--find-hwaccels"}, "find FFmpeg video hardware acceleration types that match the provided search term (e.g. 'videotoolbox' or 'vulkan'; use \"\" to list all)", 1},
          {"libvmaf-options", {"--libvmaf-options"}, "libvmaf FFmpeg filter options (e.g. 'model=version=vmaf_4k_v0.6.1' or 'model=version=vmaf_v0.6.1\\\\:name=hd|version=vmaf_4k_v0.6.1\\\\:name=4k')", 1},
+         {"metrics", {"--metrics"}, "M key metrics, comma-separated: builtin (default), auto, psnr, ssim, msssim. PixVQA currently scores SDR RGB24 pairs only", 1},
+         {"metrics-options", {"--metrics-options"}, "PixVQA settings, e.g. device=cpu:threads=4:roi=full:preload=on (automatic device and threads by default)", 1},
+         {"qcs-range", {"--qcs-range"}, "quality intervals, e.g. psnr=30:50,ssim=0.8:1 (reserved for sequence scoring)", 1},
+         {"pixvqa", {"--pixvqa"}, "PixVQA executable path (default: discover on PATH when requested). Implies --metrics auto unless specified", 1},
          {"disable-auto-options-file", {"--no-auto-options-file"}, string_sprintf("do not read options from '%s' automatically", AUTO_OPTIONS_FILE_NAME.c_str()), 0},
          {"disable-auto-filters", {"--no-auto-filters"}, "disable the default behaviour of automatically injecting filters for deinterlacing, DAR correction, frame rate harmonization, rotation and colorimetry", 0}}};
 
@@ -742,6 +760,7 @@ int main(int argc, char** argv) {
       InputVideo right_template{RIGHT, "Right"};
 
       config.verbose = args["verbose"];
+      config.metrics = metrics::parse(option_values(args["metrics"]), option_values(args["metrics-options"]), option_values(args["qcs-range"]), option_values(args["pixvqa"]));
       config.fit_window_to_usable_bounds = args["window-fit-display"];
       config.high_dpi_allowed = args["high-dpi"];
       if (args["font"]) {

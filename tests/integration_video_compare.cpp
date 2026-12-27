@@ -117,6 +117,7 @@ namespace {
 
 enum class Scenario {
   Baseline,
+  FrameMetrics,
   EventInjection,
   HighDpiInput,
   Seek,
@@ -239,6 +240,8 @@ const char* scenario_name(const Scenario scenario) {
   switch (scenario) {
     case Scenario::Baseline:
       return "baseline";
+    case Scenario::FrameMetrics:
+      return "frame-metrics";
     case Scenario::EventInjection:
       return "event-injection";
     case Scenario::HighDpiInput:
@@ -1164,7 +1167,26 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   // immediately after this thread is launched; wait for first frames.
   sleep_ms(1000);
 
-  if (scenario == Scenario::EventInjection) {
+  if (scenario == Scenario::FrameMetrics) {
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+    sleep_ms(100);
+    const auto wait_for = [&](const char* text) {
+      for (int i = 0; i < 150 && !finished.load(); ++i) {
+        if (capture.snapshot().find(text) != std::string::npos) break;
+        sleep_ms(20);
+      }
+    };
+    push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
+    wait_for("Metrics: [");
+    if (std::getenv("PIXVQA_BIN")) {
+      // Change sides before the delayed worker answers. A result always
+      // describes the original request, including while playback is paused.
+      push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
+      wait_for("PixVQA #1 ");
+      push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
+      wait_for("PixVQA #2 ");
+    }
+  } else if (scenario == Scenario::EventInjection) {
     // Display::handle_event does not filter KEYDOWN by windowID. ScopeManager
     // only consumes events with a non-zero id that matches an open scope.
     // windowID 0 is the case we need to prove is accepted.
@@ -1884,6 +1906,11 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   reset_helper_counters();
 
   VideoCompareConfig config = make_config(resolved);
+  if (scenario == Scenario::FrameMetrics) {
+    if (const char* worker = std::getenv("PIXVQA_BIN")) {
+      config.metrics = metrics::parse({"builtin,psnr"}, {"roi=full"}, {}, {worker});
+    }
+  }
   if (scenario == Scenario::HighDpiInput) {
     config.high_dpi_allowed = true;
     // The requested dimensions refer to physical pixels in high-DPI mode.
@@ -2076,7 +2103,20 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   const std::string output = integration_stdout.snapshot();
   std::cout << output;
 
-  if (scenario == Scenario::HighDpiInput) {
+  if (scenario == Scenario::FrameMetrics) {
+    const bool external = std::getenv("PIXVQA_BIN") != nullptr;
+    if (output.find("Metrics: [") == std::string::npos ||
+        (!external && output.find("PixVQA") != std::string::npos) ||
+        (external && (output.find("Built-in VMAF reference=visual-right test=visual-left") == std::string::npos ||
+                      output.find("PixVQA #1 reference=left[") == std::string::npos || output.find(" test=right-1[") == std::string::npos ||
+                      output.find("PixVQA #2 reference=right-1[") == std::string::npos || output.find(" test=left[") == std::string::npos ||
+                      output.find(" cpu psnr=") == std::string::npos))) {
+      std::fprintf(stderr, "FAIL frame metrics on paused pair\n");
+      exit_code = EXIT_FAILURE;
+    } else {
+      std::printf("PASS %s metrics on paused pair\n", external ? "built-in and PixVQA" : "default");
+    }
+  } else if (scenario == Scenario::HighDpiInput) {
     std::printf("PASS high-DPI input retains unscaled SDL window mouse coordinates\n");
   } else if (scenario == Scenario::EventInjection) {
     if (events_pushed.load() < 5 || output.find("Video texture filter set to 'BILINEAR'") == std::string::npos || output.find("Video texture filter set to 'NEAREST NEIGHBOR'") == std::string::npos) {
@@ -3222,6 +3262,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "usage:\n");
   std::fprintf(stderr, "  %s baseline LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s event-injection LEFT RIGHT0 RIGHT1\n", argv0);
+  std::fprintf(stderr, "  %s frame-metrics LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s high-dpi-input LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s still-seek LEFT RIGHT\n", argv0);
@@ -3276,6 +3317,9 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
       }
       return run_scenario(Scenario::Baseline, files);
+    }
+    if (name == "frame-metrics" && files.size() == 2) {
+      return run_scenario(Scenario::FrameMetrics, files);
     }
     if (name == "event-injection") {
       if (files.size() != 3) {

@@ -1,0 +1,340 @@
+#include <SDL3/SDL.h>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+#include "frame_metadata.h"
+#include "pixvqa/fipc.hpp"
+#include "pixvqa_client.h"
+#include "video_frame_buffer_pool.h"
+
+namespace {
+using namespace pixvqa_ipc;
+using namespace std::chrono;
+using Clock = steady_clock;
+using std::string;
+
+void expect(bool ok, const string& message) {
+  if (!ok) throw std::runtime_error(message);
+}
+
+string line() {
+  string value;
+  expect(bool(std::getline(std::cin, value)), "unexpected EOF");
+  return value;
+}
+
+void emit(const string& value) {
+  std::cout << value << std::endl;
+}
+
+int hang() {
+  SDL_Delay(30000);
+  return 3;
+}
+
+// The same test executable is a small out-of-process worker. Use real pipes
+// to exercise SDL's partial I/O, process exit, back pressure and reaping.
+int worker() {
+#ifdef _WIN32
+  _setmode(_fileno(stdin), _O_BINARY);
+  _setmode(_fileno(stdout), _O_BINARY);
+#endif
+  const char* scenario = std::getenv("PIXVQA_TEST_SCENARIO");
+  expect(scenario != nullptr, "missing test scenario");
+  const string mode = scenario;
+  if (mode == "silent") return hang();
+  if (mode == "old") {
+    emit("FIPC/2 READY");
+    return 0;
+  }
+  if (mode == "oversized") {
+    emit(string(5000, 'x'));
+    return 0;
+  }
+
+  std::ifstream fixture("tests/fixtures/fipc3.golden");
+  expect(bool(fixture), "cannot open shared FIPC/3 fixture");
+  string record;
+  while (std::getline(fixture, record)) {
+    if (!record.empty() && record.back() == '\r') record.pop_back();
+    const auto body = record.substr(2);
+    if (record[0] == '<') {
+      if (mode == "limits") {
+        auto copy = body;
+        copy.replace(copy.find("26542080"), 8, "3");
+        emit(copy);
+      } else {
+        emit(body);
+      }
+    } else if (record[0] == '>') {
+      expect(line() == body, "wrong control record for golden exchange");
+    } else {
+      expect(record[0] == '#', "unknown fixture entry");
+      for (size_t i = 0; i < body.size(); i += 2) {
+        expect(std::cin.get() == std::stoi(body.substr(i, 2), nullptr, 16), "incorrect pixel or row padding");
+      }
+    }
+    if (mode != "golden") break;
+  }
+  if (mode == "golden") return 0;
+
+  int serial = 0;
+  for (;;) {
+    const auto begin = fipc::parse(line());
+    if (begin.op == "QUIT") return mode == "ignore-quit" ? hang() : 0;
+    expect(begin.op == "BEGIN", "expected BEGIN");
+    const auto id = " id=" + begin.get("id");
+    if (mode == "wrong-id") {
+      emit("FIPC/3 ACCEPT id=42 metrics=psnr device=cpu");
+      return 0;
+    }
+    if (mode == "wrong-plan") {
+      emit("FIPC/3 ACCEPT" + id + " metrics=vmaf device=cpu");
+      return 0;
+    }
+    if (mode == "skip") {
+      emit("FIPC/3 SKIP" + id + " metric=psnr reason=unsupported-device");
+      emit("FIPC/3 DONE" + id + " count=0 span-us=0 status=unavailable");
+      continue;
+    }
+    emit("FIPC/3 ACCEPT" + id + " metrics=psnr device=cpu");
+    if (mode == "stall") return hang();
+    if (mode == "exit") return 0;
+    const auto frame = fipc::parse(line());
+    const auto n = frame.integer("left-bytes") + frame.integer("right-bytes");
+    string pixels(n, '\0');
+    expect(bool(std::cin.read(&pixels[0], static_cast<std::streamsize>(n))), "truncated frame");
+    if (mode == "inference") return hang();
+    if (mode == "playback") SDL_Delay(250);
+    const string index = mode == "wrong-index" ? "1" : "0";
+    if (mode == "error") {
+      emit("FIPC/3 ERROR" + id + " index=0 metric=psnr reason=evaluation-failed");
+    } else {
+      const auto score = mode == "nan" ? "nan" : std::to_string(++serial);
+      emit("FIPC/3 SCORE" + id + " index=" + index + " metric=psnr value=" + score);
+    }
+    emit("FIPC/3 ACK" + id + " index=0");
+    if (mode == "wrong-index" || mode == "nan") return 0;
+    expect(line() == "FIPC/3 END" + id + " count=1", "expected END");
+    const auto status = mode == "error" ? "partial" : mode == "bad-done" ? "cancelled" : "ok";
+    const auto span = frame.get("pts") == "unknown" || frame.get("duration") == "0" ? "unknown" : frame.get("duration");
+    emit("FIPC/3 DONE" + id + " count=1 span-us=" + span + " status=" + status);
+    if (mode == "exit-after-job") return 0;
+  }
+}
+
+void scenario(const char* mode) {
+  expect(SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "PIXVQA_TEST_SCENARIO", mode, true), SDL_GetError());
+}
+
+Result wait_result(Client& client, int timeout_ms = 5000) {
+  Result result;
+  const auto deadline = Clock::now() + milliseconds(timeout_ms);
+  while (!client.poll(result)) {
+    expect(Clock::now() < deadline, "result timed out");
+    SDL_Delay(1);
+  }
+  return result;
+}
+
+void submit(Client& client, int side = 32, bool test_invalid = false) {
+  VideoFrameBufferPool pool;
+  AVFrame* ref = av_frame_alloc();
+  AVFrame* test = av_frame_alloc();
+  const uint8_t sample[] = {0, 10, 13, 26, 255, 128, 4, 5, 6, 7, 8, 9};
+  for (auto* frame : {ref, test}) {
+    pool.allocate(frame, side + 2, side + 2, AV_PIX_FMT_RGB24);
+    frame->width = frame->height = side + 2;
+    frame->format = AV_PIX_FMT_RGB24;
+    std::memset(frame->buf[0]->data, frame == ref ? 80 : 90, frame->buf[0]->size);
+    for (int y = 0; y < side; ++y) {
+      auto* line = frame->data[0] + (y + 1) * frame->linesize[0] + 3;
+      if (side == 2) {
+        std::memcpy(line, sample + 6 * y, 6);
+      } else {
+        std::memset(line, 30 + y % 100, side * 3);
+      }
+    }
+    frame->pts = frame == ref ? -123 : 7000;
+    FrameMetadata::set_filter_generation(frame, frame == ref ? 3 : 4);
+  }
+  const FrameContext context{{1, 1, side, side}, 1, true, 40000};
+  string error;
+  if (test_invalid) {
+    ref->color_trc = AVCOL_TRC_SMPTE2084;
+    expect(!client.submit(ref, test, context, error), "accepted PQ");
+    ref->color_trc = AVCOL_TRC_ARIB_STD_B67;
+    expect(!client.submit(ref, test, context, error), "accepted HLG");
+    ref->color_trc = AVCOL_TRC_BT709;
+    ref->format = AV_PIX_FMT_RGB48LE;
+    expect(!client.submit(ref, test, context, error), "accepted RGB48");
+    ref->format = AV_PIX_FMT_RGB24;
+    auto bad = context;
+    bad.region.x = 4;
+    expect(!client.submit(ref, test, bad, error), "accepted invalid ROI");
+    const auto saved = ref->buf[0]->size;
+    ref->buf[0]->size = 3;
+    expect(!client.submit(ref, test, context, error), "accepted undersized buffer");
+    ref->buf[0]->size = saved;
+  }
+  if (!client.submit(ref, test, context, error)) throw std::runtime_error("submit failed: " + error);
+  expect(!client.submit(ref, test, context, error) && error.find("pending") != string::npos, "missing busy feedback");
+  av_frame_free(&ref);
+  av_frame_free(&test);
+  // Retire the entire pool before consuming any results.
+}
+
+Result success(Client& client) {
+  auto result = wait_result(client);
+  expect(result.error.empty(), "unexpected failure: " + result.error);
+  expect(result.left_key == "-123:3" && result.right_key == "7000:4" && result.context.swapped && result.context.right_index == 1, "lost attribution");
+  return result;
+}
+
+void check_real(const string& path) {
+  Client client(metrics::parse({"psnr,ssim,msssim,vmaf"}, {"threads=2"}, {}, {path}));
+  for (unsigned i = 1; i <= 2; ++i) {
+    submit(client, 64, true);
+    const auto reply = success(client);
+    expect(reply.id == i && reply.device == "cpu" && reply.scores.size() == 4, "real CPU report");
+    for (const auto& score : reply.scores) {
+      if (score.name == "psnr") {
+        expect(score.perfect, "perfect PSNR");
+      } else if (score.name == "vmaf") {
+        expect(score.unavailable == "unsupported-metric", "no worker VMAF yet");
+      } else {
+        expect(score.value > 0.99999, "identical pair similarity");
+      }
+    }
+  }
+}
+
+void check_discovery() {
+  const auto* path = SDL_getenv("PATH");
+  const string saved = path ? path : "";
+  expect(SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "PATH", ".", true), "cannot replace test PATH");
+  {
+    Client client(metrics::parse({"psnr"}, {}, {}, {}));
+    submit(client);
+    expect(wait_result(client).error.find("not found on PATH") != string::npos, "implicit current-directory search");
+  }
+  expect(SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "PATH", saved.c_str(), true), "cannot restore test PATH");
+}
+
+void check_fake(const string& path) {
+  const Timeouts deadlines{milliseconds(750), milliseconds(500), milliseconds(500)};
+  const auto options = metrics::parse({"psnr"}, {}, {}, {path});
+  check_discovery();
+  {
+    scenario("golden");
+    Client client(metrics::parse({"psnr,ssim"}, {}, {}, {path}));
+    submit(client, 2, true);
+    const auto result = success(client);
+    expect(result.scores.size() == 2 && result.scores[0].unavailable == "requires-22x22" && result.scores[1].perfect, "wrong golden scores");
+  }
+  {
+    scenario("reuse");
+    auto preload = options;
+    preload.preload = true;
+    Client client(preload);
+    auto hello = wait_result(client);
+    expect(hello.id == 0 && hello.error.empty() && !hello.worker.empty(), "preload: " + hello.error);
+    for (int i = 1; i <= 2; ++i) {
+      submit(client);
+      expect(success(client).scores.at(0).value == i, "worker not reused");
+    }
+  }
+  for (const char* mode : {"skip", "error"}) {
+    scenario(mode);
+    Client client(options);
+    submit(client);
+    expect(!success(client).scores.at(0).unavailable.empty(), "lost nonfatal reason");
+  }
+  {
+    scenario("exit-after-job");
+    Client client(options);
+    submit(client);
+    success(client);
+    SDL_Delay(200);
+    submit(client);
+    expect(success(client).id == 2, "idle exit should reconnect");
+  }
+  {
+    scenario("silent");
+    auto preload = options;
+    preload.preload = true;
+    Client client(preload, deadlines);
+    submit(client);
+    client.cancel();
+    expect(wait_result(client).id == 0, "missing preload report");
+    expect(wait_result(client).error == "cancelled", "lost request cancelled during preload");
+    scenario("retry");
+    submit(client);
+    expect(success(client).id == 2, "preload retry failed");
+  }
+  {
+    Client missing(metrics::parse({"psnr"}, {}, {}, {"tests/no such program"}), deadlines);
+    submit(missing);
+    expect(!wait_result(missing).error.empty(), "missing executable");
+  }
+  for (const string mode : {"silent", "old", "oversized", "limits", "wrong-id", "wrong-plan", "wrong-index", "nan", "bad-done", "exit", "stall", "inference", "cancel"}) {
+    scenario(mode == "cancel" ? "stall" : mode.c_str());
+    Client client(options, deadlines);
+    submit(client, mode == "stall" || mode == "exit" || mode == "cancel" ? 512 : 32);
+    if (mode == "cancel") {
+      SDL_Delay(50);
+      client.cancel();
+    }
+    const auto failed = wait_result(client);
+    expect(!failed.error.empty() && failed.scores.empty(), mode + " did not fail cleanly");
+    if (mode == "old") expect(failed.error.find("FIPC/3") != string::npos, "missing version guidance");
+    if (mode == "cancel") expect(failed.error == "cancelled", "lost cancellation");
+    if (mode == "silent" || mode == "stall" || mode == "inference") expect(failed.error.find("timed out") != string::npos, mode + ": " + failed.error);
+    scenario("retry");
+    submit(client);
+    expect(success(client).id == 2, mode + " retry failed");
+  }
+  for (const string mode : {"ignore-quit", "stall"}) {
+    scenario(mode.c_str());
+    const auto start = Clock::now();
+    {
+      Client client(options);
+      submit(client, 512);
+      if (mode == "stall") SDL_Delay(100);
+      else success(client);
+    }
+    expect(Clock::now() - start < seconds(3), "unbounded shutdown");
+  }
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    if (argc == 2 && string(argv[1]) == "--frame-ipc-worker") return worker();
+    expect(SDL_Init(0), SDL_GetError());
+    if (argc == 2 && string(argv[1]) == "--discover") {
+      scenario("reuse");
+      Client client(metrics::parse({"psnr"}, {}, {}, {}));
+      submit(client);
+      expect(success(client).scores.at(0).value == 1, "failed to discover worker");
+    } else if (argc == 2) {
+      check_real(argv[1]);
+    } else {
+      check_fake(argv[0]);
+    }
+    SDL_Quit();
+    std::cout << "PASS PixVQA " << (argc == 2 ? "CPU worker" : "client and fake worker") << std::endl;
+    return 0;
+  } catch (const std::exception& e) {
+    std::cerr << "FAIL PixVQA: " << e.what() << std::endl;
+    return 1;
+  }
+}

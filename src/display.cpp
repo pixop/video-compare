@@ -1878,6 +1878,20 @@ std::string Display::get_and_format_rgb_yuv_pixel(uint8_t* rgb_plane, const size
   return "RGB" + format_pixel(rgb) + ", YUV" + format_pixel(yuv);
 }
 
+Display::MetricsRequest Display::take_metrics_request() {
+  const auto request = metrics_request_;
+  metrics_request_ = MetricsRequest::None;
+  return request;
+}
+
+void Display::print_builtin_metrics(const AVFrame* left, const AVFrame* right) {
+  if (hdr_analysis_) {
+    print_native_hdr_metrics(left, right);
+  } else {
+    print_sdr_metrics(left, right);
+  }
+}
+
 void Display::print_sdr_metrics(const AVFrame* left_frame, const AVFrame* right_frame) {
   if (conversion_fit_ == ConversionFit::Native && !metrics_padding_warned_) {
     const int left_orig_w = FrameMetadata::get_original_width(left_frame, left_frame->width);
@@ -2750,15 +2764,6 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     }
 
     print_mouse_position_and_color_ = false;
-  }
-
-  if (print_image_similarity_metrics_) {
-    if (hdr_analysis_) {
-      print_native_hdr_metrics(left_frame, right_frame);
-    } else {
-      print_sdr_metrics(left_frame, right_frame);
-    }
-    print_image_similarity_metrics_ = false;
   }
 
   // clear everything
@@ -3973,7 +3978,7 @@ void Display::handle_event(const SDL_Event& event) {
             const std::string mode_name = mode_to_string(mode_);
             notify_user(string_sprintf("Display mode set to '%s'", to_upper_case(mode_name).c_str()));
           } else {
-            print_image_similarity_metrics_ = true;
+            metrics_request_ = is_ctrl_down ? MetricsRequest::Buffer : is_alt_down ? MetricsRequest::Capture : MetricsRequest::Frame;
           }
           break;
         case SDLK_4:

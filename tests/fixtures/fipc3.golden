@@ -1,0 +1,11 @@
+< FIPC/3 READY minor=0 version=fixture build=cpu formats=rgb24 modes=frame,stream,buffer,capture max-side=8192 max-bytes=26542080 max-frames=1000000 devices=cpu metrics=psnr,ssim,msssim models=none loaded=none qcs=none transfer=sdr alignment=2 min-psnr=2 min-ssim=22 min-msssim=22
+> FIPC/3 BEGIN id=1 mode=frame count=1 metrics=psnr,ssim device=auto threads=0 width=2 height=2 format=rgb24 left=right-2 right=left left-trc=sdr right-trc=sdr reference=left timebase=1:1000000 fps-num=0 fps-den=1 fps-confidence=unknown
+< FIPC/3 SKIP id=1 metric=ssim reason=requires-22x22
+< FIPC/3 ACCEPT id=1 metrics=psnr device=cpu
+> FIPC/3 FRAME id=1 index=0 pts=7000 duration=40000 left-pts=-123 right-pts=7000 left-key=-123:3 right-key=7000:4 left-bytes=12 right-bytes=12
+# 000a0d1aff80040506070809000a0d1aff80040506070809
+< FIPC/3 SCORE id=1 index=0 metric=psnr value=inf
+< FIPC/3 ACK id=1 index=0
+> FIPC/3 END id=1 count=1
+< FIPC/3 DONE id=1 count=1 span-us=40000 status=partial
+> FIPC/3 QUIT
