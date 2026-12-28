@@ -1,6 +1,7 @@
 #include "pixvqa_reply.h"
 
 #include <algorithm>
+#include <utility>
 #include "string_utils.h"
 
 namespace pixvqa_ipc {
@@ -10,11 +11,16 @@ using fipc::require;
 
 namespace {
 void memory(const Record& reply, ModelInfo& model) {
-  model.rss = reply.integer("rss");
-  model.allocated = reply.integer("allocated");
-  model.reserved = reply.integer("reserved");
+  const auto rss = reply.integer("rss");
+  const auto allocated = reply.integer("allocated");
+  const auto reserved = reply.integer("reserved");
 
-  require(model.allocated <= model.reserved, "invalid learned memory statistics");
+  require(allocated <= reserved, "invalid learned memory statistics");
+
+  // Both sides share a model. A failed side reports zero for unavailable counters.
+  model.rss = std::max(model.rss, rss);
+  model.allocated = std::max(model.allocated, allocated);
+  model.reserved = std::max(model.reserved, reserved);
 }
 
 void read_value(const Record& reply, Score& score) {
@@ -55,8 +61,6 @@ void pooled(const Record& reply, Score& score, Result& result) {
     require(step && score.spatial_samples == result.timeline.size() / step, "wrong spatial sample count");
   }
 
-  memory(reply, result.models.at(score.name));
-
   if (reply.get("reason") == "none") {
     require(is_chip ? result.timeline.size() >= fipc::chipqa_min_frames : score.spatial_samples >= result.simple.minimum(), "insufficient samples");
     read_value(reply, score);
@@ -65,6 +69,8 @@ void pooled(const Record& reply, Score& score, Result& result) {
 
     score.unavailable = reply.get("reason");
   }
+
+  memory(reply, result.models.at(score.name));
 }
 
 void read_mos(const Record& reply, Score& score) {
@@ -103,7 +109,9 @@ void read_qcs(const Record& reply, Score& score, const metrics::Options& options
     score.qcs = parse_strict_double(reply.get("qcs"));
     require(score.qcs >= 0 && score.qcs <= 100, "invalid QCS");
   } else {
-    require(reply.get("qcs") == "none" && options.qcs == (why != "disabled"), "inconsistent QCS status");
+    require(reply.get("qcs") == "none" && options.qcs == (why != "disabled") && why != "not-applicable", "inconsistent QCS status");
+    require(why != "need-two-samples" || score.samples.size() < 2, "wrong QCS sample count");
+    require(!options.qcs || score.unavailable.empty() || why == score.unavailable, "wrong QCS failure");
 
     score.qcs_unavailable = why;
   }
@@ -142,10 +150,9 @@ ModelInfo model(const Record& reply, const std::string& metric, const std::strin
 void vmaf(const Record& reply, Result& result, bool wide) {
   reply.check("VMAF", {"id", "model", "sha256", "libvmaf", "commit", "zimg", "fps-num", "fps-den", "depth", "chroma", "color-ref", "color-dist"});
 
-  auto& m = result.vmaf;
   const auto& rate = result.context.rate;
 
-  require(m.model.empty(), "duplicate VMAF model");
+  require(result.vmaf.model.empty(), "duplicate VMAF model");
   require(rate.num && rate.den && rate.num == reply.integer("fps-num", INT32_MAX) && rate.den == reply.integer("fps-den", INT32_MAX), "wrong VMAF cadence");
 
   const bool hdr = result.left.hdr();
@@ -153,9 +160,11 @@ void vmaf(const Record& reply, Result& result, bool wide) {
 
   // Model selection and digest verification belong to the worker. Keep the
   // reported identity for diagnostics and exports across model revisions.
-  m = {reply.get("model"), reply.get("sha256"), reply.get("libvmaf"), reply.get("commit"), reply.get("zimg"), reply.get("color-ref"), reply.get("color-dist"), int(reply.integer("depth", 16))};
+  VmafInfo m{reply.get("model"), reply.get("sha256"), reply.get("libvmaf"), reply.get("commit"), reply.get("zimg"), reply.get("color-ref"), reply.get("color-dist"), int(reply.integer("depth", 16))};
   require(m.model != "none" && fipc::valid_digest(m.sha256), "wrong VMAF model");
   require(m.color_ref == color && m.color_dist == color && m.depth == (wide ? 10 : 8) && reply.get("chroma") == "420", "wrong VMAF input representation");
+
+  result.vmaf = std::move(m);
 }
 
 Score sample(const Record& reply, Result& result, const std::string& side) {
@@ -171,6 +180,7 @@ Score sample(const Record& reply, Result& result, const std::string& side) {
     }
 
     score.unavailable = reply.get("reason");
+    require(score.unavailable != "none", "missing error reason");
   } else if (side.empty()) {
     native_score(reply, score);
   } else if (score.name == "simplevqa") {
@@ -236,6 +246,7 @@ void summary(const Record& reply, Score& score, Result& result, fipc::Schedule s
   const auto& reason = reply.get("reason");
 
   if (reason != "none") {
+    require(!n || !(score.windows || fipc::deferred(score.name)), "unexpected partial trace");
     require(reply.get("value") == "none" && reply.get("raw") == "none", "unexpected pooled score");
 
     score.unavailable = reason;
@@ -256,12 +267,12 @@ void summary(const Record& reply, Score& score, Result& result, fipc::Schedule s
     read_mos(reply, score);
   }
 
-  if (score.windows) {
-    memory(reply, result.models.at(score.name));
-    require(score.unavailable.empty() ? !score.excluded && n >= result.simple.minimum() : !n, "incomplete window trace");
-  }
-
   read_qcs(reply, score, options);
+
+  if (score.windows) {
+    require(!score.unavailable.empty() || (!score.excluded && n >= result.simple.minimum()), "incomplete window trace");
+    memory(reply, result.models.at(score.name));
+  }
 }
 
 }  // namespace response

@@ -163,7 +163,7 @@ def offline(root, client):
         return folder
 
     stem = "left_right_metrics_0001"
-    for name in ("off", "cancel", "json", "csv", "both", "simple", "windows", "frame", "failed", "names", "disabled"):
+    for name in ("off", "cancel", "json", "csv", "both", "simple", "windows", "failed-windows", "frame", "failed", "names", "disabled"):
         folder = root / name
         shutil.copytree(TESTS / "fixtures", folder / "tests" / "fixtures")
         if name == "disabled":
@@ -187,7 +187,11 @@ def offline(root, client):
         if name in ("simple", "windows", "frame"):
             assert all(report["job"][k] is None for k in ("reference", "test", "roi_x", "roi_y", "roi_width", "roi_height"))
             assert all(side["nr_roi"] for side in report["inputs"].values())
-        if name == "windows":
+        if name == "failed-windows":
+            assert status == "unavailable" and report["summaries"][0]["reason"] == "out-of-memory"
+            model = report["models"]["simplevqa"]
+            assert (model["peak_rss_bytes"], model["peak_allocated_bytes"], model["peak_reserved_bytes"]) == (1024, 256, 512)
+        elif name == "windows":
             job = report["job"]
             assert job["simplevqa_sampling"] == "fixed" and job["simplevqa_step"] == job["simplevqa_window"] == 32
             assert job["simplevqa_tail_frames"] == 1 and job["simplevqa_intervals"] == 2

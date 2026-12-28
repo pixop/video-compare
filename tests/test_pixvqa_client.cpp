@@ -280,6 +280,18 @@ int simple_worker(const string& mode) {
 
   expect(line() == "FIPC/3 END id=1 count=" + std::to_string(count), "incorrect SimpleVQA end");
 
+  if (mode == "sv-failed") {
+    for (const int index : {0, 32}) {
+      emit("FIPC/3 ERROR id=1 index=" + std::to_string(index) + " metric=simplevqa side=right reason=out-of-memory");
+    }
+
+    emit(
+        "FIPC/3 SUMMARY id=1 metric=simplevqa side=right samples=0 excluded=2 raw=none value=none reason=out-of-memory minimum=none worst-index=none"
+        " qcs=none qcs-reason=out-of-memory lower=1 upper=5 rss=0 allocated=0 reserved=0");
+    emit("FIPC/3 DONE id=1 count=65 span-us=2600000 status=partial");
+    return 0;
+  }
+
   if (trace) {
     emit("FIPC/3 SCORE id=1 index=0 metric=simplevqa side=right value=4.25");
     emit("FIPC/3 SCORE id=1 index=" + string(mode == "sv-index" ? "31" : "32") + " metric=simplevqa side=right value=2.25");
@@ -474,6 +486,14 @@ int worker() {
         replace("index=1 metric=xpsnr", "index=1 metric=psnr");
       }
 
+      if (mode == "seq-end-partial") {
+        replace("SCORE id=1 index=1 metric=xpsnr value=inf", "ERROR id=1 index=1 metric=xpsnr reason=irregular-cadence");
+        replace(
+            "metric=xpsnr side=pair samples=2 excluded=0 value=inf raw=none reason=none minimum=inf worst-index=0 qcs=100 qcs-reason=none",
+            "metric=xpsnr side=pair samples=1 excluded=1 value=none raw=none reason=irregular-cadence minimum=inf worst-index=0 qcs=none qcs-reason=irregular-cadence");
+        replace("status=ok", "status=partial");
+      }
+
       if (mode == "seq-count") {
         replace("samples=2", "samples=1");
       }
@@ -489,6 +509,10 @@ int worker() {
       }
       if (mode == "seq-qcs") {
         replace("qcs=100", "qcs=101");
+      }
+
+      if (mode == "seq-qcs-count" || mode == "seq-qcs-applicable") {
+        replace("qcs=100 qcs-reason=none", mode == "seq-qcs-count" ? "qcs=none qcs-reason=need-two-samples" : "qcs=none qcs-reason=not-applicable");
       }
 
       if (mode == "seq-schedule") {
@@ -661,8 +685,10 @@ int worker() {
 
     const string index = mode == "wrong-index" ? "1" : "0";
 
-    if (mode == "error") {
-      emit("FIPC/3 ERROR" + id + " index=0 metric=psnr reason=evaluation-failed");
+    const bool failed = mode == "error" || mode == "error-none";
+
+    if (failed) {
+      emit("FIPC/3 ERROR" + id + " index=0 metric=psnr reason=" + (mode == "error" ? "evaluation-failed" : "none"));
     } else {
       const auto score = mode == "nan" ? "nan" : mode == "negative" ? "-1" : std::to_string(++serial);
       emit("FIPC/3 SCORE" + id + " index=" + index + " metric=psnr value=" + score);
@@ -676,7 +702,7 @@ int worker() {
 
     expect(line() == "FIPC/3 END" + id + " count=1", "expected END");
 
-    const auto status = mode == "error" ? "partial" : mode == "bad-done" ? "cancelled" : "ok";
+    const auto status = failed ? "partial" : mode == "bad-done" ? "cancelled" : "ok";
     const auto span = frame.get("pts") == "unknown" || frame.get("duration") == "0" ? "unknown" : frame.get("duration");
 
     emit("FIPC/3 DONE" + id + " count=1 span-us=" + span + " status=" + status);
@@ -993,7 +1019,7 @@ void check_sequence(const string& path, bool real) {
   history.clear();
   expect(!window.read(2, false, view) && !history.displayed(), "history survived seek");
 
-  for (const auto* mode : {"seq-end", "seq-end-index", "seq-end-metric"}) {
+  for (const auto* mode : {"seq-end", "seq-end-index", "seq-end-metric", "seq-end-partial"}) {
     const bool success = string(mode) == "seq-end";
     if (real && !success) {
       continue;
@@ -1202,7 +1228,7 @@ void check_sequence(const string& path, bool real) {
       expect(av_buffer_get_ref_count(a->buf[0]) == before, "capture retained frames after cancellation");
     }
 
-    for (const auto* mode : {"seq-count", "seq-range", "seq-index", "seq-worst", "seq-qcs", "seq-schedule", "seq-missing", "seq-extra", "preview"}) {
+    for (const auto* mode : {"seq-count", "seq-range", "seq-index", "seq-worst", "seq-qcs", "seq-qcs-count", "seq-qcs-applicable", "seq-schedule", "seq-missing", "seq-extra", "preview"}) {
       scenario(mode);
 
       Client client(options);
@@ -1381,6 +1407,7 @@ void check_vmaf(const string& path, bool real) {
         expect(reply.error.empty() && reply.vmaf.model == "new-revision" && reply.scores.at(0).value == 105, "player assumed a particular VMAF revision or range");
       } else {
         expect(reply.error.detail.find("VMAF") != string::npos && reply.scores.empty(), "invalid VMAF metadata accepted");
+        expect(reply.vmaf.model.empty(), "rejected VMAF metadata retained for export");
       }
     }
   } else {
@@ -1594,7 +1621,7 @@ void check_learned(const string& path) {
 // Run from a private test directory. Exercise the same worker, IPC thread
 // and writer as playback, including failures late in the exchange.
 void export_case(const string& path, const string& name) {
-  const bool trace = name == "windows";
+  const bool trace = name == "windows" || name == "failed-windows";
   const bool simple = name == "simple" || trace;
   const bool frame = name == "frame";
   const bool manual = name == "seal";
@@ -1602,7 +1629,7 @@ void export_case(const string& path, const string& name) {
 
   const string format = name == "off" || manual ? "off" : single ? name : "both";
 
-  scenario(frame ? "nr-oom" : trace ? "sv-trace" : simple ? "sv-ok" : name == "cancel" ? "silent" : name == "failed" ? "seq-end-index" : "seq-end");
+  scenario(frame ? "nr-oom" : name == "failed-windows" ? "sv-failed" : trace ? "sv-trace" : simple ? "sv-ok" : name == "cancel" ? "silent" : name == "failed" ? "seq-end-index" : "seq-end");
 
   auto options = metrics::parse({frame ? "cvqa-hdr-nr" : simple ? "simplevqa" : "psnr,xpsnr"}, {"device=cpu:threads=1:export=" + format + (simple ? ":preload=on:nr-sides=right" : "")}, {}, {path});
 
@@ -1837,6 +1864,7 @@ void check_fake(const string& path) {
            "wrong-index",
            "nan",
            "negative",
+           "error-none",
            "bad-done",
 
            "exit",

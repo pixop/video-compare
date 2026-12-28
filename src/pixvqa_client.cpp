@@ -136,7 +136,7 @@ class Session {
 
       if (reply.op == "SKIP") {
         reply.check("SKIP", {"id", "metric", "reason"});
-        require(reply.get("metric") == metric, "wrong preload metric");
+        require(reply.get("metric") == metric && reply.get("reason") != "none", "invalid preload failure");
 
         result.models[metric].unavailable = reply.get("reason");
       } else {
@@ -746,6 +746,7 @@ class Session {
         }
 
         skipped.unavailable = reply.get("reason");
+        require(skipped.unavailable != "none", "missing skip reason");
         result.scores.push_back(std::move(skipped));
 
         plan.partial = true;
