@@ -105,7 +105,7 @@ void wait_for_io(SDL_IOStream* stream, bool writing) {
 
 }  // namespace
 
-Process::Process(const std::atomic<bool>& interrupt) : interrupt_(interrupt) {
+Process::Process(const Deadline& interrupt_at) : interrupt_at_(interrupt_at) {
 #ifndef _WIN32
   // A worker can exit during a write. Block SIGPIPE only on this private
   // thread for its lifetime, without changing the player's signal handlers.
@@ -162,11 +162,13 @@ std::string Process::open(const std::string& executable, bool diagnostics) {
 }
 
 void Process::check(Clock::time_point deadline, const char* operation) const {
-  if (interrupt_) {
+  const auto now = Clock::now();
+
+  if (now >= interrupt_at_.load()) {
     throw WorkerError(ErrorCode::Cancelled, "cancelled");
   }
 
-  if (Clock::now() >= deadline) {
+  if (now >= deadline) {
     throw WorkerError(ErrorCode::Timeout, std::string("worker timed out during ") + operation);
   }
 }
@@ -250,7 +252,7 @@ void Process::close(bool graceful) {
   };
 
   if (graceful && input_) {
-    // One small nonblocking write. The interrupt flag may already be set.
+    // One small nonblocking write. The interrupt deadline may already have passed.
     constexpr char quit[] = "FIPC/3 QUIT\n";
     SDL_WriteIO(input_, quit, sizeof(quit) - 1);
   }

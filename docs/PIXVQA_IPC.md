@@ -90,7 +90,10 @@ scores the sequences.
 | **Alt+M** | Start at the displayed pair and use buffered successors, then take newly synchronized pairs until the requested media duration is covered. |
 
 The player shows progress and the result on screen. Repeat **Ctrl+M**
-or **Alt+M** to cancel the current measurement.
+or **Alt+M** to cancel the current measurement. The player discards the
+results and keeps loaded models ready for the next job when the worker
+responds in time.
+
 **Shift+M** and **Ctrl+Shift+M** cycle the display mode forward and
 backwards. **Escape** quits. A capture that needs more
 pictures waits while paused or looping. Press **Space** to play forward.
@@ -600,7 +603,13 @@ Startup and transfer inactivity have separate 5-second limits. Native
 scoring allows 15 seconds. Model loading and inference each allow up to
 105 seconds on the client. The worker has its own shorter timeouts for
 the Python backend. Clean shutdown sends `QUIT` and allows 150 ms for
-exit before termination and a bounded reap. Cancellation during an incomplete exchange discards the session.
+exit before termination and a bounded reap.
+
+Cancellation stops new input. The client finishes any outstanding pair,
+sends `CANCEL` after `ACCEPT` or `ACK`, and checks the final `DONE`. If it
+already sent `END`, it drains the reply. The whole exchange has a
+two-second cancellation deadline. A timeout or protocol error discards
+the worker so the next request starts a fresh one.
 
 `make check` runs the options, fake-process, timeout, malformed-reply,
 resource-lifetime and retry tests without PixVQA. `make integration` also

@@ -83,8 +83,8 @@ void benchmark(const char* self, const char* worker, int w, int h, bool nr, bool
       break;
     }
 
-    const std::atomic<bool> stop{false};
-    Process process(stop);
+    const Process::Deadline unlimited{Clock::time_point::max()};
+    Process process(unlimited);
     const std::vector<uint8_t> rgb(size_t(w) * h * bytes, 128);
 
     measure(bytes == 3 ? "pipe RGB24" : "pipe RGB48 volume", 2 * rgb.size(), 20, [&] {

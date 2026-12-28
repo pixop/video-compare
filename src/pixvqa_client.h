@@ -32,6 +32,7 @@ struct Timeouts {
   std::chrono::milliseconds scoring{15000};
   std::chrono::milliseconds load{105000};
   std::chrono::milliseconds inference{105000};
+  std::chrono::milliseconds cancel{2000};
 };
 
 enum class Mode { Frame, Buffer, Capture };
@@ -209,11 +210,12 @@ class Client {
   uint64_t next_id_{1};
 
   bool busy_{false};
-  bool stop_{false}, waiting_{false}, cancelled_{false};
+  bool stop_{false};
   std::atomic<size_t> processed_{0};
   std::atomic<Stage> stage_{Stage::Idle};
 
-  std::atomic<bool> interrupt_{false};
+  std::atomic<bool> cancelled_{false};
+  std::atomic<std::chrono::steady_clock::time_point> interrupt_at_{std::chrono::steady_clock::time_point::max()};
   std::thread thread_;
 };
 

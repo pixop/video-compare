@@ -39,8 +39,7 @@ struct OwnedPair {
   Timing timing{};
 };
 
-enum class Next { Pair, End, Cancel };
-using Source = std::function<Next(OwnedPair&)>;
+using Source = std::function<bool(OwnedPair&)>;
 
 uint64_t span(const Timing& first, const Timing& last) {
   if (first.pts == AV_NOPTS_VALUE || last.pts == AV_NOPTS_VALUE || last.duration <= 0) {
@@ -88,9 +87,13 @@ void require_capability(bool available, const char* message) {
 
 class Session {
  public:
-  Session(const metrics::Options& options, const Timeouts& timeouts, const std::atomic<bool>& interrupt, std::atomic<Stage>& stage) : options_(options), timeouts_(timeouts), pipe_(interrupt), stage_(stage) {}
+  Session(const metrics::Options& options, const Timeouts& timeouts, const Process::Deadline& interrupt_at, std::atomic<Stage>& stage) : options_(options), timeouts_(timeouts), pipe_(interrupt_at), stage_(stage) {}
 
   void connect(Result& result) {
+    if (pipe_.cancelling()) {
+      return;
+    }
+
     if (!pipe_.running()) {
       const auto path = pipe_.open(options_.executable, options_.worker_diagnostics);
       const auto greeting = pipe_.line(Clock::now() + timeouts_.startup);
@@ -110,6 +113,10 @@ class Session {
 
   void preload(Result& result, ModelEligibility eligible) {
     const auto request = [&](const std::string& metric) {
+      if (pipe_.cancelling()) {
+        return;
+      }
+
       stage_ = Stage::Loading;
 
       std::vector<fipc::Field> fields{
@@ -163,7 +170,7 @@ class Session {
   void score(Result& result, OwnedPair pair, uint64_t count, const Source& next, std::atomic<size_t>& processed) {
     Plan plan(result);
 
-    if (!begin(result, *pair.left, count, plan)) {
+    if (pipe_.cancelling() || !begin(result, *pair.left, count, plan)) {
       return;
     }
 
@@ -197,9 +204,8 @@ class Session {
       }
     }
 
-    bool cancel = false;
-
-    for (uint64_t index = 0;; ++index) {
+    // CANCEL is legal after ACCEPT or an ACK, never inside a pixel block.
+    for (uint64_t index = 0; !pipe_.cancelling(); ++index) {
       if (index >= max_frames_) {
         throw WorkerError(ErrorCode::FrameLimit, "FIPC/3: worker frame limit reached");
       }
@@ -209,23 +215,19 @@ class Session {
       pair = {};  // Release both retained buffers before waiting for more input.
       processed = index + 1;
 
-      if (count && index + 1 == count) {
+      if (index + 1 == count || !next(pair)) {
         break;
       }
-
-      const auto status = next(pair);
-      if (status == Next::Pair) {
-        continue;
-      }
-
-      cancel = status == Next::Cancel;
-      break;
     }
 
+    const bool cancel = pipe_.cancelling();
     const auto& id = plan.id;
     const auto frames = to_string(result.timeline.size());
 
-    result.span_us = span(result.timeline.front(), result.timeline.back());
+    if (!result.timeline.empty()) {
+      result.span_us = span(result.timeline.front(), result.timeline.back());
+    }
+
     stage_ = Stage::Finishing;
 
     const auto finish = Clock::now() + timeouts_.transfer;
@@ -259,7 +261,8 @@ class Session {
       }
     }
 
-    done(read(id, Clock::now() + timeouts_.transfer), frames, result.span_us ? to_string(result.span_us) : "unknown", cancel ? "cancelled" : plan.partial ? "partial" : "ok");
+    const auto duration = result.timeline.empty() ? "0" : result.span_us ? to_string(result.span_us) : "unknown";
+    done(read(id, Clock::now() + timeouts_.transfer), frames, duration, cancel ? "cancelled" : plan.partial ? "partial" : "ok");
   }
 
   void invalidate() { pipe_.close(false); }
@@ -1138,7 +1141,8 @@ Client::~Client() {
     std::lock_guard<std::mutex> lock(mutex_);
 
     stop_ = true;
-    interrupt_ = true;
+    cancelled_ = true;
+    interrupt_at_ = Clock::time_point::min();
   }
 
   wake_.notify_one();
@@ -1188,17 +1192,14 @@ bool Client::cancel() {
 
   // Once a report has been sealed, poll the result. A late keypress must
   // never announce cancellation after we have published a file.
-  if (!busy_ || completed_ || stage_ == Stage::Publishing) {
+  if (!busy_ || completed_ || cancelled_ || stage_ == Stage::Publishing) {
     return false;
   }
 
+  // Stop feeding frames immediately. Give the worker one bounded interval
+  // to finish the outstanding exchange, including a possible END response.
+  interrupt_at_ = Clock::now() + timeouts_.cancel;
   cancelled_ = true;
-
-  // A paused capture is between records, so CANCEL can preserve a warm
-  // worker. In the middle of I/O, interrupt the transfer and discard it.
-  if (!waiting_) {
-    interrupt_ = true;
-  }
 
   wake_.notify_one();
   return true;
@@ -1248,7 +1249,8 @@ bool Client::start(const std::vector<PairView>& pairs, FrameContext context, Err
   }
 
   next->result->id = next_id_++;
-  interrupt_ = cancelled_ = false;
+  interrupt_at_ = Clock::time_point::max();
+  cancelled_ = false;
   processed_ = 0;
   job_ = std::move(next);
   busy_ = true;
@@ -1311,7 +1313,7 @@ bool Client::poll(Result& result) {
 }
 
 void Client::run(ModelEligibility eligible) {
-  Session session(options_, timeouts_, interrupt_, stage_);
+  Session session(options_, timeouts_, interrupt_at_, stage_);
   bool preloading = options_.preload;
 
   for (;;) {
@@ -1340,23 +1342,16 @@ void Client::run(ModelEligibility eligible) {
     const auto next = [&](OwnedPair& pair) {
       std::unique_lock<std::mutex> lock(mutex_);
 
-      waiting_ = true;
       wake_.wait(lock, [&] { return stop_ || cancelled_ || job->closed || !job->pending.empty(); });
 
-      waiting_ = false;
-
-      if (stop_ || cancelled_) {
-        return Next::Cancel;
-      }
-
-      if (job->pending.empty()) {
-        return Next::End;
+      if (stop_ || cancelled_ || job->pending.empty()) {
+        return false;
       }
 
       pair = std::move(job->pending.front());
       job->pending.pop_front();
 
-      return Next::Pair;
+      return true;
     };
 
     auto preload = preloading ? std::make_unique<Result>() : nullptr;
@@ -1371,7 +1366,7 @@ void Client::run(ModelEligibility eligible) {
       } else {
         session.score(result, std::move(first), count, next, processed_);
 
-        if (result.context.mode != Mode::Capture && result.timeline.empty()) {
+        if (!cancelled_ && result.context.mode != Mode::Capture && result.timeline.empty()) {
           // A short or unsupported snapshot can be rejected before ACCEPT.
           result.timeline.push_back(job->first);
 
@@ -1411,10 +1406,6 @@ void Client::run(ModelEligibility eligible) {
         continue;
       }
 
-      if (cancelled_) {
-        interrupt_ = true;
-      }
-
       result.short_eof = job->short_eof;
       result.submitted = job->count;
       result.processed = processed_;
@@ -1425,7 +1416,7 @@ void Client::run(ModelEligibility eligible) {
     retired->pending.clear();
     first = {};
 
-    if (options_.export_format != metrics::Export::Off && !interrupt_) {
+    if (options_.export_format != metrics::Export::Off && !cancelled_) {
       stage_ = Stage::Exporting;
 
       const auto seal = [&] {
@@ -1440,7 +1431,7 @@ void Client::run(ModelEligibility eligible) {
       };
 
       try {
-        metrics::write_export(result, options_, interrupt_, seal);
+        metrics::write_export(result, options_, cancelled_, seal);
       } catch (const std::exception& e) {
         result.export_error = e.what();  // A disk failure must preserve the scores.
       }

@@ -59,6 +59,8 @@ int learned_worker(const string& mode) {
     emit("FIPC/3 LOADED" + id + " metric=cvqa-hdr-nr device=" + device + " warm=" + warm + " fallback=" + fallback + " revision=" + string(40, '1') + " checkpoint=" + string(64, 'a') + " profile=" + string(64, 'b') + memory);
   };
 
+  bool cancelled = false;
+
   for (;;) {
     const auto begin = fipc::parse(line());
     if (begin.op == "QUIT") {
@@ -82,7 +84,15 @@ int learned_worker(const string& mode) {
 
     const auto& sides = begin.get("nr-sides");
 
-    loaded(id, "yes");
+    const bool before_frames = !cancelled && mode == "nr-mos-start";
+    const bool mid_buffer = !cancelled && mode == "nr-mos-cancel";
+    const bool after_end = !cancelled && mode == "nr-mos-finish";
+
+    if (before_frames) {
+      SDL_Delay(200);
+    }
+
+    loaded(id, before_frames || mid_buffer || after_end ? "no" : "yes");
 
     if (mode == "nr-duplicate-load") {
       loaded(id, "yes");
@@ -102,23 +112,44 @@ int learned_worker(const string& mode) {
           " metrics=cvqa-hdr-nr device=none nr-sides=right"
           " left-region=0:0:0:0 right-region=0:0:2:2 cvqa-step=1");
 
-      for (const string index : {"0", "1"}) {
-        const auto frame = fipc::parse(line());
-        expect(frame.integer("left-bytes") == 0 && frame.integer("right-bytes") == 12, "wrong MOS payload");
+      auto request = fipc::parse(line());
+      int consumed = 0;
+
+      while (request.op == "FRAME") {
+        expect(request.integer("index") == unsigned(consumed) && request.integer("left-bytes") == 0 && request.integer("right-bytes") == 12, "wrong MOS payload");
 
         char pixels[12];
         expect(bool(std::cin.read(pixels, sizeof(pixels))), "truncated MOS pixels");
 
-        emit(
-            "FIPC/3 SCORE" + id + " index=" + index +
-            " metric=cvqa-hdr-nr side=right kind=sample"
-            " source=bt709 effective=bt709 raw=0.25 value=7.5" +
-            memory);
+        // Hold the second reply in flight while the client cancels the buffer.
+        if (mid_buffer && consumed) {
+          SDL_Delay(200);
+        }
 
-        emit("FIPC/3 ACK" + id + " index=" + index);
+        const auto index = " index=" + std::to_string(consumed++);
+        const auto score = mid_buffer ? " raw=0.1 value=1" : " raw=0.25 value=7.5";
+
+        emit("FIPC/3 SCORE" + id + index + " metric=cvqa-hdr-nr side=right kind=sample source=bt709 effective=bt709" + score + memory);
+        emit("FIPC/3 ACK" + id + index);
+
+        request = fipc::parse(line());
       }
 
-      expect(line() == "FIPC/3 END" + id + " count=2", "incorrect MOS end");
+      expect(request.get("id") == begin.get("id"), "wrong MOS job");
+
+      if (before_frames || mid_buffer) {
+        expect(request.op == "CANCEL" && (before_frames ? consumed == 0 : consumed > 0 && consumed <= 2), "expected cancellation at a frame boundary");
+        emit("FIPC/3 DONE" + id + " count=" + std::to_string(consumed) + " span-us=" + std::to_string(consumed * 40000) + " status=cancelled");
+
+        cancelled = true;
+        continue;
+      }
+
+      expect(request.op == "END" && request.integer("count") == 2 && consumed == 2, "incorrect MOS end");
+
+      if (after_end) {
+        SDL_Delay(200);
+      }
 
       string mos;
 
@@ -136,6 +167,12 @@ int learned_worker(const string& mode) {
           mos);
 
       emit("FIPC/3 DONE" + id + " count=2 span-us=80000 status=ok");
+
+      if (after_end) {
+        cancelled = true;
+        continue;
+      }
+
       return 0;
     }
 
@@ -986,6 +1023,42 @@ void check_sequence(const string& path, bool real) {
     FrameMetadata::set_original_dimensions(a, 1280, 720);
     FrameMetadata::set_original_dimensions(b, 2560, 1440);
 
+    const std::vector<PairView> pairs{{a, b, 0, 40000, 0}, {a, b, 40000, 40000, 0}};
+
+    for (const string mode : {"nr-mos-start", "nr-mos-cancel", "nr-mos-finish"}) {
+      scenario(mode.c_str());
+
+      Client client(metrics::parse({"cvqa-hdr-nr"}, {"nr-sides=right:cvqa-interval=0.04"}, {}, {path}));
+      const int refs = av_buffer_get_ref_count(a->buf[0]);
+
+      expect(client.sequence(pairs, ctx, error), "buffer submission");
+
+      const auto ready = [&] {
+        if (mode == "nr-mos-cancel") {
+          return client.processed() == 1;
+        }
+
+        return client.stage() == (mode == "nr-mos-start" ? Stage::Loading : Stage::Finishing);
+      };
+
+      const auto limit = Clock::now() + seconds(3);
+      while (!ready() && Clock::now() < limit) {
+        SDL_Delay(1);
+      }
+
+      expect(ready() && client.cancel(), mode + " could not cancel active buffer");
+
+      const auto cancelled = wait_result(client);
+      expect(cancelled.error.code == ErrorCode::Cancelled && cancelled.scores.empty() && cancelled.files.empty(), "cancelled buffer published results");
+      expect(av_buffer_get_ref_count(a->buf[0]) == refs, "cancelled buffer retained pictures");
+
+      expect(client.sequence(pairs, ctx, error), "buffer retry");
+
+      const auto retry = wait_result(client);
+      expect(retry.error.empty() && retry.id == 2 && retry.models.at("cvqa-hdr-nr").warm, "cancelled buffer lost its warm worker");
+      expect(retry.scores.at(0).value == 7.5 && retry.scores.at(0).samples.size() == 2 && retry.scores.at(0).minimum == 7.5, "cancelled scores leaked into retry");
+    }
+
     for (const string mode : {"nr-mos-ok", "nr-mos-old", "nr-mos-unavailable", "nr-mos-height", "nr-mos-range", "nr-mos-method", "nr-mos-missing"}) {
       scenario(mode.c_str());
 
@@ -1773,12 +1846,20 @@ void check_fake(const string& path) {
        }) {
     scenario(mode == "cancel" ? "stall" : mode.c_str());
 
-    Client client(options, deadlines);
+    auto limits = deadlines;
+
+    if (mode == "cancel") {
+      // A stalled worker must be dropped well before the normal transfer timeout.
+      limits.transfer = seconds(15);
+      limits.cancel = milliseconds(100);
+    }
+
+    Client client(options, limits);
     submit(client, mode == "stall" || mode == "exit" || mode == "cancel" ? 512 : 32);
 
     if (mode == "cancel") {
       SDL_Delay(50);
-      client.cancel();
+      expect(client.cancel() && !client.cancel(), "duplicate cancellation");
     }
 
     const auto failed = wait_result(client);
