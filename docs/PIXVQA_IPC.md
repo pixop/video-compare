@@ -410,8 +410,13 @@ and start index for dips, or use a consistent target range such as
 Use a PixVQA executable that accepts `--frame-ipc-worker`. No-reference
 CVQA estimates require FIPC/3.2 or newer. Sequence jobs require at least
 3.3. VMAF, XPSNR and SimpleVQA require 3.4. CAMBI, ColorVideoVDP, HDR-ChipQA
-and selectable VMAF distances are optional 3.4 capabilities. The client also supports 3.1
-for native RGB24 and RGB48LE and 3.0 for SDR RGB24. The FIPC/2 experiments are incompatible.
+and selectable VMAF distances are optional 3.4 capabilities. The client also
+supports 3.1 for native RGB24 and RGB48LE and 3.0 for SDR RGB24.
+
+video-compare accepts **FIPC/3.0 through 3.4**. It ignores unfamiliar names
+in the worker’s capability lists. A newer protocol version or an unexpected
+record field stops the metrics job. Playback continues. Check `READY` for
+the advertised capabilities when pairing different builds.
 
 | Selection | Inputs and measurement |
 |---|---|
@@ -571,8 +576,9 @@ Use `-v` to inspect a measurement or diagnose an unavailable score.
 [Metrics options](../src/metrics_options.cpp) resolve user preferences.
 [Playback jobs](../src/metrics_jobs.cpp) retain request context and route
 reports. [The client](../src/pixvqa_client.cpp) clones reference-counted
-frames, owns the worker thread and validates replies. Only that thread uses
-[the SDL pipes](../src/pixvqa_process.cpp). Startup and transfer inactivity
+frames and checks reply order on the worker thread. Only that thread uses
+[the SDL pipes](../src/pixvqa_process.cpp). [Reply validation](../src/pixvqa_reply.cpp)
+checks model metadata, scores and summaries. Startup and transfer inactivity
 have separate 5-second limits. Native scoring allows 15 seconds. Model
 loading and inference each allow up to 105 seconds on the client. The
 worker has its own shorter timeouts for the Python backend. Clean shutdown

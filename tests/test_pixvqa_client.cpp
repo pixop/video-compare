@@ -247,13 +247,16 @@ int worker() {
   const bool sv = mode.compare(0, 3, "sv-") == 0;
   const bool vm = mode.compare(0, 3, "vm-") == 0;
   const bool mos = mode.compare(0, 7, "nr-mos-") == 0;
-  std::ifstream fixture(deferred || sv || vm || mos ? "tests/fixtures/fipc34.golden" : sequence ? "tests/fixtures/fipc33.golden" : learned || mode == "golden-nr" ? "tests/fixtures/fipc32.golden" :
+  const bool extension = mode == "future" || mode == "capability";
+  std::ifstream fixture(deferred || sv || vm || mos || extension ? "tests/fixtures/fipc34.golden" : sequence ? "tests/fixtures/fipc33.golden" : learned || mode == "golden-nr" ? "tests/fixtures/fipc32.golden" :
                         golden48 || mode == "preview" ? "tests/fixtures/fipc31.golden" : "tests/fixtures/fipc3.golden");
   expect(bool(fixture), "cannot open shared FIPC/3 fixture");
   string record;
   while (std::getline(fixture, record)) {
     if (!record.empty() && record.back() == '\r') record.pop_back();
     auto body = record.substr(2);
+    if (mode == "future") body.replace(body.find("minor=4"), 7, "minor=5");
+    if (mode == "capability") body.insert(body.find("modes=") + 6, "optional,");
     if (mode == "nr-mos-old") body.erase(body.find(",cvqa-mos"), string(",cvqa-mos").size());
     if (mode == "sv-ok" || mode == "sv-count") {
       // A 3.4 worker without the optional trace capability.
@@ -275,6 +278,8 @@ int worker() {
       if (mode == "seq-worst") replace("worst-index=0", "worst-index=1");
       if (mode == "seq-qcs") replace("qcs=100", "qcs=101");
       if (mode == "seq-schedule") replace("cvqa-step=0", "cvqa-step=1");
+      if (mode == "seq-missing") replace(" cvqa-step=0", "");
+      if (mode == "seq-extra") replace("cvqa-step=0", "cvqa-step=0 simple-step=0");
     }
     if (learned && body.find("models=none") != string::npos) body.replace(body.find("models=none"), 11, "models=cvqa-hdr-nr");
     if (record[0] == '<') {
@@ -733,7 +738,8 @@ void check_sequence(const string& path, bool real) {
       while (av_buffer_get_ref_count(a->buf[0]) != before && Clock::now() < limit) SDL_Delay(1);
       expect(av_buffer_get_ref_count(a->buf[0]) == before, "capture retained frames after cancellation");
     }
-    for (const auto* mode : {"seq-count", "seq-range", "seq-index", "seq-worst", "seq-qcs", "seq-schedule", "preview"}) {
+    for (const auto* mode : {"seq-count", "seq-range", "seq-index", "seq-worst", "seq-qcs", "seq-schedule",
+                             "seq-missing", "seq-extra", "preview"}) {
       scenario(mode);
       Client client(options);
       expect(client.sequence({p, q}, ctx, error), "could not submit bad sequence");
@@ -1149,7 +1155,14 @@ void check_fake(const string& path) {
     submit(missing);
     expect(!wait_result(missing).error.empty(), "missing executable");
   }
-  for (const string mode : {"silent", "old", "oversized", "limits", "wrong-id", "wrong-plan", "wrong-index", "nan", "bad-done", "exit", "stall", "inference", "cancel"}) {
+  {
+    scenario("capability");
+    Client client(options);
+    submit(client);
+    expect(success(client).scores.at(0).value == 1, "unknown capability changed the exchange");
+  }
+  for (const string mode : {"silent", "old", "future", "oversized", "limits", "wrong-id", "wrong-plan", "wrong-index",
+                            "nan", "bad-done", "exit", "stall", "inference", "cancel"}) {
     scenario(mode == "cancel" ? "stall" : mode.c_str());
     Client client(options, deadlines);
     submit(client, mode == "stall" || mode == "exit" || mode == "cancel" ? 512 : 32);
@@ -1159,7 +1172,7 @@ void check_fake(const string& path) {
     }
     const auto failed = wait_result(client);
     expect(!failed.error.empty() && failed.scores.empty(), mode + " did not fail cleanly");
-    if (mode == "old") expect(failed.error.find("FIPC/3") != string::npos, "missing version guidance");
+    if (mode == "old" || mode == "future") expect(failed.error.find("FIPC/3") != string::npos, "missing version guidance");
     if (mode == "cancel") expect(failed.error == "cancelled", "lost cancellation");
     if (mode == "silent" || mode == "stall" || mode == "inference") expect(failed.error.find("timed out") != string::npos, mode + ": " + failed.error);
     scenario("retry");

@@ -54,7 +54,7 @@ tests/test_timestamps$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/test_metrics_options$(EXE): src/metrics_options.o $(decoder_test_objects)
 tests/test_metrics_options$(EXE): TEST_LIBS = $(LDLIBS)
-pixvqa_test_objects = src/metrics_export.o src/metrics_file.o src/version.o src/pixvqa_client.o src/pixvqa_process.o src/pixvqa_picture.o src/hdr_color.o src/metrics_options.o src/frame_metadata.o $(decoder_test_objects)
+pixvqa_test_objects = src/metrics_export.o src/metrics_file.o src/version.o src/pixvqa_client.o src/pixvqa_reply.o src/pixvqa_process.o src/pixvqa_picture.o src/hdr_color.o src/metrics_options.o src/frame_metadata.o $(decoder_test_objects)
 tests/test_metrics_output$(EXE): src/metrics_output.o $(pixvqa_test_objects)
 tests/test_metrics_output$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_pixvqa_client$(EXE): $(pixvqa_test_objects)

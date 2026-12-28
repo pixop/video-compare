@@ -94,8 +94,8 @@ struct Score {
   fipc::Bounds bounds{};
   std::string qcs_unavailable, sample_error;
 
-  bool pooled_only() const { return name == "hdr-chipqa" || (name == "simplevqa" && !windows); }
-  bool supports_qcs() const { return name != "cambi" && !pooled_only(); }
+  bool pooled_only() const { return fipc::pooled_only(name, windows); }
+  bool supports_qcs() const { return fipc::supports_qcs(name, windows); }
   const char* kind(Mode mode) const;
   const char* pooling() const;
 };

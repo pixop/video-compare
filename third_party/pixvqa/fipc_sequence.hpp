@@ -21,13 +21,27 @@ inline bool sequence_metric(const std::string& name) {
   return deferred(name) || pu21(name) || name == "psnr" || name == "ssim" || name == "msssim" || name == "cvqa-hdr-nr";
 }
 
+inline bool psnr_metric(const std::string& name) {
+  return name == "psnr" || name == "pu21-psnr" || name == "xpsnr";
+}
+
+constexpr uint64_t chipqa_min_frames = 5;
+
+inline bool pooled_only(const std::string& name, bool windows) {
+  return name == "hdr-chipqa" || (name == "simplevqa" && !windows);
+}
+
+inline bool supports_qcs(const std::string& name, bool windows) {
+  return name != "cambi" && !pooled_only(name, windows);
+}
+
 using Bounds = std::pair<double, double>;
 
 inline Bounds default_bounds(const std::string& metric) {
   if (metric == "simplevqa") return {1, 5};
   if (metric == "cvqa-hdr-nr" || metric == "cvvdp") return {0, 10};
   if (metric == "vmaf") return {70, 100};
-  if (metric == "psnr" || metric == "pu21-psnr" || metric == "xpsnr") return {30, 50};
+  if (psnr_metric(metric)) return {30, 50};
   return {0.8, 1};
 }
 

@@ -89,6 +89,13 @@ inline std::string nr_error(const Picture& p, int depth, Rect paired) {
   return {};
 }
 
+inline std::string chipqa_error(const Picture& p) {
+  if ((p.nr.w | p.nr.h) & 1) return "requires-even-dimensions";
+  if (std::min(p.nr.w, p.nr.h) < 52) return "chipqa-needs-52x52";
+  if (!p.hdr() && p.primaries != "bt709") return "requires-bt709";
+  return {};
+}
+
 // CAMBI works on luma only. There is no chroma alignment or frame-rate constraint.
 inline std::string cambi_error(const Picture& p) {
   if (std::min(p.nr.w, p.nr.h) < 216) return "cambi-needs-216x216";
