@@ -82,8 +82,16 @@ void set_option(Options& out, const std::string& key, const std::string& value) 
 
 }  // namespace
 
-const char* help() {
-  return R"(Press M to print frame metrics. The default is 'builtin'.
+std::string help() {
+  std::vector<std::string> frame, hdr, sequence;
+
+  for (const auto& metric : fipc::metric_contracts()) {
+    auto& names = metric.sequence_only() ? sequence : metric.supports_picture(false) ? frame : hdr;
+    names.emplace_back(metric.name);
+  }
+
+  return string_sprintf(
+      R"(Press M to print frame metrics. The default is 'builtin'.
 
 With PixVQA, press Ctrl+M to measure the buffer or Alt+M to measure
 the next 10 seconds. Press the same shortcut again to cancel.
@@ -96,9 +104,11 @@ the next 10 seconds. Press the same shortcut again to cancel.
   all       All applicable PixVQA metrics
 
   Individual metrics
-    psnr, ssim, msssim, vmaf, cvvdp (ColorVideoVDP), cvqa-hdr-nr
-    pu21-psnr, pu21-ssim, pu21-msssim, cambi (banding, lower is better)
-    xpsnr, simplevqa, hdr-chipqa (buffer or timed capture only)
+    %s
+    %s (HDR only)
+    %s (buffer or timed capture only)
+
+  cvvdp is ColorVideoVDP. For banding (cambi), lower is better.
 
 --metrics-options  Separate settings with a colon
   duration=10          Seconds to capture
@@ -124,7 +134,10 @@ Use -v for individual samples and model details.
 Examples
   video-compare --hdr --metrics vmaf,nr reference.mkv encode.mkv
   video-compare --metrics nr --metrics-options duration=5:export=csv a.mp4 b.mp4
-)";
+)",
+      string_join(frame, ", ").c_str(),
+      string_join(hdr, ", ").c_str(),
+      string_join(sequence, ", ").c_str());
 }
 
 void validate_auto_profile(const std::vector<std::string>& options, const std::string& path) {
@@ -196,43 +209,52 @@ std::vector<std::string> Options::expand(bool hdr, bool sequence) const {
   };
 
   for (const auto& selection : selections) {
-    if (selection == "auto" || selection == "all") {
-      if (!hdr || selection == "all") {
-        add("psnr");
-        add("ssim");
-        add("msssim");
-      }
+    if (selection == "all") {
+      // Keep frame comparisons first in reports, followed by independent
+      // frame scores, sequence metrics and finally interval samples.
+      std::vector<std::string> sides, temporal, sampled;
 
-      if (hdr) {
-        add("pu21-psnr");
-        add("pu21-ssim");
-        add("pu21-msssim");
-      }
+      for (const auto& metric : fipc::metric_contracts()) {
+        if (!metric.supports_picture(hdr) || (!sequence && metric.sequence_only())) {
+          continue;
+        }
 
-      add("vmaf");
-
-      if (selection == "all") {
-        add("cvvdp");
-        add("cambi");
-
-        if (sequence) {
-          add("xpsnr");
-          add("hdr-chipqa");
+        if (metric.interval_samples()) {
+          sampled.emplace_back(metric.name);
+        } else if (metric.sequence_only()) {
+          temporal.emplace_back(metric.name);
+        } else if (metric.independent()) {
+          sides.emplace_back(metric.name);
+        } else {
+          add(metric.name);
         }
       }
+
+      for (const auto* group : {&sides, &temporal, &sampled}) {
+        for (const auto& name : *group) {
+          add(name);
+        }
+      }
+
+      continue;
     }
 
-    if (selection == "pu21") {
-      add("pu21-psnr");
-      add("pu21-ssim");
-      add("pu21-msssim");
-    } else if (selection == "nr" || selection == "all") {
+    if (selection == "auto" || selection == "pu21") {
+      const bool display_light = hdr || selection == "pu21";
+      add(display_light ? "pu21-psnr" : "psnr");
+      add(display_light ? "pu21-ssim" : "ssim");
+      add(display_light ? "pu21-msssim" : "msssim");
+
+      if (selection == "auto") {
+        add("vmaf");
+      }
+    } else if (selection == "nr") {
       add("cvqa-hdr-nr");
 
       if (sequence && !hdr) {
         add("simplevqa");
       }
-    } else if (selection != "auto") {
+    } else {
       add(selection);
     }
   }

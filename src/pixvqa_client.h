@@ -106,6 +106,7 @@ struct Score {
 
   bool supports_qcs() const { return fipc::supports_qcs(name, windows); }
 
+  bool frame_estimate() const;
   const char* kind(Mode mode) const;
   const char* pooling() const;
 };

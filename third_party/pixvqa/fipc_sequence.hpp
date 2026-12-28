@@ -10,22 +10,54 @@ namespace fipc {
 
 using Bounds = std::pair<double, double>;
 
+constexpr uint64_t chipqa_min_frames = 5;
+
 // Public result semantics. READY lists the subset available in this build.
 // QCS bounds describe the quality scale, never a validity or clipping range.
 struct MetricContract {
   enum Input { Pair, DeferredPair, PairSequence, Side, SideSequence };
   enum Scale { Similarity, Psnr, SignedPsnr, Model, Jod, Banding };
 
+  // Independent results follow this order in ACCEPT and at END.
+  enum Reply { Scalar, Clamped, Luma, Calibrated, Windowed, Pooled };
+
+  struct SideFields {
+    const char* key;
+    const char* asset = nullptr;
+    uint64_t minimum = 1;
+    std::string (*error)(const Picture&) = nullptr;
+  };
+
   const char* name;
   Input input;
   Scale scale;
   const char* pooling;
   Bounds qcs;
+  const char* label;
+  Reply reply = Scalar;
+  SideFields side = {};
+  const char* size_key = "psnr";  // READY minimum for immediate pairs only
 
+  // The current display-light scores need HDR. Spatial windows use SDR.
+  bool supports_picture(bool hdr) const { return hdr ? reply != Windowed : reply != Clamped; }
   bool independent() const { return input == Side || input == SideSequence; }
   bool sequence_only() const { return input == PairSequence || input == SideSequence; }
   bool deferred() const { return input == DeferredPair || input == PairSequence; }
+  bool interval_samples() const { return reply == Calibrated || reply == Windowed; }
+  bool pooled_only(bool windows) const { return reply == Pooled || (reply == Windowed && !windows); }
+
+  // Deferred and windowed traces are delivered in full or withheld.
+  // Midpoints already sent survive a failed pool, but cannot form a partial pool.
+  bool complete_trace() const { return deferred() || reply == Windowed; }
+  bool complete_pool() const { return deferred() || interval_samples(); }
+
+  std::string side_error(const Picture& p) const {
+    if (!supports_picture(p.hdr())) return "requires-sdr";
+    return side.error ? side.error(p) : std::string{};
+  }
+
   bool has_qcs_range() const { return qcs.first < qcs.second; }
+  bool supports_qcs(bool windows) const { return has_qcs_range() && !pooled_only(windows); }
   bool lower_is_better() const { return scale == Banding; }
   bool allows_perfect() const { return scale == Psnr || scale == SignedPsnr; }
 
@@ -45,19 +77,19 @@ struct MetricContract {
 inline const auto& metric_contracts() {
   using M = MetricContract;
   static constexpr M metrics[] = {
-      {"psnr",        M::Pair,         M::Psnr,       "mean-mse",            {30, 50}},
-      {"ssim",        M::Pair,         M::Similarity, "mean",                {0.8, 1}},
-      {"msssim",      M::Pair,         M::Similarity, "mean",                {0.8, 1}},
-      {"pu21-psnr",   M::Pair,         M::SignedPsnr, "mean-mse",            {30, 50}},
-      {"pu21-ssim",   M::Pair,         M::Similarity, "mean",                {0.8, 1}},
-      {"pu21-msssim", M::Pair,         M::Similarity, "mean",                {0.8, 1}},
-      {"cvqa-hdr-nr", M::Side,         M::Model,      "calibrated-raw-mean", {0, 10}},
-      {"xpsnr",       M::PairSequence, M::SignedPsnr, "pooled-distortion",   {30, 50}},
-      {"vmaf",        M::DeferredPair, M::Model,      "mean",                {70, 100}},
-      {"cambi",       M::Side,         M::Banding,    "mean",                {}},
-      {"simplevqa",   M::SideSequence, M::Model,      "mean-fp32",           {1, 5}},
-      {"cvvdp",       M::DeferredPair, M::Jod,        "cvvdp-jod",           {0, 10}},
-      {"hdr-chipqa",  M::SideSequence, M::Model,      "sequence-regression", {}},
+      {"psnr",        M::Pair,         M::Psnr,       "mean-mse",            {30, 50},  "PSNR"},
+      {"ssim",        M::Pair,         M::Similarity, "mean",                {0.8, 1},  "SSIM",          M::Scalar, {}, "ssim"},
+      {"msssim",      M::Pair,         M::Similarity, "mean",                {0.8, 1},  "MS-SSIM",       M::Scalar, {}, "msssim"},
+      {"pu21-psnr",   M::Pair,         M::SignedPsnr, "mean-mse",            {30, 50},  "PU21-PSNR",     M::Clamped},
+      {"pu21-ssim",   M::Pair,         M::Similarity, "mean",                {0.8, 1},  "PU21-SSIM",     M::Clamped, {}, "ssim"},
+      {"pu21-msssim", M::Pair,         M::Similarity, "mean",                {0.8, 1},  "PU21-MS-SSIM",  M::Clamped, {}, "msssim"},
+      {"cvqa-hdr-nr", M::Side,         M::Model,      "calibrated-raw-mean", {0, 10},   "CVQA-HDR-NR",   M::Calibrated, {"nr-sides", "profile", 2}},
+      {"xpsnr",       M::PairSequence, M::SignedPsnr, "pooled-distortion",   {30, 50},  "XPSNR"},
+      {"vmaf",        M::DeferredPair, M::Model,      "mean",                {70, 100}, "VMAF"},
+      {"cambi",       M::Side,         M::Banding,    "mean",                {},        "CAMBI",         M::Luma, {"cambi-sides", nullptr, 1, cambi_error}},
+      {"simplevqa",   M::SideSequence, M::Model,      "mean-fp32",           {1, 5},    "SimpleVQA",     M::Windowed, {"simple-sides", "backbone"}},
+      {"cvvdp",       M::DeferredPair, M::Jod,        "cvvdp-jod",           {0, 10},   "ColorVideoVDP"},
+      {"hdr-chipqa",  M::SideSequence, M::Model,      "sequence-regression", {},        "HDR-ChipQA",    M::Pooled, {"chip-sides", "scaler", chipqa_min_frames, chipqa_error}},
   };
   return metrics;
 }
@@ -80,26 +112,26 @@ inline bool deferred(const std::string& name) {
   return metric && metric->deferred();
 }
 
-constexpr uint64_t chipqa_min_frames = 5;
-
 inline bool pooled_only(const std::string& name, bool windows) {
-  return name == "hdr-chipqa" || (name == "simplevqa" && !windows);
+  const auto* metric = find_metric(name);
+  return metric && metric->pooled_only(windows);
 }
 
 inline bool supports_qcs(const std::string& name, bool windows) {
   const auto* metric = find_metric(name);
-  return metric && metric->has_qcs_range() && !pooled_only(name, windows);
+  return metric && metric->supports_qcs(windows);
 }
 
 inline Bounds default_bounds(const std::string& name) { return contract(name).qcs; }
 
 // LOADED carries the checkpoint and one auxiliary asset. CVVDP reports
 // its display and revision instead.
-inline const char* model_asset(const std::string& name) {
-  if (name == "cvvdp") return nullptr;
-  if (name == "simplevqa") return "backbone";
-  if (name == "hdr-chipqa") return "scaler";
-  return "profile";
+inline const char* model_asset(const std::string& name) { return contract(name).side.asset; }
+
+inline const std::string& clamp_status(const Record& reply) {
+  const auto& value = reply.get("clamp");
+  require(value == "none" || value == "left" || value == "right" || value == "both", "invalid PU21 clamp status");
+  return value;
 }
 
 inline bool valid_digest(const std::string& hash, size_t digits = 64) {
@@ -183,5 +215,22 @@ struct Schedule {
   bool complete(uint64_t index) const { return step && (index + 1) % step == 0; }
   uint64_t sample_index(uint64_t last) const { return last + 1 - step + step / 2; }
 };
+
+// Units of the samples field. Windows count complete spatial intervals,
+// including on a legacy POOLED reply. Other pooled replies count frames.
+struct Sampling {
+  uint64_t step, minimum;
+
+  uint64_t count(uint64_t frames) const {
+    require(step != 0, "missing sampling interval");
+    return frames / step;
+  }
+};
+
+inline Sampling sampling(const MetricContract& metric, Schedule schedule, SimpleSchedule simple) {
+  if (metric.reply == MetricContract::Windowed) return {simple.step, simple.minimum()};
+  if (metric.reply == MetricContract::Calibrated) return {schedule.step, metric.side.minimum};
+  return {1, metric.side.minimum};
+}
 
 }  // namespace fipc

@@ -74,7 +74,7 @@ jobs:
         run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" -j"$(nproc)"
 
       - name: Unit tests
-        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" check
+        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" check check-pixvqa-extension
 
       - name: Accelerated progress rendering equivalence (Mesa OpenGL)
         run: |

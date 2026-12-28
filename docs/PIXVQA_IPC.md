@@ -853,13 +853,20 @@ playback is faster than processing.
 
 ### Protocol compatibility
 
-PixVQA maintains the protocol in `docs/FRAME_IPC.md`. After changing
-the protocol, check the vendored headers, golden exchanges and HLG
-fixtures against a PixVQA checkout. The HLG generator lives in
-PixVQA’s `tests/hlg_reference.py`.
+PixVQA maintains the protocol in `docs/FRAME_IPC.md` and the metric
+table in `include/pixvqa/fipc_sequence.hpp`. For a new metric that uses
+an existing input and reply layout, copy the updated header into
+`third_party/pixvqa/` and rebuild. The table supplies the names in
+`--metrics help` and `all`. The worker advertises its available subset
+in `READY`. The `auto` and `nr` presets stay explicit in video-compare.
+
+Check the vendored headers, golden exchanges and HLG fixtures against
+the PixVQA checkout. The extension test builds the client with four
+temporary metric entries and checks a mixed job and both export formats.
 
 ```sh
 make check-pixvqa-contract PIXVQA_SOURCE=/path/to/pixvqa
+make check-pixvqa-extension
 ```
 
 Setting `PIXVQA_SOURCE` also enables this check in `check-pixvqa-ipc`.

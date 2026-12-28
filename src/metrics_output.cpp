@@ -15,23 +15,7 @@ using pixvqa_ipc::Result;
 using pixvqa_ipc::Score;
 
 std::string label(const std::string& name) {
-  if (name == "cvvdp") {
-    return "ColorVideoVDP";
-  }
-  if (name == "hdr-chipqa") {
-    return "HDR-ChipQA";
-  }
-  if (name == "simplevqa") {
-    return "SimpleVQA";
-  }
-  if (name == "msssim") {
-    return "MS-SSIM";
-  }
-  if (name == "pu21-msssim") {
-    return "PU21-MS-SSIM";
-  }
-
-  return to_upper_case(name);
+  return fipc::contract(name).label;
 }
 
 std::string position(int64_t pts) {
@@ -43,15 +27,10 @@ std::string number(const Score& score) {
     return "inf";
   }
 
-  if (score.name.find("ssim") != std::string::npos) {
-    return string_sprintf("%.5f", score.value);
-  }
+  const auto& metric = fipc::contract(score.name);
+  const int decimals = metric.scale == fipc::MetricContract::Similarity ? 5 : metric.allows_perfect() ? 3 : 2;
 
-  if (score.name.find("psnr") != std::string::npos) {
-    return string_sprintf("%.3f", score.value);
-  }
-
-  return string_sprintf("%.2f", score.value);
+  return string_sprintf("%.*f", decimals, score.value);
 }
 
 // Protocol reasons stay in verbose output and machine-readable reports.
@@ -238,7 +217,7 @@ void print_score(std::ostream& out, const Result& result, const Score& score, co
 
   if (frame && score.name == "vmaf" && options.builtin) {
     out << " (estimate, left reference)";
-  } else if (frame && (score.name == "vmaf" || score.name == "cvqa-hdr-nr")) {
+  } else if (frame && score.frame_estimate()) {
     out << " (estimate)";
   }
 
@@ -407,8 +386,8 @@ void describe_model(std::ostream& out, const std::string& metric, const pixvqa_i
     out << " fallback=" << model.fallback;
   }
 
-  out << " " << name << "-load=" << (model.warm ? "warm" : "cold") << " revision=" << model.revision << " checkpoint=" << model.checkpoint << (metric == "simplevqa" ? " backbone=" : " profile=") << model.profile
-      << " peak-rss-bytes=" << model.rss << " peak-allocated-bytes=" << model.allocated << " peak-reserved-bytes=" << model.reserved;
+  out << " " << name << "-load=" << (model.warm ? "warm" : "cold") << " revision=" << model.revision << " checkpoint=" << model.checkpoint << " " << fipc::model_asset(metric) << "=" << model.profile << " peak-rss-bytes=" << model.rss
+      << " peak-allocated-bytes=" << model.allocated << " peak-reserved-bytes=" << model.reserved;
 }
 
 void describe_sequence(std::ostream& out, const Result& result, const Options& options) {
@@ -467,6 +446,8 @@ void describe_consistency(std::ostream& out, const Result& result, const Score& 
     return;  // Skipped before ACCEPT.
   }
 
+  const auto& metric = fipc::contract(score.name);
+
   out << " samples=" << score.samples.size() << " excluded=" << score.excluded;
 
   if (!score.sample_error.empty()) {
@@ -476,7 +457,7 @@ void describe_consistency(std::ostream& out, const Result& result, const Score& 
   if (!score.samples.empty()) {
     out << " min=" << (score.minimum_perfect ? "inf" : fipc::decimal(score.minimum));
 
-    if (fipc::contract(score.name).lower_is_better()) {
+    if (metric.lower_is_better()) {
       const auto peak = std::max_element(score.samples.begin(), score.samples.end(), [](const pixvqa_ipc::Sample& a, const pixvqa_ipc::Sample& b) { return a.value < b.value; });
 
       out << " max=" << fipc::decimal(peak->value);
@@ -521,7 +502,7 @@ void describe_consistency(std::ostream& out, const Result& result, const Score& 
     out << "\n    sample metric=" << score.name << " side=" << (score.side.empty() ? "pair" : score.side) << " index=" << sample.index << " pts-us=" << time_text(t.pts) << " duration-us=" << t.duration << " shift-us=" << t.shift
         << " left-key=" << FrameMetadata::make_frame_key(t.left_pts, t.left_generation) << " right-key=" << FrameMetadata::make_frame_key(t.right_pts, t.right_generation);
 
-    if (score.name == "cvqa-hdr-nr") {
+    if (metric.reply == fipc::MetricContract::Calibrated) {
       out << " raw=" << fipc::decimal(sample.raw);
     }
 
@@ -569,7 +550,7 @@ std::string diagnostics(const Result& result, const Options& options) {
       continue;
     }
 
-    if (fipc::pu21(score.name)) {
+    if (fipc::contract(score.name).reply == fipc::MetricContract::Clamped) {
       pu = true;
       clamp = score.clamp;
     } else if (score.name == "xpsnr") {
@@ -701,8 +682,9 @@ std::string diagnostics(const Result& result, const Options& options) {
 
       if (!score.side.empty()) {
         const auto& picture = score.side == "left" ? result.left : result.right;
+        const auto layout = fipc::contract(score.name).reply;
 
-        out << (sequence ? " (pooled, " : score.name == "cambi" ? " (" : " (single-frame estimate, ");
+        out << (sequence ? " (pooled, " : score.frame_estimate() ? " (single-frame estimate, " : " (");
 
         if (picture.transfer == "hlg" && score.name == "hdr-chipqa") {
           out << "experimental HLG";
@@ -716,15 +698,15 @@ std::string diagnostics(const Result& result, const Options& options) {
           out << ", crop=" << picture.nr.str();
         }
 
-        if (score.name == "simplevqa") {
+        if (layout == fipc::MetricContract::Windowed) {
           out << ", spatial-samples=" << score.spatial_samples;
 
           if (score.windows && result.simple.fixed && score.spatial_samples == 1) {
             out << ", single window";
           }
-        } else if (score.name == "cambi") {
+        } else if (layout == fipc::MetricContract::Luma) {
           out << ", eotf=" << score.effective;
-        } else if (score.name == "cvqa-hdr-nr") {
+        } else if (layout == fipc::MetricContract::Calibrated) {
           out << ", raw=" << fipc::decimal(score.raw) << ", effective=" << score.effective;
         }
 
@@ -885,7 +867,7 @@ std::string result_message(const Result& result, const Options& options) {
       title = result.context.mode == Mode::Buffer ? "Buffer" : "Capture";
       title += " (" + std::to_string(result.timeline.size()) + (result.timeline.size() == 1 ? " frame)" : " frames)");
     } else if (!scores.empty()) {
-      const bool estimate = std::any_of(result.scores.begin(), result.scores.end(), [](const Score& score) { return score.unavailable.empty() && (score.name == "vmaf" || score.name == "cvqa-hdr-nr"); });
+      const bool estimate = std::any_of(result.scores.begin(), result.scores.end(), [](const Score& score) { return score.unavailable.empty() && score.frame_estimate(); });
 
       title = estimate ? "Frame estimate" : "Frame";
     }

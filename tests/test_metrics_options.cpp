@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include "metrics_options.h"
@@ -8,6 +9,17 @@ using Names = std::vector<std::string>;
 void expect(bool ok, const char* message) {
   if (!ok) {
     throw std::runtime_error(message);
+  }
+}
+
+void expect_order(const Names& selected, const Names& expected) {
+  // Allow the contract to grow without changing the order of existing metrics.
+  auto next = selected.begin();
+
+  for (const auto& name : expected) {
+    next = std::find(next, selected.end(), name);
+    expect(next != selected.end(), "missing metric or wrong report order");
+    ++next;
   }
 }
 
@@ -78,11 +90,17 @@ int main() {
       "settings precedence");
   expect(opts.ranges.at("psnr").first == 25 && opts.ranges.at("ssim").first == -1, "range precedence");
   expect(parse({"simplevqa"}, {}, {}, {}).external(), "simplevqa without QCS ranges");
-  expect(parse({"all,pu21"}, {}, {"xpsnr=20:45,pu21-psnr=30:50"}, {}).expand(true, true).size() == 12, "all preset");
+
+  const auto hdr = parse({"all,pu21"}, {}, {"xpsnr=20:45,pu21-psnr=30:50"}, {}).expand(true, true);
+  expect_order(hdr, {"psnr", "ssim", "msssim", "pu21-psnr", "pu21-ssim", "pu21-msssim", "vmaf", "cvvdp", "cambi", "xpsnr", "hdr-chipqa", "cvqa-hdr-nr"});
+  expect(std::count(hdr.begin(), hdr.end(), "pu21-psnr") == 1 && std::count(hdr.begin(), hdr.end(), "simplevqa") == 0, "HDR selection");
+
+  const auto sdr = parse({"all"}, {}, {}, {}).expand(false, true);
+  expect_order(sdr, {"psnr", "ssim", "msssim", "vmaf", "cvvdp", "cambi", "xpsnr", "hdr-chipqa", "cvqa-hdr-nr", "simplevqa"});
+  expect(std::count(sdr.begin(), sdr.end(), "pu21-psnr") == 0, "SDR selection");
 
   const auto perceptual = parse({"cvvdp,hdr-chipqa"}, {"cvvdp-display=standard_hdr_pq"}, {"cvvdp=5:10"}, {});
   expect(perceptual.sequence_nr() && !perceptual.frame_nr() && perceptual.cvvdp_display == "standard_hdr_pq", "perceptual metrics");
-  expect(parse({"all"}, {}, {}, {}).expand(false, true).size() == 10, "all SDR sequence metrics");
   expect(parse({"nr"}, {}, {}, {}).expand(true, true) == Names{"cvqa-hdr-nr"}, "nr stays lightweight");
   invalid({"cvvdp"}, {"cvvdp-display=pq"});
   invalid({"auto"}, {"cvvdp-display=standard_fhd"});

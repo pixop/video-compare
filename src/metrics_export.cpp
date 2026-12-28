@@ -385,7 +385,7 @@ Fields input(const string& file, const string& source, const Dimensions& size, c
   };
 }
 
-Fields model(const ModelInfo& m, const char* asset) {
+Fields model(const ModelInfo& m, const string& metric) {
   return {
       {"device", m.device},
       {"fallback", m.fallback},
@@ -393,7 +393,7 @@ Fields model(const ModelInfo& m, const char* asset) {
 
       {"revision", m.revision},
       {"checkpoint_sha256", m.checkpoint},
-      {asset, m.profile},
+      {string(fipc::model_asset(metric)) + "_sha256", m.profile},
 
       {"peak_rss_bytes", m.rss},
       {"peak_allocated_bytes", m.allocated},
@@ -587,7 +587,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
           },
           "model");
     } else {
-      out.metadata(metric, model(m, metric == "simplevqa" ? "backbone_sha256" : "profile_sha256"), "model");
+      out.metadata(metric, model(m, metric), "model");
     }
   }
 
@@ -599,8 +599,8 @@ const char* value_status(bool perfect, const string& reason) {
 }
 
 Value effective_transfer(const Result& r, const Score& s) {
-  if (s.name == "cvqa-hdr-nr" || s.name == "cambi") {
-    return optional(s.effective);
+  if (!s.effective.empty()) {
+    return s.effective;
   }
 
   if (s.name == "cvvdp" && r.cvvdp_display == "standard_hdr_pq") {
@@ -615,7 +615,7 @@ Value effective_transfer(const Result& r, const Score& s) {
     return {};
   }
 
-  if (fipc::pu21(s.name)) {
+  if (fipc::contract(s.name).reply == fipc::MetricContract::Clamped) {
     return "display-light";
   }
 
@@ -624,7 +624,7 @@ Value effective_transfer(const Result& r, const Score& s) {
 
 Fields summary(const Result& r, const Options& o, const Score& s) {
   const bool sequence = r.context.mode != Mode::Frame;
-  const bool simple = s.name == "simplevqa", cvqa = s.name == "cvqa-hdr-nr";
+  const auto layout = fipc::contract(s.name).reply;
   const bool valid = s.unavailable.empty();
   const bool pooled_only = s.pooled_only();
 
@@ -651,7 +651,7 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
       {"status", value_status(s.perfect, s.unavailable)},
       {"reason", optional(s.unavailable)},
       {"value", valid && !s.perfect ? Value(s.value) : Value{}},
-      {"raw", valid && cvqa ? Value(s.raw) : Value{}},
+      {"raw", valid && layout == fipc::MetricContract::Calibrated ? Value(s.raw) : Value{}},
 
       {"estimated_mos", !s.mos_method.empty() ? Value(s.estimated_mos) : Value{}},
       {"mos_height", s.mos_height ? Value(s.mos_height) : Value{}},
@@ -664,7 +664,7 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
       {"pooling", sequence ? Value(s.pooling()) : Value{}},
       {"samples", pooled_only ? Value{} : Value(s.samples.size())},
       {"excluded", pooled_only ? Value{} : Value(s.excluded)},
-      {"spatial_samples", simple && evaluated ? Value(s.spatial_samples) : Value{}},
+      {"spatial_samples", layout == fipc::MetricContract::Windowed && evaluated ? Value(s.spatial_samples) : Value{}},
 
       {"minimum_status",
        !trace              ? "not-applicable"
@@ -687,6 +687,7 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
 void samples(Report& out, const Result& r, const Score& s) {
   // Retain original indices for sparse midpoints, failed estimates and
   // delayed motion scores. Failures do not count as numerical samples.
+  const bool calibrated = fipc::contract(s.name).reply == fipc::MetricContract::Calibrated;
   auto good = s.samples.begin();
   auto bad = s.failures.begin();
 
@@ -706,7 +707,7 @@ void samples(Report& out, const Result& r, const Score& s) {
             {"status", value_status(valid && good->perfect, reason)},
             {"reason", optional(reason)},
             {"value", valid && !good->perfect ? Value(good->value) : Value{}},
-            {"raw", valid && s.name == "cvqa-hdr-nr" ? Value(good->raw) : Value{}},
+            {"raw", valid && calibrated ? Value(good->raw) : Value{}},
             {"effective_transfer", effective_transfer(r, s)},
         });
 

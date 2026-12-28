@@ -11,7 +11,7 @@ enum class Region { Auto, Visible, Full };
 enum class Sides { Both, Left, Right };
 enum class Export { Off, Csv, Json, Both };
 
-const char* help();
+std::string help();
 bool is_no_reference(const std::string& metric);
 
 // Check automatic options before merging them with trusted command-line arguments.

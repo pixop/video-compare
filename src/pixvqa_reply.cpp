@@ -6,6 +6,7 @@
 
 namespace pixvqa_ipc {
 namespace response {
+using fipc::MetricContract;
 using fipc::Record;
 using fipc::require;
 
@@ -23,8 +24,7 @@ void memory(const Record& reply, ModelInfo& model) {
   model.reserved = std::max(model.reserved, reserved);
 }
 
-void read_value(const Record& reply, Score& score) {
-  const auto& metric = fipc::contract(score.name);
+void read_value(const Record& reply, Score& score, const MetricContract& metric) {
   const auto& value = reply.get("value");
 
   score.perfect = metric.allows_perfect() && value == "inf";
@@ -34,36 +34,22 @@ void read_value(const Record& reply, Score& score) {
   }
 }
 
-void native_score(const Record& reply, Score& score) {
-  if (fipc::pu21(score.name)) {
-    reply.check("SCORE", {"id", "index", "metric", "value", "clamp"});
-    score.clamp = reply.get("clamp");
-    require(score.clamp == "none" || score.clamp == "left" || score.clamp == "right" || score.clamp == "both", "invalid PU21 clamp status");
-  } else {
-    reply.check("SCORE", {"id", "index", "metric", "value"});
-  }
-
-  read_value(reply, score);
-}
-
-void pooled(const Record& reply, Score& score, Result& result) {
+void pooled(const Record& reply, Score& score, const MetricContract& metric, Result& result) {
   reply.check("POOLED", {"id", "metric", "side", "samples", "value", "reason", "rss", "allocated", "reserved"});
   require(reply.get("metric") == score.name && reply.get("side") == score.side, "wrong pooled metric");
 
-  const bool is_chip = score.name == "hdr-chipqa";
+  const auto sampling = fipc::sampling(metric, {}, result.simple);
+  const auto count = reply.integer("samples");
 
-  if (is_chip) {
-    require(reply.integer("samples") == result.timeline.size(), "wrong HDR-ChipQA frame count");
-  } else {
-    const auto step = result.simple.step;
+  require(count == sampling.count(result.timeline.size()), "wrong pooled sample count");
 
-    score.spatial_samples = reply.integer("samples");
-    require(step && score.spatial_samples == result.timeline.size() / step, "wrong spatial sample count");
+  if (metric.reply == MetricContract::Windowed) {
+    score.spatial_samples = count;
   }
 
   if (reply.get("reason") == "none") {
-    require(is_chip ? result.timeline.size() >= fipc::chipqa_min_frames : score.spatial_samples >= result.simple.minimum(), "insufficient samples");
-    read_value(reply, score);
+    require(count >= sampling.minimum, "insufficient samples");
+    read_value(reply, score, metric);
   } else {
     require(reply.get("value") == "none", "unexpected pooled score");
 
@@ -124,9 +110,10 @@ ModelInfo model(const Record& reply, const std::string& metric, const std::strin
 
   const auto* asset = fipc::model_asset(metric);
 
-  if (!asset) {
+  if (metric == "cvvdp") {
     reply.check("CVVDP", {"id", "display", "device", "warm", "fallback", "revision", "rss", "allocated", "reserved"});
   } else {
+    require(asset, "unexpected model metadata");
     reply.check("LOADED", {"id", "metric", "device", "warm", "fallback", "revision", "checkpoint", asset, "rss", "allocated", "reserved"});
     require(reply.get("metric") == metric, "unexpected model name");
 
@@ -172,47 +159,61 @@ Score sample(const Record& reply, Result& result, const std::string& side) {
   score.name = reply.get("metric");
   score.side = side;
 
-  if (reply.op == "ERROR") {
-    if (side.empty()) {
-      reply.check("ERROR", {"id", "index", "metric", "reason"});
-    } else {
-      reply.check("ERROR", {"id", "index", "metric", "side", "reason"});
-    }
+  const auto& metric = fipc::contract(score.name);
+  const auto& picture = side == "left" ? result.left : result.right;
+  const std::initializer_list<const char*> paired{}, independent{"side"};
+  const auto role = side.empty() ? paired : independent;
 
+  if (reply.op == "ERROR") {
+    reply.check("ERROR", {"id", "index", "metric", "reason"}, role);
     score.unavailable = reply.get("reason");
     require(score.unavailable != "none", "missing error reason");
-  } else if (side.empty()) {
-    native_score(reply, score);
-  } else if (score.name == "simplevqa") {
-    reply.check("SCORE", {"id", "index", "metric", "side", "value"});
-    read_value(reply, score);
-  } else {
-    const auto& p = side == "left" ? result.left : result.right;
+    return score;
+  }
 
-    score.effective = reply.get("effective");
-    read_value(reply, score);
+  read_value(reply, score, metric);
 
-    if (score.name == "cambi") {
+  switch (metric.reply) {
+    case MetricContract::Scalar:
+    case MetricContract::Windowed:
+      reply.check("SCORE", {"id", "index", "metric", "value"}, role);
+      break;
+
+    case MetricContract::Clamped:
+      reply.check("SCORE", {"id", "index", "metric", "value", "clamp"});
+      score.clamp = fipc::clamp_status(reply);
+      break;
+
+    case MetricContract::Luma:
       reply.check("SCORE", {"id", "index", "metric", "side", "source", "effective", "value"});
-      require(reply.get("source") == p.transfer && score.effective == fipc::cambi_eotf(p), "invalid CAMBI transfer");
-    } else {
+      score.effective = reply.get("effective");
+      require(reply.get("source") == picture.transfer && score.effective == fipc::cambi_eotf(picture), "invalid CAMBI transfer");
+      break;
+
+    case MetricContract::Calibrated:
       reply.check("SCORE", {"id", "index", "metric", "side", "kind", "source", "effective", "raw", "value", "rss", "allocated", "reserved"});
-      require(reply.get("kind") == (result.context.mode == Mode::Frame ? "single-frame" : "sample") && reply.get("source") == p.transfer && score.effective == fipc::effective_transfer(p), "wrong estimate type or transfer");
+      score.effective = reply.get("effective");
+      require(reply.get("kind") == (result.context.mode == Mode::Frame ? "single-frame" : "sample") && reply.get("source") == picture.transfer && score.effective == fipc::effective_transfer(picture), "wrong estimate type or transfer");
       score.raw = parse_strict_double(reply.get("raw"));
 
       memory(reply, result.models.at(score.name));
-    }
+      break;
+
+    case MetricContract::Pooled:
+      throw std::runtime_error("unexpected sample for pooled metric");
   }
 
   return score;
 }
 
 void summary(const Record& reply, Score& score, Result& result, fipc::Schedule schedule, const metrics::Options& options) {
-  if (score.pooled_only()) {
-    return pooled(reply, score, result);
+  const auto& metric = fipc::contract(score.name);
+
+  if (metric.pooled_only(score.windows)) {
+    return pooled(reply, score, metric, result);
   }
 
-  const auto frames = result.timeline.size();
+  const auto sampling = fipc::sampling(metric, schedule, result.simple);
   const std::initializer_list<const char*> stats = {"rss", "allocated", "reserved"};
   const std::initializer_list<const char*> mos = {"estimated-mos", "mos-height", "mos-method", "mos-version", "mos-reason"};
 
@@ -223,16 +224,15 @@ void summary(const Record& reply, Score& score, Result& result, fipc::Schedule s
       : score.mos_height ? mos
                          : std::initializer_list<const char*>{});
 
-  const bool nr = score.name == "cvqa-hdr-nr";
   const auto n = score.samples.size();
 
   require(reply.get("metric") == score.name && reply.get("side") == (score.side.empty() ? "pair" : score.side), "wrong summary metric");
-  require(n == reply.integer("samples") && score.excluded == reply.integer("excluded") && n + score.excluded == (score.windows ? score.spatial_samples : nr ? frames / schedule.step : frames), "wrong summary counts");
+  require(n == reply.integer("samples") && score.excluded == reply.integer("excluded") && n + score.excluded == sampling.count(result.timeline.size()), "wrong summary counts");
 
   if (n) {
     const auto minimum = std::min_element(score.samples.begin(), score.samples.end(), [](const Sample& a, const Sample& b) { return !a.perfect && (b.perfect || a.value < b.value); });
 
-    const auto worst = fipc::contract(score.name).lower_is_better() ? std::max_element(score.samples.begin(), score.samples.end(), [](const Sample& a, const Sample& b) { return a.value < b.value; }) : minimum;
+    const auto worst = metric.lower_is_better() ? std::max_element(score.samples.begin(), score.samples.end(), [](const Sample& a, const Sample& b) { return a.value < b.value; }) : minimum;
 
     score.minimum_perfect = minimum->perfect;
     score.minimum = minimum->value;
@@ -246,20 +246,20 @@ void summary(const Record& reply, Score& score, Result& result, fipc::Schedule s
   const auto& reason = reply.get("reason");
 
   if (reason != "none") {
-    require(!n || !(score.windows || fipc::deferred(score.name)), "unexpected partial trace");
+    require(!n || !metric.complete_trace(), "unexpected partial trace");
     require(reply.get("value") == "none" && reply.get("raw") == "none", "unexpected pooled score");
 
     score.unavailable = reason;
   } else {
-    require(n && (!nr || n >= 2) && (!(nr || fipc::deferred(score.name)) || !score.excluded), "incomplete pooled score");
+    require(n >= sampling.minimum && (!metric.complete_pool() || !score.excluded), "incomplete pooled score");
 
-    if (nr) {
+    if (metric.reply == MetricContract::Calibrated) {
       score.raw = parse_strict_double(reply.get("raw"));
     } else {
       require(reply.get("raw") == "none", "unexpected raw score");
     }
 
-    read_value(reply, score);
+    read_value(reply, score, metric);
     require(score.perfect == score.minimum_perfect, "inconsistent perfect score");
   }
 
@@ -270,7 +270,6 @@ void summary(const Record& reply, Score& score, Result& result, fipc::Schedule s
   read_qcs(reply, score, options);
 
   if (score.windows) {
-    require(!score.unavailable.empty() || (!score.excluded && n >= result.simple.minimum()), "incomplete window trace");
     memory(reply, result.models.at(score.name));
   }
 }

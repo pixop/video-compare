@@ -1,4 +1,5 @@
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 extern "C" {
@@ -1391,6 +1392,7 @@ void check_vmaf(const string& path, bool real) {
 
       const auto reply = wait_result(client);
       expect(reply.error.detail.find("ColorVideoVDP") != string::npos && reply.scores.empty(), "invalid display accepted");
+      expect(reply.cvvdp_display.empty() && !reply.has_model("cvvdp"), "rejected ColorVideoVDP metadata retained for export");
     }
 
     // A worker can introduce a model for a different geometry.
@@ -1629,9 +1631,19 @@ void export_case(const string& path, const string& name) {
 
   const string format = name == "off" || manual ? "off" : single ? name : "both";
 
-  scenario(frame ? "nr-oom" : name == "failed-windows" ? "sv-failed" : trace ? "sv-trace" : simple ? "sv-ok" : name == "cancel" ? "silent" : name == "failed" ? "seq-end-index" : "seq-end");
+  const auto worker = name == "cancel" ? "silent" : name == "failed" ? "seq-end-index" : "seq-end";
+  scenario(frame ? "nr-oom" : name == "failed-windows" ? "sv-failed" : trace ? "sv-trace" : simple ? "sv-ok" : worker);
 
-  auto options = metrics::parse({frame ? "cvqa-hdr-nr" : simple ? "simplevqa" : "psnr,xpsnr"}, {"device=cpu:threads=1:export=" + format + (simple ? ":preload=on:nr-sides=right" : "")}, {}, {path});
+  const auto selection = name == "extension" ? "probe-frame,probe-late,probe-side,probe-pool" : "psnr,xpsnr";
+  auto options = metrics::parse({frame ? "cvqa-hdr-nr" : simple ? "simplevqa" : selection}, {"device=cpu:threads=1:export=" + format + (simple ? ":preload=on:nr-sides=right" : "")}, {}, {path});
+
+  if (name == "extension") {
+    const auto all = metrics::parse({"all"}, {}, {}, {}).expand(false, true);
+
+    for (const auto& metric : options.selections) {
+      expect(std::find(all.begin(), all.end(), metric) != all.end() && metrics::help().find(metric) != string::npos, "metric missing from all or help");
+    }
+  }
 
   if (name == "disabled") {
     options.qcs = false;
