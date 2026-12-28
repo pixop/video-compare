@@ -158,6 +158,7 @@ jobs:
           pacboy: >-
             gcc:p
             make:p
+            python:p
             ffmpeg:p
             curl:p
             sdl3:p
