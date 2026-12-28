@@ -155,22 +155,15 @@ void Jobs::start_client(const AVFrame* left, const AVFrame* right) {
     auto options = config_.metrics;
     options.worker_diagnostics = config_.verbose;
 
-    pixvqa_ipc::ModelEligibility eligible{};
+    pixvqa_ipc::PreloadInputs inputs;
 
-    if (options.preload && options.sequence_nr()) {
-      // Filtering and tone mapping can change the transfer. Resolve it
-      // from the first displayed pair before starting a Python process.
-      const auto a = pixvqa_ipc::describe_picture(*left, config_.conversion_fit, {}, nullptr);
-      const auto b = pixvqa_ipc::describe_picture(*right, config_.conversion_fit, {}, nullptr);
-      const bool l = options.nr_sides != Sides::Right && fipc::nr_error(a, a.rgb_depth, {}).empty();
-      const bool r = options.nr_sides != Sides::Left && fipc::nr_error(b, b.rgb_depth, {}).empty();
-
-      eligible.cvqa = l || r;
-      eligible.simple = (l && !a.hdr()) || (r && !b.hdr());
-      eligible.hdr = a.hdr() || b.hdr();
+    if (options.preload) {
+      // Filtering and tone mapping can change the transfer. Use the first displayed pair.
+      inputs.left = pixvqa_ipc::describe_picture(*left, config_.conversion_fit, {}, nullptr);
+      inputs.right = pixvqa_ipc::describe_picture(*right, config_.conversion_fit, {}, nullptr);
     }
 
-    client_ = std::make_unique<pixvqa_ipc::Client>(std::move(options), pixvqa_ipc::Timeouts{}, eligible);
+    client_ = std::make_unique<pixvqa_ipc::Client>(std::move(options), pixvqa_ipc::Timeouts{}, std::move(inputs));
     preloading_ = config_.metrics.preload;
 
     if (preloading_) {

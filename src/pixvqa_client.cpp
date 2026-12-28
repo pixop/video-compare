@@ -14,6 +14,7 @@ extern "C" {
 #include "frame_metadata.h"
 #include "metrics_export.h"
 #include "pixvqa/fipc.hpp"
+#include "pixvqa/metric_inputs.hpp"
 #include "pixvqa_process.h"
 #include "pixvqa_reply.h"
 
@@ -26,7 +27,6 @@ using std::to_string;
 using Clock = Process::Clock;
 const std::string cvqa = "cvqa-hdr-nr";
 const std::string simple = "simplevqa";
-const std::string chip = "hdr-chipqa";
 const std::string cambi = "cambi";
 const std::string cvvdp = "cvvdp";
 
@@ -112,20 +112,30 @@ class Session {
     result.build = build_;
   }
 
-  void preload(Result& result, ModelEligibility eligible) {
-    const auto selected = options_.expand(eligible.hdr, true);
+  void preload(Result& result, const PreloadInputs& inputs) {
+    const auto selected = options_.expand(inputs.left.hdr() || inputs.right.hdr(), true);
 
     for (const auto& contract : fipc::metric_contracts()) {
+      const auto& preload = contract.preload;
       const std::string metric = contract.name;
 
-      if ((!contract.side.asset && metric != cvvdp) || !contains(selected, metric) || !contains(advertised_, metric)) {
+      if (!preload.minor || minor_ < preload.minor || !contains(selected, metric) || !contains(advertised_, metric)) {
         continue;
       }
 
-      const bool supported = metric == cvqa ? independent_ && eligible.cvqa : deferred_;
-
-      if (!supported || (metric == simple && !eligible.simple) || (metric == chip && !contains(modes_, "chipqa-preload"))) {
+      if (preload.capability && !contains(modes_, preload.capability)) {
         continue;
+      }
+
+      if (contract.independent()) {
+        const auto eligible = [&](const fipc::Picture& p) { return !p.rgb_depth || (fipc::nr_error(p, p.rgb_depth, {}).empty() && contract.side_error(p).empty()); };
+
+        const bool left = options_.nr_sides != metrics::Sides::Right && eligible(inputs.left);
+        const bool right = options_.nr_sides != metrics::Sides::Left && eligible(inputs.right);
+
+        if (!left && !right) {
+          continue;
+        }
       }
 
       if (pipe_.cancelling()) {
@@ -137,11 +147,11 @@ class Session {
       std::vector<fipc::Field> fields{
           {"id", "0"},
           {"metric", metric},
-          {"device", metric == chip ? "cpu" : options_.device},
+          {"device", preload.device ? preload.device : options_.device},
           {"threads", to_string(options_.threads)},
       };
 
-      if (metric == chip) {
+      if (preload.per_side) {
         fields.emplace_back("nr-sides", options_.nr_sides_name());
       }
 
@@ -239,14 +249,13 @@ class Session {
     const auto hello = fipc::parse(greeting);
     const std::initializer_list<const char*> extra = {"max-pixels", "alignment48", "min48-psnr", "min48-ssim", "min48-msssim"};
 
-    const auto minor = hello.integer("minor");
+    minor_ = hello.integer("minor");
 
-    require(minor <= 4, "unsupported worker version, expected FIPC/3.0 through 3.4");
+    require(minor_ <= 4, "unsupported worker version, expected FIPC/3.0 through 3.4");
 
-    extended_ = minor >= 1;
-    independent_ = minor >= 2;
-    sequences_ = minor >= 3;
-    deferred_ = minor >= 4;
+    extended_ = minor_ >= 1;
+    sequences_ = minor_ >= 3;
+    deferred_ = minor_ >= 4;
 
     hello.check(
         "READY",
@@ -286,7 +295,7 @@ class Session {
       }
     }
 
-    protocol_ = "FIPC/3." + to_string(minor);
+    protocol_ = "FIPC/3." + to_string(minor_);
     version_ = hello.get("version");
     build_ = hello.get("build");
     worker_ =
@@ -381,7 +390,7 @@ class Session {
       plan.deferred |= deferred_ && (metric.deferred() || metric.sequence_only());
 
       // A sequence-only metric in a mixed frame request gets a single SKIP.
-      if (!metric.independent() || !independent_ || (metric.sequence_only() && (!sequence || !deferred_))) {
+      if (!metric.independent() || minor_ < 2 || (metric.sequence_only() && (!sequence || !deferred_))) {
         plan.native.push_back(name);
         continue;
       }
@@ -714,15 +723,16 @@ class Session {
 
       if (reply.op == "CAMBI") {
         reply.check("CAMBI", {"id", "libvmaf", "commit", "zimg", "depth"});
-        require(plan.active(cambi) && result.cambi.version.empty() && reply.integer("depth") == (wide ? 10u : 8u), "unexpected CAMBI input or duplicate metadata");
-        result.cambi = {reply.get("libvmaf"), reply.get("commit"), reply.get("zimg"), wide ? 10 : 8};
+        const int depth = pixvqa::depth_8_or_10(result.left.rgb_depth);
+        require(plan.active(cambi) && result.cambi.version.empty() && reply.integer("depth") == unsigned(depth), "unexpected CAMBI input or duplicate metadata");
+        result.cambi = {reply.get("libvmaf"), reply.get("commit"), reply.get("zimg"), depth};
         continue;
       }
 
       if (reply.op == "VMAF") {
         require(plan.deferred && contains(plan.native, "vmaf"), "unsolicited VMAF model");
 
-        response::vmaf(reply, result, wide);
+        response::vmaf(reply, result);
         continue;
       }
 
@@ -970,7 +980,8 @@ class Session {
   const Timeouts& timeouts_;
   Process pipe_;
   std::atomic<Stage>& stage_;
-  bool extended_{false}, independent_{false}, sequences_{false}, deferred_{false};
+  bool extended_{false}, sequences_{false}, deferred_{false};
+  uint64_t minor_{0};
   uint64_t max_side_{0}, max_bytes_{0}, max_pixels_{0}, max_frames_{0};
   std::vector<std::string> advertised_, transfers_, modes_, qcs_;
   std::map<std::string, uint64_t> min_side_, min_side48_;
@@ -1117,9 +1128,9 @@ bool Client::Job::retain(const PairView& view, const metrics::Options& options, 
   return true;
 }
 
-Client::Client(metrics::Options options, Timeouts timeouts, ModelEligibility eligible)
-    : options_(std::move(options)), timeouts_(timeouts), thread_([this, eligible] {
-        run(eligible);
+Client::Client(metrics::Options options, Timeouts timeouts, PreloadInputs inputs)
+    : options_(std::move(options)), timeouts_(timeouts), thread_([this, inputs = std::move(inputs)] {
+        run(inputs);
 
         // std::thread has no SDL thread trampoline to release the error buffer.
         SDL_CleanupTLS();
@@ -1136,10 +1147,6 @@ Client::~Client() {
 
   wake_.notify_one();
   thread_.join();
-}
-
-bool Score::frame_estimate() const {
-  return name == "vmaf" || fipc::contract(name).reply == MetricContract::Calibrated;
 }
 
 const char* Score::kind(Mode mode) const {
@@ -1166,6 +1173,30 @@ const char* Score::kind(Mode mode) const {
 const char* Score::pooling() const {
   const auto& metric = fipc::contract(name);
   return metric.reply == MetricContract::Windowed && !windows ? "sequence-regression" : metric.pooling;
+}
+
+std::string Result::effective_transfer(const Score& score) const {
+  if (!score.effective.empty()) {
+    return score.effective;
+  }
+
+  const auto& metric = fipc::contract(score.name);
+
+  // The worker can confirm the input representation before a deferred trace fails.
+  if (!score.unavailable.empty()) {
+    const bool confirmed = (metric.signal == MetricContract::Display420 && !vmaf.model.empty()) || (metric.signal == MetricContract::DisplayRgb && fipc::cvvdp_renders_pq(cvvdp_display));
+
+    if (!confirmed) {
+      return {};
+    }
+  }
+
+  return metric.effective(score.side == "right" ? right : left, cvvdp_display);
+}
+
+bool Result::experimental(const Score& score) const {
+  const auto* transfer = fipc::contract(score.name).side.experimental_transfer;
+  return transfer && score.unavailable.empty() && effective_transfer(score) == transfer;
 }
 
 const char* Result::status() const {
@@ -1308,7 +1339,7 @@ bool Client::poll(Result& result) {
   return true;
 }
 
-void Client::run(ModelEligibility eligible) {
+void Client::run(const PreloadInputs& inputs) {
   Session session(options_, timeouts_, interrupt_at_, stage_);
   bool preloading = options_.preload;
 
@@ -1358,7 +1389,7 @@ void Client::run(ModelEligibility eligible) {
       session.connect(result);
 
       if (preloading) {
-        session.preload(result, eligible);
+        session.preload(result, inputs);
       } else {
         session.score(result, std::move(first), count, next, processed_);
 

@@ -58,7 +58,7 @@ tests/test_metrics_options$(EXE): TEST_LIBS = $(LDLIBS)
 pixvqa_test_objects = src/metrics_export.o src/metrics_file.o src/version.o src/pixvqa_client.o src/pixvqa_reply.o src/pixvqa_process.o src/pixvqa_picture.o src/hdr_color.o src/metrics_options.o src/frame_metadata.o $(decoder_test_objects)
 tests/test_metrics_output$(EXE): src/metrics_output.o $(pixvqa_test_objects)
 tests/test_metrics_output$(EXE): TEST_LIBS = $(LDLIBS)
-tests/test_pixvqa_client$(EXE): $(pixvqa_test_objects)
+tests/test_pixvqa_client$(EXE): src/metrics_output.o $(pixvqa_test_objects)
 tests/test_pixvqa_client$(EXE): TEST_LIBS = $(LDLIBS)
 
 tests/benchmark_pixvqa_ipc$(EXE): tests/benchmark_pixvqa_ipc.o $(pixvqa_test_objects)
@@ -77,7 +77,7 @@ check-pixvqa-contract:
 # Compile a test-only copy of the contract. Keep synthetic metrics out of release builds.
 .PHONY: check-pixvqa-extension
 check-pixvqa-extension:
-	python3 tests/check_pixvqa_extension.py $(CXX) $(CXXFLAGS) -O0 -g0 tests/test_pixvqa_client.cpp $(pixvqa_test_objects:.o=.cpp) $(LDLIBS)
+	python3 tests/check_pixvqa_extension.py $(CXX) $(CXXFLAGS) -O0 -g0 tests/test_pixvqa_client.cpp src/metrics_output.cpp $(pixvqa_test_objects:.o=.cpp) $(LDLIBS)
 
 ifneq ($(strip $(PIXVQA_SOURCE)),)
 check-pixvqa-ipc: check-pixvqa-contract

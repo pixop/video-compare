@@ -17,6 +17,7 @@ constexpr uint64_t chipqa_min_frames = 5;
 struct MetricContract {
   enum Input { Pair, DeferredPair, PairSequence, Side, SideSequence };
   enum Scale { Similarity, Psnr, SignedPsnr, Model, Jod, Banding };
+  enum Signal { Source, SampleYuv, TemporalYuv, Display420, DisplayRgb };
 
   // Independent results follow this order in ACCEPT and at END.
   enum Reply { Scalar, Clamped, Luma, Calibrated, Windowed, Pooled };
@@ -26,6 +27,15 @@ struct MetricContract {
     const char* asset = nullptr;
     uint64_t minimum = 1;
     std::string (*error)(const Picture&) = nullptr;
+    const char* experimental_transfer = nullptr;
+  };
+
+  // A zero minor means there is no PRELOAD request for this metric.
+  struct Preload {
+    unsigned minor = 0;
+    const char* capability = nullptr;
+    const char* device = nullptr;
+    bool per_side = false;
   };
 
   const char* name;
@@ -37,6 +47,11 @@ struct MetricContract {
   Reply reply = Scalar;
   SideFields side = {};
   const char* size_key = "psnr";  // READY minimum for immediate pairs only
+
+  Signal signal = Source;
+  Preload preload = {};
+  bool frame_estimate = false;
+  const char* short_label = nullptr;
 
   // The current display-light scores need HDR. Spatial windows use SDR.
   bool supports_picture(bool hdr) const { return hdr ? reply != Windowed : reply != Clamped; }
@@ -56,6 +71,17 @@ struct MetricContract {
     return side.error ? side.error(p) : std::string{};
   }
 
+  // SCORE supplies the effective transfer for independent luma and
+  // calibrated samples. Other scores use the negotiated input domain.
+  std::string effective(const Picture& p, const std::string& display = {}) const {
+    if (reply == Clamped) return "display-light";
+    if (reply == Luma) return cambi_eotf(p);
+    if (reply == Calibrated || signal == Display420 || (signal == DisplayRgb && cvvdp_renders_pq(display)))
+      return effective_transfer(p);
+    return p.transfer;
+  }
+
+  const char* unit() const { return scale == Jod ? "JOD" : nullptr; }
   bool has_qcs_range() const { return qcs.first < qcs.second; }
   bool supports_qcs(bool windows) const { return has_qcs_range() && !pooled_only(windows); }
   bool lower_is_better() const { return scale == Banding; }
@@ -76,20 +102,24 @@ struct MetricContract {
 
 inline const auto& metric_contracts() {
   using M = MetricContract;
+  static constexpr M::Preload chip_preload{4, "chipqa-preload", "cpu", true};
   static constexpr M metrics[] = {
-      {"psnr",        M::Pair,         M::Psnr,       "mean-mse",            {30, 50},  "PSNR"},
-      {"ssim",        M::Pair,         M::Similarity, "mean",                {0.8, 1},  "SSIM",          M::Scalar, {}, "ssim"},
-      {"msssim",      M::Pair,         M::Similarity, "mean",                {0.8, 1},  "MS-SSIM",       M::Scalar, {}, "msssim"},
+      {"psnr",        M::Pair,         M::Psnr,       "mean-mse",            {30, 50},  "PSNR",          M::Scalar, {}, "psnr", M::SampleYuv},
+      {"ssim",        M::Pair,         M::Similarity, "mean",                {0.8, 1},  "SSIM",          M::Scalar, {}, "ssim", M::SampleYuv},
+      {"msssim",      M::Pair,         M::Similarity, "mean",                {0.8, 1},  "MS-SSIM",       M::Scalar, {}, "msssim", M::SampleYuv},
       {"pu21-psnr",   M::Pair,         M::SignedPsnr, "mean-mse",            {30, 50},  "PU21-PSNR",     M::Clamped},
       {"pu21-ssim",   M::Pair,         M::Similarity, "mean",                {0.8, 1},  "PU21-SSIM",     M::Clamped, {}, "ssim"},
       {"pu21-msssim", M::Pair,         M::Similarity, "mean",                {0.8, 1},  "PU21-MS-SSIM",  M::Clamped, {}, "msssim"},
-      {"cvqa-hdr-nr", M::Side,         M::Model,      "calibrated-raw-mean", {0, 10},   "CVQA-HDR-NR",   M::Calibrated, {"nr-sides", "profile", 2}},
-      {"xpsnr",       M::PairSequence, M::SignedPsnr, "pooled-distortion",   {30, 50},  "XPSNR"},
-      {"vmaf",        M::DeferredPair, M::Model,      "mean",                {70, 100}, "VMAF"},
+      {"cvqa-hdr-nr", M::Side,         M::Model,      "calibrated-raw-mean", {0, 10},   "CVQA-HDR-NR",   M::Calibrated,
+       {"nr-sides", "profile", 2}, nullptr, M::Source, {2}, true, "CVQA"},
+      {"xpsnr",       M::PairSequence, M::SignedPsnr, "pooled-distortion",   {30, 50},  "XPSNR",         M::Scalar, {}, nullptr, M::TemporalYuv},
+      {"vmaf",        M::DeferredPair, M::Model,      "mean",                {70, 100}, "VMAF",          M::Scalar, {}, nullptr, M::Display420, {}, true},
       {"cambi",       M::Side,         M::Banding,    "mean",                {},        "CAMBI",         M::Luma, {"cambi-sides", nullptr, 1, cambi_error}},
-      {"simplevqa",   M::SideSequence, M::Model,      "mean-fp32",           {1, 5},    "SimpleVQA",     M::Windowed, {"simple-sides", "backbone"}},
-      {"cvvdp",       M::DeferredPair, M::Jod,        "cvvdp-jod",           {0, 10},   "ColorVideoVDP"},
-      {"hdr-chipqa",  M::SideSequence, M::Model,      "sequence-regression", {},        "HDR-ChipQA",    M::Pooled, {"chip-sides", "scaler", chipqa_min_frames, chipqa_error}},
+      {"simplevqa",   M::SideSequence, M::Model,      "mean-fp32",           {1, 5},    "SimpleVQA",     M::Windowed,
+       {"simple-sides", "backbone"}, nullptr, M::Source, {4}},
+      {"cvvdp",       M::DeferredPair, M::Jod,        "cvvdp-jod",           {0, 10},   "ColorVideoVDP", M::Scalar, {}, nullptr, M::DisplayRgb, {4}},
+      {"hdr-chipqa",  M::SideSequence, M::Model,      "sequence-regression", {},        "HDR-ChipQA",    M::Pooled,
+       {"chip-sides", "scaler", chipqa_min_frames, chipqa_error, "hlg"}, nullptr, M::Source, chip_preload},
   };
   return metrics;
 }
@@ -147,8 +177,9 @@ inline bool matches_device(const std::string& requested, const Record& info) {
 }
 
 inline void check_model(const Record& info, const std::string& metric, const std::string& requested) {
-  const auto* asset = model_asset(metric);
-  require(matches_device(metric == "hdr-chipqa" ? "cpu" : requested, info), "unexpected learned device");
+  const auto& spec = contract(metric);
+  const auto* asset = spec.side.asset;
+  require(matches_device(spec.preload.device ? spec.preload.device : requested, info), "unexpected learned device");
   require(info.get("fallback").size() <= 80, "invalid fallback reason");
   require(valid_digest(info.get("revision"), 40), "invalid model revision");
   if (asset) require(valid_digest(info.get("checkpoint")) && valid_digest(info.get(asset)), "invalid model identifier");

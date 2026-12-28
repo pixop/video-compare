@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <sstream>
 #include "frame_metadata.h"
+#include "pixvqa/metric_inputs.hpp"
 #include "pixvqa_client.h"
 #include "string_utils.h"
 
@@ -30,13 +31,20 @@ std::string number(const Score& score) {
   const auto& metric = fipc::contract(score.name);
   const int decimals = metric.scale == fipc::MetricContract::Similarity ? 5 : metric.allows_perfect() ? 3 : 2;
 
-  return string_sprintf("%.*f", decimals, score.value);
+  auto text = string_sprintf("%.*f", decimals, score.value);
+
+  if (const auto* unit = metric.unit()) {
+    text += ' ';
+    text += unit;
+  }
+
+  return text;
 }
 
 // Protocol reasons stay in verbose output and machine-readable reports.
 std::string reason_text(const std::string& reason) {
   if (reason == "need-32-frames") {
-    return "needs 32 frames";
+    return "needs " + std::to_string(fipc::simple_window) + " frames";
   }
   if (reason == "need-eight-spatial-samples") {
     return "needs eight full intervals";
@@ -177,7 +185,7 @@ std::string issue(const Result& result, const Score& score, const Options& optio
     const auto& a = result.left.active;
     const auto& b = result.right.active;
 
-    if (pixvqa_ipc::vmaf_geometry(std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x), std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y))) {
+    if (pixvqa::vmaf_geometry(std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x), std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y))) {
       text += ". Try --metrics-options roi=full";
     }
   }
@@ -186,7 +194,7 @@ std::string issue(const Result& result, const Score& score, const Options& optio
     const auto step = result.context.rate.interval(options.cvqa_interval);
 
     if (step) {
-      text = "needs " + std::to_string(2 * step) + " frames at this sampling interval";
+      text = "needs " + std::to_string(fipc::contract(score.name).side.minimum * step) + " frames at this sampling interval";
     } else {
       text += ". Try a longer capture";
     }
@@ -197,10 +205,27 @@ std::string issue(const Result& result, const Score& score, const Options& optio
 
 std::string qcs_issue(const Result& result, const Score& score) {
   if (score.windows && result.simple.fixed && score.qcs_unavailable == "need-two-samples") {
-    return "QCS needs 64 frames";
+    return "QCS needs " + std::to_string(2 * fipc::simple_window) + " frames";
   }
 
   return "QCS " + reason_text(score.qcs_unavailable);
+}
+
+std::string transfer_note(const Result& result, const Score& score) {
+  if (result.experimental(score)) {
+    return "experimental " + to_upper_case(result.effective_transfer(score));
+  }
+
+  if (score.side.empty()) {
+    return (result.left.transfer == "hlg" || result.right.transfer == "hlg") && result.effective_transfer(score) == "pq" ? "HLG → PQ" : "";
+  }
+
+  const auto& picture = score.side == "left" ? result.left : result.right;
+  if (picture.transfer == "hlg" && result.effective_transfer(score) == "pq") {
+    return string_sprintf("HLG → PQ, %.6g nits", picture.peak);
+  }
+
+  return {};
 }
 
 void print_score(std::ostream& out, const Result& result, const Score& score, const Options& options) {
@@ -213,9 +238,9 @@ void print_score(std::ostream& out, const Result& result, const Score& score, co
     return;
   }
 
-  out << "(" << number(score) << (score.name == "cvvdp" ? " JOD)" : ")");
+  out << "(" << number(score) << ")";
 
-  if (frame && score.name == "vmaf" && options.builtin) {
+  if (frame && score.side.empty() && score.frame_estimate() && options.builtin) {
     out << " (estimate, left reference)";
   } else if (frame && score.frame_estimate()) {
     out << " (estimate)";
@@ -257,19 +282,13 @@ void print_score(std::ostream& out, const Result& result, const Score& score, co
     out << " (" << score.excluded << " skipped)";
   }
 
-  if ((score.name == "vmaf" || (score.name == "cvvdp" && result.cvvdp_display == "standard_hdr_pq")) && (result.left.transfer == "hlg" || result.right.transfer == "hlg")) {
-    out << " [HLG → PQ]";
+  const auto note = transfer_note(result, score);
+  if (!note.empty()) {
+    out << " [" << note << "]";
   }
 
   if (!score.side.empty()) {
     const auto& p = score.side == "left" ? result.left : result.right;
-
-    if (p.transfer == "hlg" && score.name == "hdr-chipqa") {
-      out << " [experimental HLG]";
-    } else if (p.transfer == "hlg") {
-      out << " [HLG → PQ, " << p.peak << " nits]";
-    }
-
     if (p.nr.str() != p.active.str()) {
       out << "  (" << p.nr.x << "," << p.nr.y << ")-(" << p.nr.x + p.nr.w - 1 << "," << p.nr.y + p.nr.h - 1 << ")";
     }
@@ -353,7 +372,7 @@ std::string summary(const Result& result, const Options& options) {
   }
 
   if (result.simple_sampling == "legacy") {
-    out << "\n  Update PixVQA for 32-frame SimpleVQA windows and QCS.";
+    out << "\n  Update PixVQA for " << fipc::simple_window << "-frame SimpleVQA windows and QCS.";
   }
 
   return out.str();
@@ -379,15 +398,22 @@ void describe(std::ostream& out, const fipc::Picture& p) {
 }
 
 void describe_model(std::ostream& out, const std::string& metric, const pixvqa_ipc::ModelInfo& model) {
-  const auto name = metric == "cvqa-hdr-nr" ? "cvqa" : metric;
+  const auto* short_label = fipc::contract(metric).short_label;
+  const auto name = short_label ? to_lower_case(short_label) : metric;
+
   out << " " << name << "-device=" << model.device;
 
-  if (model.fallback != "none") {
+  if (!model.fallback.empty() && model.fallback != "none") {
     out << " fallback=" << model.fallback;
   }
 
-  out << " " << name << "-load=" << (model.warm ? "warm" : "cold") << " revision=" << model.revision << " checkpoint=" << model.checkpoint << " " << fipc::model_asset(metric) << "=" << model.profile << " peak-rss-bytes=" << model.rss
-      << " peak-allocated-bytes=" << model.allocated << " peak-reserved-bytes=" << model.reserved;
+  out << " " << name << "-load=" << (model.warm ? "warm" : "cold") << " revision=" << model.revision;
+
+  if (const auto* asset = fipc::model_asset(metric)) {
+    out << " checkpoint=" << model.checkpoint << " " << asset << "=" << model.profile;
+  }
+
+  out << " peak-rss-bytes=" << model.rss << " peak-allocated-bytes=" << model.allocated << " peak-reserved-bytes=" << model.reserved;
 }
 
 void describe_sequence(std::ostream& out, const Result& result, const Options& options) {
@@ -477,7 +503,7 @@ void describe_consistency(std::ostream& out, const Result& result, const Score& 
   }
 
   if (score.windows && result.simple.fixed && score.qcs_unavailable == "need-two-samples") {
-    out << " (64 frames needed for QCS)";
+    out << " (" << 2 * fipc::simple_window << " frames needed for QCS)";
   }
 
   if (score.windows && score.samples.size() > 1 && score.samples.size() <= 8) {
@@ -550,36 +576,34 @@ std::string diagnostics(const Result& result, const Options& options) {
       continue;
     }
 
-    if (fipc::contract(score.name).reply == fipc::MetricContract::Clamped) {
+    const auto& metric = fipc::contract(score.name);
+    if (metric.reply == fipc::MetricContract::Clamped) {
       pu = true;
       clamp = score.clamp;
-    } else if (score.name == "xpsnr") {
+    } else if (metric.signal == fipc::MetricContract::TemporalYuv) {
       xpsnr = true;
-    } else if (score.name != "vmaf" && score.name != "cvvdp") {
+    } else if (metric.signal == fipc::MetricContract::SampleYuv) {
       sample = true;
     }
   }
 
-  if (sample) {
-    out << " converted-comparison-pixels=";
-
+  const auto conversion = [&](int depth) {
     if (result.left.rgb_depth == 8) {
       out << "rgb24->bt709-limited-420p8";
     } else {
-      out << "rgb48le->" << (result.left.hdr() ? "bt2020nc" : "bt709") << "-limited-444p16";
+      out << "rgb48le->" << (result.left.hdr() ? "bt2020nc" : "bt709") << "-limited-444p" << depth;
     }
+  };
+
+  if (sample) {
+    out << " converted-comparison-pixels=";
+    conversion(16);
   }
 
   if (xpsnr) {
     out << " xpsnr-input=";
-
-    if (result.left.rgb_depth == 8) {
-      out << "rgb24->bt709-limited-420p8";
-    } else {
-      out << "rgb48le->" << (result.left.hdr() ? "bt2020nc" : "bt709") << "-limited-444p10";
-    }
-
-    out << " xpsnr-order=" << (ctx.rate.num / ctx.rate.den < 32 ? 1 : 2);
+    conversion(pixvqa::depth_8_or_10(result.left.rgb_depth));
+    out << " xpsnr-order=" << pixvqa::xpsnr_temporal_order(pixvqa::xpsnr_integer_rate(ctx.rate.num, ctx.rate.den));
   }
 
   if (!result.cambi.version.empty()) {
@@ -622,27 +646,16 @@ std::string diagnostics(const Result& result, const Options& options) {
     out << " " << result.device;
   }
 
-  for (const auto& entry : result.models) {
-    const auto& metric = entry.first;
-    const auto& model = entry.second;
+  if (!result.cvvdp_display.empty()) {
+    out << " cvvdp-display=" << result.cvvdp_display;
 
-    if (metric == "cvvdp" || metric == "hdr-chipqa") {
-      if (metric == "cvvdp") {
-        out << " cvvdp-display=" << result.cvvdp_display;
-      }
-
-      out << " " << metric << "-device=" << model.device << " " << metric << "-revision=" << model.revision << " " << metric << "-load=" << (model.warm ? "warm" : "cold");
-
-      if (model.fallback != "none") {
-        out << " " << metric << "-fallback=" << model.fallback;
-      }
-
-      if (metric == "cvvdp" && result.cvvdp_display == "standard_hdr_pq" && (result.left.transfer == "hlg" || result.right.transfer == "hlg")) {
-        out << " cvvdp-input=HLG → PQ";
-      }
-    } else {
-      describe_model(out, metric, model);
+    if (fipc::cvvdp_renders_pq(result.cvvdp_display) && (result.left.transfer == "hlg" || result.right.transfer == "hlg")) {
+      out << " cvvdp-input=HLG → PQ";
     }
+  }
+
+  for (const auto& entry : result.models) {
+    describe_model(out, entry.first, entry.second);
   }
 
   if (sequence) {
@@ -669,7 +682,7 @@ std::string diagnostics(const Result& result, const Options& options) {
         out << score.value;
       }
 
-      if (!sequence && score.name == "vmaf") {
+      if (!sequence && score.side.empty() && score.frame_estimate()) {
         out << " (single-frame estimate)";
       }
 
@@ -686,13 +699,8 @@ std::string diagnostics(const Result& result, const Options& options) {
 
         out << (sequence ? " (pooled, " : score.frame_estimate() ? " (single-frame estimate, " : " (");
 
-        if (picture.transfer == "hlg" && score.name == "hdr-chipqa") {
-          out << "experimental HLG";
-        } else if (picture.transfer == "hlg") {
-          out << "HLG → PQ, " << picture.peak << " nits";
-        } else {
-          out << (picture.transfer == "pq" ? "PQ" : "SDR");
-        }
+        const auto note = transfer_note(result, score);
+        out << (!note.empty() ? note : picture.hdr() ? to_upper_case(picture.transfer) : "SDR");
 
         if (picture.nr.str() != picture.active.str()) {
           out << ", crop=" << picture.nr.str();
@@ -747,12 +755,7 @@ std::string preload_message(const Result& result, bool verbose) {
     } else if (verbose && !model.device.empty()) {
       out << "PixVQA preloaded";
 
-      if (metric == "cvvdp" || metric == "hdr-chipqa") {
-        out << " " << metric << "-device=" << model.device << " revision=" << model.revision;
-      } else {
-        describe_model(out, metric, model);
-      }
-
+      describe_model(out, metric, model);
       out << "\n";
     }
   }
@@ -826,15 +829,11 @@ std::string result_message(const Result& result, const Options& options) {
   // simpler selections the paired scores fit on one line by themselves.
   std::string scores;
 
-  for (const auto& score : result.scores) {
-    if (score.name == "vmaf" && score.unavailable.empty()) {
-      scores = "  VMAF " + number(score);
-    }
-  }
-
-  for (const auto& score : result.scores) {
-    if (score.name == "cvvdp" && score.unavailable.empty()) {
-      scores += "  ColorVideoVDP " + number(score) + " JOD";
+  for (const auto* name : {"vmaf", "cvvdp"}) {
+    for (const auto& score : result.scores) {
+      if (score.name == name && score.unavailable.empty()) {
+        scores += "  " + label(name) + " " + number(score);
+      }
     }
   }
 
@@ -849,13 +848,14 @@ std::string result_message(const Result& result, const Options& options) {
       scores += first ? (score.side == "left" ? "\nLeft  " : "\nRight  ") : "  |  ";
 
       if (!score.mos_method.empty()) {
-        scores += string_sprintf("CVQA est. MOS %.2f", score.estimated_mos);
+        const auto& metric = fipc::contract(score.name);
+        scores += string_sprintf("%s est. MOS %.2f", metric.short_label ? metric.short_label : metric.label, score.estimated_mos);
       } else {
         scores += label(score.name) + " " + number(score);
       }
 
-      if (score.name == "hdr-chipqa" && (score.side == "left" ? result.left : result.right).transfer == "hlg") {
-        scores += " (experimental HLG)";
+      if (result.experimental(score)) {
+        scores += " (" + transfer_note(result, score) + ")";
       }
 
       first = false;

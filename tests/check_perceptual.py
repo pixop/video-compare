@@ -123,7 +123,9 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
             assert summary["worst_index"] == np.argmin(expected)
             assert abs(summary["qcs"] - 100*np.clip((np.array(expected)-2)/8, 0, 1).mean()) < .001
             if chip:
-                assert result["models"]["hdr-chipqa"]["warm"] == (mode == "capture" or "preload=on" in settings)
+                model = result["models"]["hdr-chipqa"]
+                assert model["warm"] == (mode == "capture" or "preload=on" in settings)
+                assert model["experimental_hlg"] == ("hlg" in pair)
                 sides = {s["side"]: s for s in result["summaries"] if s["metric"] == "hdr-chipqa"}
                 assert set(sides) == {"left", "right"}
                 for side, trc in zip(("left", "right"), pair):

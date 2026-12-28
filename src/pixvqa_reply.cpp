@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <utility>
+#include "pixvqa/metric_inputs.hpp"
 #include "string_utils.h"
 
 namespace pixvqa_ipc {
@@ -134,7 +135,7 @@ ModelInfo model(const Record& reply, const std::string& metric, const std::strin
   return model;
 }
 
-void vmaf(const Record& reply, Result& result, bool wide) {
+void vmaf(const Record& reply, Result& result) {
   reply.check("VMAF", {"id", "model", "sha256", "libvmaf", "commit", "zimg", "fps-num", "fps-den", "depth", "chroma", "color-ref", "color-dist"});
 
   const auto& rate = result.context.rate;
@@ -142,14 +143,13 @@ void vmaf(const Record& reply, Result& result, bool wide) {
   require(result.vmaf.model.empty(), "duplicate VMAF model");
   require(rate.num && rate.den && rate.num == reply.integer("fps-num", INT32_MAX) && rate.den == reply.integer("fps-den", INT32_MAX), "wrong VMAF cadence");
 
-  const bool hdr = result.left.hdr();
-  const auto color = hdr ? "limited:bt2020:pq:bt2020nc" : "unset";
+  const auto color = result.left.hdr() ? pixvqa::vmaf_hdr_color : "unset";
 
   // Model selection and digest verification belong to the worker. Keep the
   // reported identity for diagnostics and exports across model revisions.
   VmafInfo m{reply.get("model"), reply.get("sha256"), reply.get("libvmaf"), reply.get("commit"), reply.get("zimg"), reply.get("color-ref"), reply.get("color-dist"), int(reply.integer("depth", 16))};
   require(m.model != "none" && fipc::valid_digest(m.sha256), "wrong VMAF model");
-  require(m.color_ref == color && m.color_dist == color && m.depth == (wide ? 10 : 8) && reply.get("chroma") == "420", "wrong VMAF input representation");
+  require(m.color_ref == color && m.color_dist == color && m.depth == pixvqa::depth_8_or_10(result.left.rgb_depth) && reply.get("chroma") == "420", "wrong VMAF input representation");
 
   result.vmaf = std::move(m);
 }
@@ -173,6 +173,13 @@ Score sample(const Record& reply, Result& result, const std::string& side) {
 
   read_value(reply, score, metric);
 
+  if (metric.reply == MetricContract::Luma || metric.reply == MetricContract::Calibrated) {
+    score.effective = reply.get("effective");
+    if (reply.get("source") != picture.transfer || score.effective != metric.effective(picture)) {
+      throw std::runtime_error(std::string("invalid ") + metric.label + " transfer");
+    }
+  }
+
   switch (metric.reply) {
     case MetricContract::Scalar:
     case MetricContract::Windowed:
@@ -186,14 +193,11 @@ Score sample(const Record& reply, Result& result, const std::string& side) {
 
     case MetricContract::Luma:
       reply.check("SCORE", {"id", "index", "metric", "side", "source", "effective", "value"});
-      score.effective = reply.get("effective");
-      require(reply.get("source") == picture.transfer && score.effective == fipc::cambi_eotf(picture), "invalid CAMBI transfer");
       break;
 
     case MetricContract::Calibrated:
       reply.check("SCORE", {"id", "index", "metric", "side", "kind", "source", "effective", "raw", "value", "rss", "allocated", "reserved"});
-      score.effective = reply.get("effective");
-      require(reply.get("kind") == (result.context.mode == Mode::Frame ? "single-frame" : "sample") && reply.get("source") == picture.transfer && score.effective == fipc::effective_transfer(picture), "wrong estimate type or transfer");
+      require(reply.get("kind") == (result.context.mode == Mode::Frame ? "single-frame" : "sample"), "wrong estimate type");
       score.raw = parse_strict_double(reply.get("raw"));
 
       memory(reply, result.models.at(score.name));

@@ -854,9 +854,11 @@ playback is faster than processing.
 ### Protocol compatibility
 
 PixVQA maintains the protocol in `docs/FRAME_IPC.md` and the metric
-table in `include/pixvqa/fipc_sequence.hpp`. For a new metric that uses
-an existing input and reply layout, copy the updated header into
-`third_party/pixvqa/` and rebuild. The table supplies the names in
+table in `include/pixvqa/fipc_sequence.hpp`. It defines how to interpret
+scores, transfers and preload requirements. The shared input rules are
+in `metric_inputs.hpp`. For a new metric that uses an existing input
+and reply layout, copy the updated headers into `third_party/pixvqa/`
+and rebuild. The table supplies the names in
 `--metrics help` and `all`. The worker advertises its available subset
 in `READY`. The `auto` and `nr` presets stay explicit in video-compare.
 

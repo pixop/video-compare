@@ -526,7 +526,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
             {"zimg", m.zimg},
             {"depth", m.depth},
             {"range", "limited"},
-            {"lower_is_better", true},
+            {"lower_is_better", fipc::contract("cambi").lower_is_better()},
         },
         "model");
   }
@@ -558,7 +558,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
     const auto& m = entry.second;
 
     if (metric == "cvvdp") {
-      const bool pq = r.cvvdp_display == "standard_hdr_pq";
+      const bool pq = fipc::cvvdp_renders_pq(r.cvvdp_display);
 
       out.metadata(
           metric,
@@ -573,7 +573,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
           },
           "model");
     } else if (metric == "hdr-chipqa") {
-      const bool hlg = std::any_of(r.scores.begin(), r.scores.end(), [&](const Score& score) { return score.name == metric && score.unavailable.empty() && (score.side == "left" ? r.left : r.right).transfer == "hlg"; });
+      const bool hlg = std::any_of(r.scores.begin(), r.scores.end(), [&](const Score& score) { return score.name == metric && r.experimental(score); });
 
       out.metadata(
           metric,
@@ -596,30 +596,6 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
 
 const char* value_status(bool perfect, const string& reason) {
   return !reason.empty() ? "unavailable" : perfect ? "positive-infinity" : "ok";
-}
-
-Value effective_transfer(const Result& r, const Score& s) {
-  if (!s.effective.empty()) {
-    return s.effective;
-  }
-
-  if (s.name == "cvvdp" && r.cvvdp_display == "standard_hdr_pq") {
-    return "pq";
-  }
-
-  if (s.name == "vmaf" && !r.vmaf.model.empty()) {
-    return fipc::effective_transfer(r.left);
-  }
-
-  if (!s.unavailable.empty()) {
-    return {};
-  }
-
-  if (fipc::contract(s.name).reply == fipc::MetricContract::Clamped) {
-    return "display-light";
-  }
-
-  return s.side == "right" ? r.right.transfer : r.left.transfer;
 }
 
 Fields summary(const Result& r, const Options& o, const Score& s) {
@@ -660,7 +636,7 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
       {"mos_reason", optional(s.mos_unavailable)},
 
       {"device", evaluated ? optional(device) : Value{}},
-      {"effective_transfer", effective_transfer(r, s)},
+      {"effective_transfer", optional(r.effective_transfer(s))},
       {"pooling", sequence ? Value(s.pooling()) : Value{}},
       {"samples", pooled_only ? Value{} : Value(s.samples.size())},
       {"excluded", pooled_only ? Value{} : Value(s.excluded)},
@@ -688,6 +664,7 @@ void samples(Report& out, const Result& r, const Score& s) {
   // Retain original indices for sparse midpoints, failed estimates and
   // delayed motion scores. Failures do not count as numerical samples.
   const bool calibrated = fipc::contract(s.name).reply == fipc::MetricContract::Calibrated;
+  const auto transfer = optional(r.effective_transfer(s));
   auto good = s.samples.begin();
   auto bad = s.failures.begin();
 
@@ -708,7 +685,7 @@ void samples(Report& out, const Result& r, const Score& s) {
             {"reason", optional(reason)},
             {"value", valid && !good->perfect ? Value(good->value) : Value{}},
             {"raw", valid && calibrated ? Value(good->raw) : Value{}},
-            {"effective_transfer", effective_transfer(r, s)},
+            {"effective_transfer", transfer},
         });
 
     out.row("sample", row);

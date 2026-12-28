@@ -11,7 +11,7 @@ from check_metrics_exports import read_pair
 
 ROWS = """
       {"probe-frame", M::Pair,         M::Model, "mean", {0, 10}, "Frame"},
-      {"probe-late",  M::PairSequence, M::Model, "mean", {0, 10}, "Late"},
+      {"probe-late",  M::PairSequence, M::Jod,   "mean", {0, 10}, "Late"},
       {"probe-side",  M::Side,         M::Model, "mean", {0, 10}, "Side", M::Scalar, {"probe-sides"}},
       {"probe-pool",  M::SideSequence, M::Model, "sequence-regression", {}, "Pool", M::Pooled, {"pool-sides", "scaler", 2}},
 """

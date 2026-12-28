@@ -136,9 +136,11 @@ worst sample. This is the minimum except for CAMBI.
   the model's temporal pooling. Use the summary for the video score.
 * HDR-ChipQA has `kind=pooled-only` and `pooling=sequence-regression`.
   It supplies one unbounded score for each accepted side, with no sample
-  rows, minimum or QCS.
+  rows, minimum or QCS. `models.hdr-chipqa.experimental_hlg` is true if
+  at least one successful score used HLG. Check `effective_transfer`
+  on each summary to identify the side.
 * CVQA reports `kind=sampled`. `cvqa_step` and `cvqa_spacing_s` describe
-  the actual cadence. `cvqa_intervals` counts complete intervals and
+  the planned cadence. `cvqa_intervals` counts complete intervals and
   `cvqa_tail_frames` the unused tail. At 30 fps and `cvqa-interval=0.25`,
   indices are 4, 12, 20 and so on. The pooled `value` is calibrated once
   from the mean `raw` prediction. QCS uses the calibrated `value` of each
@@ -166,6 +168,10 @@ match successful summaries by `export_id` and visual `side`. Read
 `estimated_mos` from `cvqa-hdr-nr` and `value` from `simplevqa`.
 Both are model predictions with different scales and training.
 Keep using CVQA's original `value` for its QCS and quality thresholds.
+
+The job can include the planned sampling schedule even if the worker
+skipped a metric. Read each summary's `status` and `samples` to see
+which measurements succeeded.
 
 For SimpleVQA read `job.simplevqa_sampling` and `job.simplevqa_step`.
 The default `fixed` mode uses steps of 32 frames at any rate.

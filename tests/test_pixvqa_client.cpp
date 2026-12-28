@@ -17,6 +17,7 @@ extern "C" {
 #include "frame_metadata.h"
 #include "metrics_export.h"
 #include "metrics_history.h"
+#include "metrics_output.h"
 #include "pixvqa/fipc.hpp"
 #include "pixvqa_client.h"
 #include "video_frame_buffer_pool.h"
@@ -577,6 +578,19 @@ int worker() {
 
   if (sv) {
     return simple_worker(mode);
+  }
+
+  if (mode == "vm-preload") {
+    for (;;) {
+      const auto request = fipc::parse(line());
+
+      if (request.op == "QUIT") {
+        return 0;
+      }
+
+      expect(request.op == "PRELOAD", "unexpected command during preload");
+      emit("FIPC/3 SKIP id=0 metric=" + request.get("metric") + " reason=missing-runtime");
+    }
   }
 
   if (mode == "vm-chip" || mode == "vm-chip-old") {
@@ -1728,6 +1742,20 @@ void export_case(const string& path, const string& name) {
   expect(result.export_error.empty(), result.export_error);
   expect(result.files.size() == (format == "off" ? 0u : single ? 1u : 2u), "wrong report count");
 
+  if (name == "extension") {
+    // Exercise presentation independently of the RGB24 wire fixture.
+    result.left.transfer = result.right.transfer = "hlg";
+    const auto report = metrics::console_report(result, options, false);
+    expect(report.find("HLG → PQ") == string::npos, "invented a transfer conversion");
+    expect(report.find("Late(6.00 JOD)") != string::npos, "missing score unit");
+    expect(metrics::console_report(result, options, true).find("converted-comparison-pixels") == string::npos, "assumed YUV input");
+
+    auto& score = result.scores.at(2);
+    score.mos_method = "anchor";
+    score.estimated_mos = 3.75;
+    expect(metrics::result_message(result, options).find("Side est. MOS 3.75") != string::npos, "wrong MOS label");
+  }
+
   if (manual) {
     // Let the harness interrupt or race the publisher after both closes.
     options.export_format = metrics::Export::Both;
@@ -1755,11 +1783,31 @@ void check_discovery() {
   expect(SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "PATH", saved.c_str(), true), "cannot restore test PATH");
 }
 
+void check_preload_inputs(const string& path) {
+  scenario("vm-preload");
+
+  const fipc::Rect area{0, 0, 320, 180};
+  const PreloadInputs inputs{
+      {area, area, "hlg", "bt2020", "bt2020nc", "limited", "full", 10, 16},
+      {area, area, "bt709", "bt709", "bt709", "limited", "full", 8, 16},
+  };
+
+  for (const string sides : {"left", "right", "both"}) {
+    const auto options = metrics::parse({"cvqa-hdr-nr,simplevqa"}, {"preload=on:nr-sides=" + sides}, {}, {path});
+    Client client(options, {}, inputs);
+    const auto result = wait_result(client);
+
+    expect(result.error.empty() && result.has_model("cvqa-hdr-nr"), "missing CVQA preload");
+    expect(result.has_model("simplevqa") == (sides != "left"), "wrong SimpleVQA preload for " + sides);
+  }
+}
+
 void check_fake(const string& path) {
   const Timeouts deadlines{milliseconds(750), milliseconds(500), milliseconds(500)};
   const auto options = metrics::parse({"psnr"}, {}, {}, {path});
 
   check_discovery();
+  check_preload_inputs(path);
   check_sequence(path, false);
   check_learned(path);
   check_vmaf(path, false);

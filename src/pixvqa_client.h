@@ -21,9 +21,9 @@ struct AVFrame;
 
 namespace pixvqa_ipc {
 
-// Startup hints only. Every job negotiates its own actual input domains.
-struct ModelEligibility {
-  bool cvqa{true}, simple{true}, hdr{false};
+// Only used for preloading. Each job negotiates its own pictures and crops.
+struct PreloadInputs {
+  fipc::Picture left, right;
 };
 
 struct Timeouts {
@@ -106,7 +106,8 @@ struct Score {
 
   bool supports_qcs() const { return fipc::supports_qcs(name, windows); }
 
-  bool frame_estimate() const;
+  bool frame_estimate() const { return fipc::contract(name).frame_estimate; }
+
   const char* kind(Mode mode) const;
   const char* pooling() const;
 };
@@ -164,12 +165,14 @@ struct Result {
 
   bool has_model(const std::string& metric) const { return models.count(metric) != 0; }
 
+  std::string effective_transfer(const Score& score) const;
+  bool experimental(const Score& score) const;
   const char* status() const;
 };
 
 class Client {
  public:
-  explicit Client(metrics::Options options, Timeouts timeouts = {}, ModelEligibility eligible = {});
+  explicit Client(metrics::Options options, Timeouts timeouts = {}, PreloadInputs inputs = {});
   ~Client();
   Client(const Client&) = delete;
   Client& operator=(const Client&) = delete;
@@ -199,7 +202,7 @@ class Client {
  private:
   struct Job;
   bool start(const std::vector<PairView>& pairs, FrameContext context, Error& error);
-  void run(ModelEligibility eligible);
+  void run(const PreloadInputs& inputs);
 
   const metrics::Options options_;
   const Timeouts timeouts_;

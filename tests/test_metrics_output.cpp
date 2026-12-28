@@ -63,6 +63,7 @@ void sequence() {
 
   Score cvqa{"cvqa-hdr-nr", 8.89};
   cvqa.side = "left";
+  cvqa.effective = "pq";
   cvqa.mos_method = "anchor";
   cvqa.mos_height = 1080;
   cvqa.estimated_mos = 3.78;
@@ -80,6 +81,7 @@ void sequence() {
   result.left.peak = 1000;
 
   const auto text = metrics::console_report(result, options, false);
+  contains(metrics::result_message(result, options), "Left  CVQA est. MOS 3.78");
   contains(text, "64 frames (2.56 s)");
   contains(text, "VMAF(98.34), QCS(94.6%)");
   contains(text, "Left   CVQA-HDR-NR(8.89), est. MOS(3.78), QCS(86.0%) [HLG → PQ, 1000 nits]");
@@ -130,6 +132,12 @@ void perceptual() {
   result.cvvdp_display = "standard_hdr_pq";
   contains(metrics::console_report(result, options, false), "HLG → PQ");
 
+  // A deferred trace can fail after the worker confirmed the input transfer.
+  result.scores.front().unavailable = "irregular-cadence";
+  expect(result.effective_transfer(result.scores.front()) == "pq", "lost confirmed display on failed trace");
+  result.cvvdp_display.clear();
+  expect(result.effective_transfer(result.scores.front()).empty(), "inferred display for skipped metric");
+
   result.context.mode = Mode::Capture;
   result.timeline.resize(6);
   result.scores = {{"hdr-chipqa", 115.838}};
@@ -139,6 +147,11 @@ void perceptual() {
   contains(pooled, "HDR-ChipQA(115.84) [experimental HLG]");
   contains(metrics::result_message(result, options), "experimental HLG");
   expect(pooled.find("QCS") == std::string::npos, "no artificial HDR-ChipQA samples");
+
+  result.scores.front().side = "right";
+  result.right.transfer = "pq";
+  expect(metrics::result_message(result, options).find("experimental") == std::string::npos, "experimental status leaked across sides");
+  expect(metrics::console_report(result, options, true).find("experimental") == std::string::npos, "wrong transfer in diagnostics");
 
   result.models["hdr-chipqa"].device = "cpu";
   result.models["hdr-chipqa"].warm = true;

@@ -5,6 +5,7 @@ import sys
 
 def shared_files(root, headers):
     files = {path.name: path for path in (root / headers).glob("fipc*.hpp")}
+    files["metric_inputs.hpp"] = root / headers / "metric_inputs.hpp"
     tests = root / "tests"
     files.update({path.name: path for path in (tests / "fixtures").glob("fipc*.golden")})
     files["hlg_pq.tsv"] = tests / "fixtures/hlg_pq.tsv"

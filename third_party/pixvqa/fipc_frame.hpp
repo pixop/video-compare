@@ -113,6 +113,8 @@ inline bool pu21(const std::string& metric) {
   return metric == "pu21-psnr" || metric == "pu21-ssim" || metric == "pu21-msssim";
 }
 
+inline bool cvvdp_renders_pq(const std::string& display) { return display == "standard_hdr_pq"; }
+
 // The standard HLG display defines its own peak and gamma. For custom
 // renderings, and for mixed HLG/PQ inputs, use a common PQ display instead.
 inline std::string cvvdp_display(const Picture& a, const Picture& b, const std::string& requested) {
@@ -126,7 +128,7 @@ inline std::string cvvdp_display(const Picture& a, const Picture& b, const std::
   };
   if (native_hlg(a) && native_hlg(b) && (requested == "auto" || requested == "standard_hdr_hlg"))
     return "standard_hdr_hlg";
-  return requested == "auto" || requested == "standard_hdr_pq" ? "standard_hdr_pq" : "";
+  return requested == "auto" || cvvdp_renders_pq(requested) ? "standard_hdr_pq" : "";
 }
 
 // Applies after the worker has checked the individual pictures.
