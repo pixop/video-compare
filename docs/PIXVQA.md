@@ -6,10 +6,15 @@ or score each video independently without a reference.
 
 ## Get started
 
-Install [PixVQA](https://github.com/pixop/pixvqa) separately. Use a build with
-[frame worker support](PIXVQA_IPC.md#current-scope) and put `pixvqa` on your `PATH`, or pass the path to the
-executable with `--pixvqa /path/to/pixvqa`. Enable the optional models you need
-when installing PixVQA. All four Python models can run on CPU.
+Install [PixVQA](https://github.com/pixop/pixvqa) separately. Use the
+standalone worker or a [compatible full build](PIXVQA_IPC.md#current-scope).
+When extracting a worker archive, keep `bin` and `share` together.
+Add `bin` to `PATH` or pass `--pixvqa /path/to/bin/pixvqa`.
+Packages marked `no-vmaf` omit VMAF and CAMBI.
+
+Install [learned models](PIXVQA_IPC.md#no-reference-estimates) separately.
+All four can run on CPU. To use an existing installation, point
+`PIXVQA_LEARNED_CONFIG` at its `learned_metrics.local.toml`.
 
 Try an SDR pair first. This example needs no learned models.
 

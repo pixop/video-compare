@@ -87,6 +87,11 @@ bench-pixvqa-cvqa: tests/benchmark_pixvqa_ipc$(EXE)
 	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to a PixVQA executable with CVQA configured"; exit 1; }
 	./tests/benchmark_pixvqa_ipc$(EXE) "$(PIXVQA_BIN)" --nr
 
+.PHONY: bench-pixvqa-vmaf
+bench-pixvqa-vmaf: tests/benchmark_pixvqa_ipc$(EXE)
+	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to a PixVQA executable with pinned libvmaf"; exit 1; }
+	./tests/benchmark_pixvqa_ipc$(EXE) "$(PIXVQA_BIN)" --vmaf
+
 .PHONY: check-pixvqa-cvqa
 check-pixvqa-cvqa: $(integration_bin) tests/test_hdr_preview_display$(EXE)
 	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to a PixVQA executable with CVQA configured"; exit 1; }
@@ -117,6 +122,10 @@ check-pixvqa-exports check-pixvqa-exports-uhd: $(integration_bin)
 	PIXVQA_BIN="$(PIXVQA_BIN)" python3 tests/check_metrics_exports.py --playback $<
 
 PIXVQA_TEST_PYTHON ?= python3
+.PHONY: qualify-pixvqa
+qualify-pixvqa: $(integration_bin) check-pixvqa-ipc
+	PIXVQA_BIN="$(PIXVQA_BIN)" "$(PIXVQA_TEST_PYTHON)" tests/qualify_pixvqa.py $< $(PIXVQA_TEST_ARGS)
+
 .PHONY: check-pixvqa-cambi
 check-pixvqa-cambi: $(integration_bin)
 	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to PixVQA with libvmaf"; exit 1; }

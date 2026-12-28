@@ -51,6 +51,7 @@ licenses/FFMPEG-SOURCE.txt
 *.py
 !/tests/check_metrics_exports.py
 !/tests/check_cambi.py
+!/tests/qualify_pixvqa.py
 !/tests/hdr_metrics.py
 !/tests/check_perceptual.py
 !/tests/check_pixvqa_contract.py

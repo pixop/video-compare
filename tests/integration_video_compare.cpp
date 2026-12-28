@@ -46,6 +46,9 @@ static bool saw_mos_comparison = false;
 // Read the actual right-hand image immediately before SDL presents the HStack.
 static bool capture_pictures = false;
 static std::vector<int> pictures;
+// Optional timing for the qualification harness on the SDL dummy renderer.
+static std::atomic<bool> time_presentations{false};
+static std::vector<Uint64> presentations;
 extern "C" bool __real_SDL_RenderPresent(SDL_Renderer*);
 extern "C" bool __wrap_SDL_RenderPresent(SDL_Renderer* renderer) {
   if (capture_pictures) {
@@ -71,6 +74,7 @@ extern "C" bool __wrap_SDL_RenderPresent(SDL_Renderer* renderer) {
       pictures.push_back(number);
     }
   }
+  if (time_presentations.load()) presentations.push_back(SDL_GetTicksNS());
   return __real_SDL_RenderPresent(renderer);
 }
 
@@ -151,6 +155,7 @@ enum class Scenario {
   HdrSequenceMetrics,
   HdrVmaf,
   HdrPerceptual,
+  MetricWindow,
   SimpleVqa,
   EventInjection,
   HighDpiInput,
@@ -280,6 +285,8 @@ const char* scenario_name(const Scenario scenario) {
       return "hdr-frame-metrics";
     case Scenario::HdrSequenceMetrics:
       return "hdr-sequence-metrics";
+    case Scenario::MetricWindow:
+      return "metrics-window";
     case Scenario::HdrPerceptual:
       return "hdr-perceptual";
     case Scenario::HdrVmaf:
@@ -384,7 +391,16 @@ bool vmaf_uhd() {
   return value && *value;
 }
 
+// The release suite compares M, Ctrl+M and Alt+M on a known timeline.
+int metric_window_size() {
+  const char* text = std::getenv("PIXVQA_TEST_BUFFER");
+  const int count = text ? std::stoi(text) : 50;
+  if (count < 2 || count > 300) throw std::runtime_error("Invalid qualification buffer size");
+  return count;
+}
+
 int watchdog_ticks_for(const Scenario scenario) {
+  if (scenario == Scenario::MetricWindow) return 12000;
   if (scenario == Scenario::HdrSequenceMetrics) return std::getenv("PIXVQA_TEST_CVQA") ? 1550 : 160;
   if (scenario == Scenario::SimpleVqa || scenario == Scenario::HdrPerceptual) return 2100;
   if (scenario == Scenario::HdrVmaf) return std::getenv("PIXVQA_TEST_CVQA") ? 1900 : 600;
@@ -1220,7 +1236,8 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   // immediately after this thread is launched; wait for first frames.
   sleep_ms(1000);
 
-  if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual || scenario == Scenario::SimpleVqa) {
+  const bool qualify = scenario == Scenario::MetricWindow;
+  if (qualify || scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual || scenario == Scenario::SimpleVqa) {
     auto browse = [](int offset) {
       for (int i = 0; i < std::abs(offset); ++i) {
         if (offset > 0) push_keydown(SDLK_A, SDL_SCANCODE_A, 0);
@@ -1228,34 +1245,71 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       }
       sleep_ms(150);
     };
-    const auto wait_for = [&](const char* text) {
+    const bool live = std::getenv("PIXVQA_TEST_LIVE") != nullptr;
+    const auto wait_for = [&](const char* text, size_t since = 0) {
       for (int i = 0; i < watchdog_ticks * 5 && !finished.load() && !watchdog_fired.load(); ++i) {
-        if (capture.snapshot().find(text) != std::string::npos) return;
+        const auto output = capture.snapshot();
+        if (output.find(text, since) != std::string::npos) return;
+        if (qualify && !live && output.find("Capture paused") != std::string::npos) {
+          std::fprintf(stderr, "FAIL capture needs frames outside the test buffer\n");
+          push_quit();
+          return;
+        }
         sleep_ms(20);
       }
     };
-    if (scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual || scenario == Scenario::SimpleVqa) {
+    if (qualify || scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual || scenario == Scenario::SimpleVqa) {
       // Freeze the loop on its oldest frame. Both requests must see
       // the same window and M must use a separate flush for VMAF.
       const bool simple = scenario == Scenario::SimpleVqa;
-      sleep_ms(simple ? 4500 : vmaf_uhd() ? 4000 : 1500);
+      const int frames = qualify ? metric_window_size() : simple ? 64 : 6;
+      sleep_ms(qualify ? 2500 + 45 * frames : simple ? 4500 : vmaf_uhd() ? 4000 : 1500);
       push_keydown(SDLK_COMMA, SDL_SCANCODE_COMMA, 0);
       sleep_ms(120);
       push_keydown(SDLK_COMMA, SDL_SCANCODE_COMMA, 0);
       sleep_ms(120);
-      browse(simple ? 66 : 8);
+      browse(frames + 2);
+      auto start = SDL_GetTicks();
+      const auto elapsed = [&](const char* mode) {
+        const auto now = SDL_GetTicks();
+        if (qualify) std::fprintf(stderr, "metrics-window %s %" PRIu64 " ms\n", mode, static_cast<uint64_t>(now - start));
+        start = now;
+      };
       if (!simple) {
         push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
         wait_for("PixVQA #1 ");
+        elapsed("frame");
       }
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_CTRL);
       wait_for(simple ? "PixVQA #1 " : "PixVQA #2 ");
-      push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
-      if (scenario == Scenario::HdrPerceptual && std::getenv("PIXVQA_TEST_LIVE")) {
+      elapsed("buffer");
+      const bool restart = qualify && std::getenv("PIXVQA_TEST_RESTART");
+      if (restart) {
+        // Interrupt a partial capture by swapping sides, then restore them.
+        // The next capture must contain only the new request's samples.
+        push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
         wait_for("Capture paused");
+        push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
+        wait_for("Capture cancelled. The comparison changed.");
+        sleep_ms(500);
+        push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
+        sleep_ms(300);
+        start = SDL_GetTicks();
+      }
+      const auto since = capture.snapshot().size();
+#ifdef TEST_WRAP_SEEK
+      time_presentations.store(qualify);
+#endif
+      push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
+      if ((qualify || scenario == Scenario::HdrPerceptual) && live) {
+        wait_for("Capture paused", since);
         push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
       }
-      wait_for(simple ? "PixVQA #2 " : "PixVQA #3 ");
+      wait_for(simple ? "PixVQA #2 " : restart ? "PixVQA #4 " : "PixVQA #3 ");
+#ifdef TEST_WRAP_SEEK
+      time_presentations.store(false);
+#endif
+      elapsed("capture");
     } else {
       // Stream from the oldest displayed position. Already buffered
       // successors alone cannot fill 1.6 s. Wait for forward playback.
@@ -2031,6 +2085,21 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     config.auto_loop_mode = Display::Loop::ForwardOnly;
     config.metrics = metrics::parse({"vmaf,nr"}, {"duration=2.56:cvqa-interval=0.25:threads=4:roi=full"},
                                     {"simplevqa=3:4"}, {worker});
+  } else if (scenario == Scenario::MetricWindow) {
+    const auto* worker = std::getenv("PIXVQA_BIN");
+    const auto* selection = std::getenv("PIXVQA_TEST_METRICS");
+    const auto* settings = std::getenv("PIXVQA_TEST_SETTINGS");
+    if (!worker || !selection || !settings) throw std::runtime_error("Use tests/qualify_pixvqa.py");
+    config.verbose = true;
+    config.frame_buffer_size = metric_window_size();
+    config.auto_loop_mode = Display::Loop::ForwardOnly;
+    if (std::getenv("PIXVQA_TEST_HDR")) {
+      config.native_hdr = config.use_10_bpc = true;
+      config.hdr_output.mode = hdr_output::Mode::Sdr;
+      if (std::getenv("PIXVQA_TEST_EXPOSURE")) config.hdr_output.exposure_ev = 2;
+      config.left.tone_mapping_mode = config.right_videos.front().tone_mapping_mode = ToneMapping::Off;
+    }
+    config.metrics = metrics::parse({selection}, {settings}, {}, {worker});
   } else if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual) {
     const auto* worker = std::getenv("PIXVQA_BIN");
     if (!worker) throw std::runtime_error("HDR sequence requires PIXVQA_BIN");
@@ -2267,7 +2336,16 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   }
 
   const std::string output = integration_stdout.snapshot();
-  std::cout << output;
+  std::cout << output << std::flush;
+#ifdef TEST_WRAP_SEEK
+  if (scenario == Scenario::MetricWindow && presentations.size() > 1) {
+    std::vector<Uint64> intervals;
+    for (size_t i = 1; i < presentations.size(); ++i) intervals.push_back(presentations[i] - presentations[i - 1]);
+    std::sort(intervals.begin(), intervals.end());
+    std::fprintf(stderr, "metrics-window present %zu intervals, p95 %.3f ms\n", intervals.size(),
+                 intervals[(95 * intervals.size() + 99) / 100 - 1] / 1e6);
+  }
+#endif
 
   if (scenario == Scenario::SimpleVqa) {
     for (const char* token : {"mode=buffer pairs=64 ", "mode=capture pairs=64 ", "simplevqa-sampling=fixed",
@@ -3600,6 +3678,7 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s frame-metrics LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s hdr-frame-metrics HLG PQ\n", argv0);
   std::fprintf(stderr, "  %s hdr-sequence-metrics HLG PQ\n", argv0);
+  std::fprintf(stderr, "  %s metrics-window REF TEST\n", argv0);
   std::fprintf(stderr, "  %s hdr-perceptual REF TEST\n", argv0);
   std::fprintf(stderr, "  %s hdr-vmaf REF TEST\n", argv0);
   std::fprintf(stderr, "  %s simplevqa REF TEST\n", argv0);
@@ -3666,6 +3745,9 @@ int main(int argc, char** argv) {
     }
     if (name == "simplevqa" && files.size() == 2) {
       return run_scenario(Scenario::SimpleVqa, files);
+    }
+    if (name == "metrics-window" && files.size() == 2) {
+      return run_scenario(Scenario::MetricWindow, files);
     }
     if (name == "hdr-perceptual" && files.size() == 2) {
       return run_scenario(Scenario::HdrPerceptual, files);

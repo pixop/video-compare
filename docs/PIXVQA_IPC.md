@@ -593,6 +593,7 @@ make check-pixvqa-cambi PIXVQA_BIN=/path/to/pixvqa VMAF_CLI=/path/to/vmaf
 make check-pixvqa-vmaf PIXVQA_BIN=/path/to/pixvqa
 make check-pixvqa-vmaf-uhd PIXVQA_BIN=/path/to/pixvqa
 make bench-pixvqa-ipc PIXVQA_BIN=/path/to/pixvqa
+make bench-pixvqa-vmaf PIXVQA_BIN=/path/to/pixvqa
 # With the pinned CVQA model and Python environment installed
 make check-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
 make bench-pixvqa-cvqa PIXVQA_BIN=/path/to/pixvqa
@@ -677,6 +678,12 @@ absolute difference from the pinned libvmaf CLI's rounded JSON was below
 0.0000005. These checks cover comparison pixels before display mapping
 and leave physical HDR output untested.
 
+File scores can differ when a player decodes YUV into RGB and the worker
+reconstructs 4:2:0. In a six-frame 2160p PQ Meridian check, the mean
+VMAF score shifted by 0.091 points after this round trip. The worker and
+libvmaf agreed within 0.000001 on independently reconstructed samples
+for both Meridian and a 2160p HLG5 excerpt.
+
 The playback checks also drive **Alt+M** and **Ctrl+M** with lossless
 HLG and PQ fixtures. The 50-frame HLG input alternates two gray levels
 only at the six scheduled midpoints and is black elsewhere. The CVQA
@@ -686,25 +693,68 @@ the HLG result is about 78.8354% QCS and the pooled score is about
 7.78864. This distinguishes averaging calibrated samples from applying
 the calibration to the raw mean.
 
-The benchmark separates pipe throughput from real CPU scoring on
-preallocated synthetic frames. A cold request includes process startup.
-Each warm mean covers 20 requests, including IPC and scoring. The HDR
-input is a pair of unequal, colored HLG and PQ ramps. These measurements
-from one Linux x86-64 i7-13700K host with SDL 3.4.20 and automatic worker
-thread selection exclude decode and rendering.
+### Qualifying an installed worker
 
-| Work | 1920 × 1080 warm mean | 3840 × 2160 warm mean |
+Point the test suite at the extracted executable. Use Python 3 and FFmpeg
+with 10-bit libx264. Install `psutil` to sample host memory and check for
+worker processes after shutdown. The smoke suite needs VMAF and CAMBI.
+The other suites also need CVQA-HDR-NR and SimpleVQA.
+
+```sh
+export PIXVQA_BIN="/path/to/bin/pixvqa"
+make qualify-pixvqa
+make qualify-pixvqa PIXVQA_TEST_ARGS="--suite release --device cpu --output /tmp/qa-cpu"
+make qualify-pixvqa PIXVQA_TEST_ARGS="--suite benchmark --device cuda --output /tmp/qa-cuda"
+```
+
+Each run creates a new directory and prints its path. Keep `results.json`,
+the player logs and both report formats together. Add `--case live` to
+run just the ten-second capture with a 50-frame buffer. The optional
+`PIXVQA_EXPORT_VERIFIER` above records worker replies except during the
+restart test, which connects directly to the worker.
+
+* `smoke` checks all three shortcuts on SDR, PQ and mixed HLG/PQ inputs.
+  It also checks preview exposure and missing learned models.
+* `release` adds 1080p30 clips with a known quality drop, a cancelled
+  capture and restart, and 2160p clips at integer and fractional rates.
+  The large buffer test retains 300 pairs, about 7 GiB of HDR pixels
+  before decoder, worker and model allocations. Use a host with room for
+  the full test. Normal playback keeps the configured buffer size.
+* `benchmark` combines VMAF, CVQA at 0.25-second intervals and SimpleVQA
+  at 32, 64, 128 and 256 frames. Run one benchmark at a time. Capture
+  throughput includes report generation. SDL presentation times, where
+  available, use the test renderer.
+
+For the 300-pair SDR case, expect 300 VMAF scores, ten CVQA samples per
+side and nine fixed-step SimpleVQA predictions per side. Native sampling
+gives ten SimpleVQA predictions per side. The suite compares timestamps,
+samples and summaries including QCS. A full buffer and a timed capture
+must agree over the same interval. Validate physical HDR output separately.
+
+### Single-pair performance
+
+The standalone scalar worker ran on Ubuntu 24.04 with an i7-13700K,
+SDL 3.4.20 and automatic worker thread selection. The benchmark uses
+preallocated pictures and excludes decode and presentation. Each cell
+shows **mean / p95 in milliseconds** over 20 warm requests. The pipe test
+transfers the same volume of data to a process that acknowledges receipt. The HDR tests use
+unequal HLG and PQ ramps. VMAF includes a flush for each pair.
+
+| Work | 1920 × 1080 | 3840 × 2160 |
 |---|---:|---:|
-| Pipe only, RGB24 | 2.4 ms | 11.1 ms |
-| Pipe only, RGB48 | 4.9 ms | 22.0 ms |
-| RGB24 and PSNR | 16.2 ms | 65.4 ms |
-| RGB24 and all three sample scores | 47.7 ms | 196.4 ms |
-| RGB48 and PU21-PSNR | 103.6 ms | 407.2 ms |
-| RGB48 and all three PU21 scores | 142.8 ms | 533.9 ms |
+| Pipe only, RGB24 | 2.3 / 2.9 | 11.4 / 12.9 |
+| Pipe only, RGB48 | 5.4 / 5.8 | 25.6 / 27.6 |
+| RGB24 and PSNR | 17.0 / 19.0 | 67.4 / 70.5 |
+| RGB24 and PSNR, SSIM, MS-SSIM | 213.2 / 218.9 | 1356.5 / 1405.8 |
+| RGB24 and VMAF | 58.7 / 66.4 | 205.9 / 219.6 |
+| RGB48 and PU21-PSNR | 82.7 / 99.6 | 411.0 / 436.3 |
+| RGB48 and all three PU21 scores | 111.9 / 124.6 | 563.9 / 600.8 |
+| RGB48 and HDR VMAF | 126.8 / 139.5 | 456.9 / 490.7 |
 
-The first 4K PU21 group took 570 ms. The caller spent 27 µs at p95
-submitting a warm 4K job. Scoring was asynchronous at about 1.9 pairs/s.
-These figures describe single-pair use on this machine.
+The first 4K PU21 group took 556 ms, including process startup. The
+caller's warm p95 for submitting that job was 26 µs. Scoring takes
+place asynchronously. The full PixVQA CPU build can also use its
+AVX2 implementation for SDR SSIM and MS-SSIM on supported machines.
 
 The [color sweep](../tests/test_hlg_pq.cpp) checks 696,440 samples against
 [shared Decimal anchors](../tests/fixtures/hlg_pq.tsv) and inverse PQ
@@ -731,17 +781,17 @@ matched the file adapter on the PQ rendering of the submitted pixels.
 PixVQA's `scripts/validate_frame_cvqa.py` reproduces the model checks
 with generated data or a supplied HLG frame.
 
-On the host above with an RTX 5080, `bench-pixvqa-cvqa` timed 40 warm
+On the same host with one RTX 5080, `bench-pixvqa-cvqa` timed 40 warm
 pairs per case. The first request including model initialization took
-4.5–4.7 seconds. Warm p95
-covers submission through receipt of both estimates with `--metrics nr`.
-Decode, presentation and paired metrics are outside this timing.
+3.8–4.0 seconds. Warm p95 covers submission through receipt of both
+estimates with `--metrics nr`. Decode, presentation and paired metrics
+are outside this timing.
 
 | Transfer | 1920 × 1080 p95 | 3840 × 2160 p95 |
 |---|---:|---:|
-| SDR | 38 ms | 72 ms |
-| PQ | 42 ms | 120 ms |
-| HLG | 81 ms | 217 ms |
+| SDR | 31 ms | 63 ms |
+| PQ | 41 ms | 100 ms |
+| HLG | 70 ms | 215 ms |
 
 PixVQA maintains the protocol in `docs/FRAME_IPC.md`. After changing
 the protocol, check the vendored headers, golden exchanges and HLG

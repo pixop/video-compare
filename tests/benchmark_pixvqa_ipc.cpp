@@ -62,17 +62,17 @@ void measure(const std::string& name, size_t pair_size, int repeats, Run run) {
               1 / average, pair_size / average / 1e9);
 }
 
-void benchmark(const char* self, const char* worker, int w, int h, bool nr) {
+void benchmark(const char* self, const char* worker, int w, int h, bool nr, bool vmaf) {
   std::cout << w << "x" << h << std::endl;
   for (int bytes : {3, 6}) {
-    if (nr) break;
+    if (nr || vmaf) break;
     const std::atomic<bool> stop{false};
     Process process(stop);
     const std::vector<uint8_t> rgb(size_t(w) * h * bytes, 128);
     measure(bytes == 3 ? "pipe RGB24" : "pipe RGB48 volume", 2 * rgb.size(), 20, [&] {
       const auto deadline = Clock::now() + seconds(10);
       if (!process.running()) {
-        process.open(self);
+        process.open(self, false);
         if (process.line(deadline) != "ready") throw std::runtime_error("sink startup");
       }
       process.send(std::to_string(2 * rgb.size()) + "\n", deadline);
@@ -109,19 +109,27 @@ void benchmark(const char* self, const char* worker, int w, int h, bool nr) {
     std::vector<std::string> selections = hdr ? std::vector<std::string>{"pu21-psnr", "pu21"}
                                               : std::vector<std::string>{"psnr", "psnr,ssim,msssim"};
     if (nr) selections = hdr ? std::vector<std::string>{"pq", "hlg"} : std::vector<std::string>{"sdr"};
+    if (vmaf) selections = {"vmaf"};
+    FrameContext context;
+    context.region = {0, 0, w, h};
+    context.duration_us = 33333;
+    context.rate = {30, 1, 1};
     for (const auto& selection : selections) {
       if (nr && hdr) a->color_trc = b->color_trc = selection == "hlg" ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084;
       Client client(metrics::parse({nr ? "nr" : selection}, {}, {}, {worker}));
       std::vector<double> submission;
       const int samples = nr ? 40 : 20;
-      measure(nr ? "cvqa-hdr-nr " + selection : selection, size_t(w) * h * (hdr ? 12 : 6), samples, [&] {
+      const auto label = nr ? "cvqa-hdr-nr " + selection : vmaf ? (hdr ? "vmaf hdr" : "vmaf sdr") : selection;
+      measure(label, size_t(w) * h * (hdr ? 12 : 6), samples, [&] {
         std::string error;
         const auto start = Clock::now();
-        if (!client.submit(a, b, {{0, 0, w, h}, 0, false, 33333}, error)) throw std::runtime_error(error);
+        if (!client.submit(a, b, context, error)) throw std::runtime_error(error);
         submission.push_back(duration<double, std::micro>(Clock::now() - start).count());
         Result result;
         while (!client.poll(result)) SDL_Delay(1);
         if (!result.error.empty()) throw std::runtime_error(result.error);
+        if (vmaf && (result.scores.size() != 1 || result.scores.front().name != "vmaf"))
+          throw std::runtime_error("expected a VMAF score, check the installed worker");
         if (nr && (result.scores.size() != 2 || result.model.device.empty()))
           throw std::runtime_error("expected two estimates, check CVQA setup");
         if (nr && submission.size() == 1) std::cout << "  CVQA device=" << result.model.device << std::endl;
@@ -140,12 +148,13 @@ void benchmark(const char* self, const char* worker, int w, int h, bool nr) {
 
 int main(int argc, char** argv) {
   const bool nr = argc == 3 && std::string(argv[2]) == "--nr";
-  if (argc != 2 && !nr) return 2;
+  const bool vmaf = argc == 3 && std::string(argv[2]) == "--vmaf";
+  if (argc != 2 && !nr && !vmaf) return 2;
   if (std::string(argv[1]) == "--frame-ipc-worker") return sink();
   if (!SDL_Init(0)) return 1;
   try {
-    benchmark(argv[0], argv[1], 1920, 1080, nr);
-    benchmark(argv[0], argv[1], 3840, 2160, nr);
+    benchmark(argv[0], argv[1], 1920, 1080, nr, vmaf);
+    benchmark(argv[0], argv[1], 3840, 2160, nr, vmaf);
   } catch (const std::exception& e) {
     std::cerr << "Benchmark failed: " << e.what() << std::endl;
     return 1;
