@@ -291,7 +291,7 @@ std::string diagnostics(const Result& result, const Options& options) {
   // A no-reference request uses each input's own picture. A paired ROI
   // would be misleading when zoomed, with padding or with no overlap.
   const bool nr_only = std::all_of(result.scores.begin(), result.scores.end(), [](const Score& score) {
-    return score.name == "cvqa-hdr-nr" || score.name == "simplevqa" || score.name == "hdr-chipqa";
+    return is_no_reference(score.name);
   });
   out << "PixVQA #" << result.id << (nr_only ? " left=" : " reference=") << (ctx.swapped ? rendition : "left") << "[" << result.left_key << "]"
       << (nr_only ? " right=" : " test=") << (ctx.swapped ? "left" : rendition) << "[" << result.right_key << "]";

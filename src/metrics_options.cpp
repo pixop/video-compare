@@ -135,13 +135,28 @@ void validate_auto_profile(const std::vector<std::string>& options, const std::s
   }
 }
 
+bool is_no_reference(const std::string& metric) {
+  return metric == "cvqa-hdr-nr" || metric == "simplevqa" || metric == "hdr-chipqa";
+}
+
+const char* Options::nr_sides_name() const {
+  return nr_sides == Sides::Left ? "left" : nr_sides == Sides::Right ? "right" : "both";
+}
+
+bool Options::requires_sequence() const {
+  // All presets include at least one frame metric.
+  return external() && std::all_of(selections.begin(), selections.end(), [](const std::string& name) {
+    return name == "xpsnr" || name == "simplevqa" || name == "hdr-chipqa";
+  });
+}
+
 bool Options::frame_nr() const {
   return contains(expand(false, false), "cvqa-hdr-nr");
 }
 
 bool Options::sequence_nr() const {
   const auto selected = expand(false, true);
-  return contains(selected, "simplevqa") || contains(selected, "cvqa-hdr-nr") || contains(selected, "hdr-chipqa");
+  return std::any_of(selected.begin(), selected.end(), is_no_reference);
 }
 
 std::vector<std::string> Options::expand(bool hdr, bool sequence) const {

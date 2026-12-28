@@ -151,10 +151,7 @@ void Jobs::measure_frame(const AVFrame* left, const AVFrame* right, int64_t dura
   const auto* clock = swapped ? right : left;
   const pixvqa_ipc::PairView pair{left, right, position ? position->pts : clock->pts,
                                  position ? position->duration : duration_us, position ? position->shift : 0};
-  const auto selected = options.expand(config_.native_hdr, false);
-  if (!selected.empty() && std::all_of(selected.begin(), selected.end(), [](const std::string& name) {
-        return name == "xpsnr" || name == "simplevqa" || name == "hdr-chipqa";
-      })) {
+  if (options.requires_sequence()) {
     report_problem("Use Ctrl+M for the buffer or Alt+M for a timed capture");
   } else {
     pixvqa_ipc::FrameContext ctx;

@@ -68,6 +68,15 @@ bench-pixvqa-ipc: tests/benchmark_pixvqa_ipc$(EXE)
 	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to the PixVQA executable"; exit 1; }
 	./tests/benchmark_pixvqa_ipc$(EXE) "$(PIXVQA_BIN)"
 
+# Checking the vendored protocol is optional when only a worker binary is available.
+.PHONY: check-pixvqa-contract
+check-pixvqa-contract:
+	python3 tests/check_pixvqa_contract.py "$(PIXVQA_SOURCE)"
+
+ifneq ($(strip $(PIXVQA_SOURCE)),)
+check-pixvqa-ipc: check-pixvqa-contract
+endif
+
 .PHONY: check-pixvqa-ipc
 check-pixvqa-ipc: tests/test_pixvqa_client$(EXE)
 	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to the PixVQA executable"; exit 1; }

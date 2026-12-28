@@ -133,10 +133,7 @@ class Session {
       stage_ = Stage::Loading;
       std::vector<fipc::Field> fields{{"id", "0"}, {"metric", metric}, {"device", metric == chip ? "cpu" : options_.device},
                                       {"threads", to_string(options_.threads)}};
-      if (metric == chip) {
-        const auto sides = options_.nr_sides;
-        fields.emplace_back("nr-sides", sides == metrics::Sides::Left ? "left" : sides == metrics::Sides::Right ? "right" : "both");
-      }
+      if (metric == chip) fields.emplace_back("nr-sides", options_.nr_sides_name());
       pipe_.send(fipc::encode("PRELOAD", fields), Clock::now() + timeouts_.transfer);
       const auto reply = read("0", Clock::now() + timeouts_.load);
       if (reply.op == "SKIP") {

@@ -238,9 +238,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
   const auto& roi = ctx.region;
   const bool sequence = ctx.mode != Mode::Frame;
   const auto selected = o.expand(r.left.hdr() || r.right.hdr(), sequence);
-  const bool paired = std::any_of(selected.begin(), selected.end(), [](const string& metric) {
-    return metric != "cvqa-hdr-nr" && metric != "simplevqa" && metric != "hdr-chipqa";
-  });
+  const bool paired = !std::all_of(selected.begin(), selected.end(), is_no_reference);
   const bool cvqa = std::find(selected.begin(), selected.end(), "cvqa-hdr-nr") != selected.end();
   const auto step = sequence && cvqa ? rate.interval(o.cvqa_interval) : 0;
   const size_t count = r.timeline.size();
@@ -277,7 +275,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
       {"cvqa_interval_s", o.cvqa_interval}, {"simplevqa_step", o.simple_step.empty() ? "auto" : o.simple_step},
       {"qcs", o.qcs}, {"qcs_enabled", r.qcs_enabled}, {"qcs_ranges", optional(r.qcs_ranges)},
       {"roi", o.roi == Region::Full ? "full" : o.roi == Region::Visible ? "visible" : "auto"},
-      {"nr_sides", o.nr_sides == Sides::Both ? "both" : o.nr_sides == Sides::Left ? "left" : "right"},
+      {"nr_sides", o.nr_sides_name()},
       {"export", o.export_format == Export::Json ? "json" : o.export_format == Export::Csv ? "csv" : "both"}
   });
   out.metadata("worker", {{"protocol", optional(r.protocol)}, {"version", optional(r.version)}, {"build", optional(r.build)}});

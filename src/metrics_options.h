@@ -12,6 +12,7 @@ enum class Sides { Both, Left, Right };
 enum class Export { Off, Csv, Json, Both };
 
 const char* help();
+bool is_no_reference(const std::string& metric);
 
 // Check automatic options before merging them with trusted command-line arguments.
 void validate_auto_profile(const std::vector<std::string>& options, const std::string& path);
@@ -36,6 +37,8 @@ struct Options {
   std::map<std::string, std::pair<double, double>> ranges;
 
   bool external() const { return !selections.empty(); }
+  const char* nr_sides_name() const;
+  bool requires_sequence() const;
   bool frame_nr() const;
   bool sequence_nr() const;
   std::vector<std::string> expand(bool hdr, bool sequence) const;

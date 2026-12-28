@@ -717,10 +717,13 @@ Decode, presentation and paired metrics are outside this timing.
 | PQ | 42 ms | 120 ms |
 | HLG | 81 ms | 217 ms |
 
-The canonical protocol lives in PixVQA's `docs/FRAME_IPC.md`. Keep
-[the protocol header](../third_party/pixvqa/fipc.hpp) and
-[the picture header](../third_party/pixvqa/fipc_frame.hpp) byte-identical
-to their counterparts in `include/pixvqa`. Keep the three golden exchanges
-(`fipc3.golden`, `fipc31.golden` and `fipc32.golden`), `hlg_pq.tsv` and
-`tests/hlg_validation.hpp` synchronized. The generator is
-`tests/hlg_reference.py` in PixVQA.
+PixVQA maintains the protocol in `docs/FRAME_IPC.md`. After changing
+the protocol, check the vendored headers, golden exchanges and HLG
+fixtures against a PixVQA checkout. The HLG generator lives in
+PixVQA’s `tests/hlg_reference.py`.
+
+```sh
+make check-pixvqa-contract PIXVQA_SOURCE=/path/to/pixvqa
+```
+
+Setting `PIXVQA_SOURCE` also enables this check in `check-pixvqa-ipc`.

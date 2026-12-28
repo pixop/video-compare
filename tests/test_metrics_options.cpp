@@ -36,6 +36,16 @@ int main() {
   invalid({"auto"}, {"export=on"});
   invalid({"auto"}, {"export=csv:export=json"});
   invalid({"builtin"}, {"export=both"});
+  expect(!defaults.requires_sequence(), "built-in metrics support a frame");
+  expect(parse({"xpsnr,simplevqa,hdr-chipqa"}, {}, {}, {}).requires_sequence(), "sequence-only selection");
+  for (const char* list : {"auto", "all", "pu21", "nr", "psnr,hdr-chipqa", "nr,xpsnr", "cvvdp,simplevqa"})
+    expect(!parse({list}, {}, {}, {}).requires_sequence(), "frame metric or preset");
+  for (const std::string side : {"both", "left", "right"})
+    expect(parse({"nr"}, {"nr-sides=" + side}, {}, {}).nr_sides_name() == side, "side name");
+  for (const char* name : {"cvqa-hdr-nr", "simplevqa", "hdr-chipqa"})
+    expect(metrics::is_no_reference(name), "no-reference metric");
+  for (const char* name : {"xpsnr", "cvvdp", "vmaf"})
+    expect(!metrics::is_no_reference(name), "paired metric");
   const auto automatic = parse({}, {}, {}, {"some directory/pixvqa"});
   expect(!automatic.builtin && automatic.expand(false, false) == Names{"psnr", "ssim", "msssim", "vmaf"}, "implicit auto");
   expect(automatic.expand(true, false) == Names{"pu21-psnr", "pu21-ssim", "pu21-msssim", "vmaf"}, "HDR auto");
