@@ -3213,7 +3213,6 @@ SDL_Surface* Display::render_pending_message() const {
   const auto* text = pending_message_.c_str();
   const auto length = pending_message_.size();
   const auto single_line = [&] { return TTF_RenderText_Blended(big_font_, text, length, overlay_colors_.text); };
-  if (!external_metrics_) return single_line();
 
   const int available = std::max(1, drawable_width_ - 16);
   int width = 0, height = 0;

@@ -92,9 +92,11 @@ extern "C" bool __wrap_SDL_PollEvent(SDL_Event* event) {
 
 static std::string hud_speed;
 static double max_clock_error_30fps = 0.0;
-static void observe_hud_text(const char* text) {
+static void observe_hud_text(const char* text, const SDL_Surface* surface) {
   if (std::strcmp(text, "Seeking requires seekable inputs") == 0) {
-    saw_seek_warning = true;
+    int window_width = 0;
+    saw_seek_warning = surface && SDL_GetWindowSizeInPixels(SDL_GetWindowFromID(first_sdl_window_id()), &window_width, nullptr) &&
+                       surface->w <= window_width - 16;
   }
   if (first_fps_label.empty() && std::strncmp(text, "Video/UI FPS:", 13) == 0) {
     first_fps_label = text;
@@ -107,14 +109,15 @@ static void observe_hud_text(const char* text) {
 
 extern "C" SDL_Surface* __real_TTF_RenderText_Blended(TTF_Font*, const char*, size_t, SDL_Color);
 extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended(TTF_Font* font, const char* text, size_t length, SDL_Color color) {
-  observe_hud_text(text);
-  return __real_TTF_RenderText_Blended(font, text, length, color);
+  auto* surface = __real_TTF_RenderText_Blended(font, text, length, color);
+  observe_hud_text(text, surface);
+  return surface;
 }
 
 extern "C" SDL_Surface* __real_TTF_RenderText_Blended_Wrapped(TTF_Font*, const char*, size_t, SDL_Color, int);
 extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended_Wrapped(TTF_Font* font, const char* text, size_t length, SDL_Color color, int width) {
   auto* surface = __real_TTF_RenderText_Blended_Wrapped(font, text, length, color, width);
-  observe_hud_text(text);
+  observe_hud_text(text, surface);
   const bool hint = std::strstr(text, "Space to play") && std::strstr(text, "Alt+M to cancel");
   const bool comparison = std::strstr(text, "Left  CVQA est. MOS ") && std::strstr(text, "Right  CVQA est. MOS ") &&
                           std::strstr(text, "  |  SimpleVQA ");
@@ -2676,7 +2679,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
 #ifdef TEST_WRAP_SEEK
     if (seek_calls.load() != 0 || !saw_seek_warning) {
-      std::fprintf(stderr, "FAIL pipe-seek expected a HUD warning and no demuxer seek\n");
+      std::fprintf(stderr, "FAIL pipe-seek expected a visible, unclipped HUD warning and no demuxer seek\n");
       exit_code = EXIT_FAILURE;
     }
 #endif
