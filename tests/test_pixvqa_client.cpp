@@ -68,6 +68,10 @@ int learned_worker(const string& mode) {
     expect(begin.op == "BEGIN" && begin.get("metrics") == "cvqa-hdr-nr", "wrong NR request");
     const auto& sides = begin.get("nr-sides");
     loaded(id, "yes");
+    if (mode == "nr-duplicate-load") {
+      loaded(id, "yes");
+      return 0;
+    }
     if (mode == "nr-device") return 0;
     if (mode.compare(0, 7, "nr-mos-") == 0) {
       const bool legacy = mode == "nr-mos-old";
@@ -669,7 +673,7 @@ void check_sequence(const string& path, bool real) {
       scenario(mode.c_str());
       Client client(metrics::parse({"simplevqa"}, {"preload=on:nr-sides=right"}, {}, {path}));
       const auto preload = wait_result(client);
-      expect(!preload.id && preload.simple_model.device == "cpu", "SimpleVQA preload");
+      expect(!preload.id && preload.models.at("simplevqa").device == "cpu", "SimpleVQA preload");
       auto slow = ctx;
       slow.rate = {trace ? 25u : 1u, 1, 1};
       std::vector<PairView> pairs;
@@ -685,7 +689,7 @@ void check_sequence(const string& path, bool real) {
         expect(score.windows && score.samples.size() == 2 && score.samples.back().index == 32 &&
                score.value == 3.25 && score.worst_index == 32 && score.qcs == 56.25, "wrong window summary");
       } else {
-        expect(result.error.empty() && result.scores.size() == 1 && result.simple_model.warm, "SimpleVQA " + result.error);
+        expect(result.error.empty() && result.scores.size() == 1 && result.models.at("simplevqa").warm, "SimpleVQA " + result.error);
         const auto& score = result.scores.front();
         expect(score.name == "simplevqa" && score.side == "right" && score.value == 2.75 &&
                score.samples.empty() && score.spatial_samples == 8, "wrong pooled SimpleVQA score");
@@ -844,7 +848,7 @@ void check_vmaf(const string& path, bool real) {
       scenario(mode.c_str());
       Client client(metrics::parse({"hdr-chipqa"}, {"preload=on:nr-sides=right:device=cuda:threads=3"}, {}, {path}));
       const auto result = wait_result(client);
-      expect(!result.id && result.error.empty() && result.chip_model.device == (mode == "vm-chip" ? "cpu" : ""),
+      expect(!result.id && result.error.empty() && (mode == "vm-chip" ? result.models.at("hdr-chipqa").device == "cpu" : result.models.empty()),
              "HDR-ChipQA preload capability");
     }
     scenario("vm-old");
@@ -961,11 +965,12 @@ void check_learned(const string& path) {
     scenario("nr-ok");
     Client client(metrics::parse({"nr"}, {"nr-sides=" + sides + ":preload=on"}, {}, {path}));
     const auto preload = wait_result(client);
-    expect(!preload.id && !preload.model.warm && preload.model.device == "cpu", "model not preloaded");
+    expect(!preload.id && !preload.models.at("cvqa-hdr-nr").warm && preload.models.at("cvqa-hdr-nr").device == "cpu", "model not preloaded");
     for (int i = 0; i < 2; ++i) {
       submit_golden48(client, true);
       const auto result = success(client);
-      expect(result.model.warm && result.model.allocated == 256 && result.model.reserved == 512, "model state lost");
+      const auto& model = result.models.at("cvqa-hdr-nr");
+      expect(model.warm && model.allocated == 256 && model.reserved == 512, "model state lost");
       expect(result.scores.size() == (sides == "both" ? 2 : 1), "wrong number of estimates");
       for (const auto& score : result.scores) {
         expect((sides == "both" || score.side == sides) && score.effective == "pq" && score.raw == -0.05 &&
@@ -977,9 +982,9 @@ void check_learned(const string& path) {
     scenario(device == "mps" ? "nr-mps" : "nr-cuda");
     Client client(metrics::parse({"cvqa-hdr-nr"}, {"device=" + device + ":preload=on"}, {}, {path}));
     const auto preload = wait_result(client);
-    expect(preload.error.empty() && preload.model.device == (device == "mps" ? "mps" : "cuda"), "wrong preload device");
+    expect(preload.error.empty() && preload.models.at("cvqa-hdr-nr").device == (device == "mps" ? "mps" : "cuda"), "wrong preload device");
     submit_golden48(client, true);
-    expect(success(client).model.device == preload.model.device, "wrong inference device");
+    expect(success(client).models.at("cvqa-hdr-nr").device == preload.models.at("cvqa-hdr-nr").device, "wrong inference device");
   }
   struct InvalidDevice {
     const char* mode;
@@ -1001,7 +1006,7 @@ void check_learned(const string& path) {
     expect(result.scores.size() == 2 && result.scores[0].unavailable == "out-of-memory" && result.scores[1].value == 7.4,
            "failed side hid valid estimate");
   }
-  for (const string mode : {"nr-region", "nr-transfer", "nr-duplicate", "nr-nan"}) {
+  for (const string mode : {"nr-region", "nr-transfer", "nr-duplicate", "nr-duplicate-load", "nr-nan"}) {
     scenario(mode.c_str());
     Client client(metrics::parse({"nr"}, {}, {}, {path}));
     submit_golden48(client, true);

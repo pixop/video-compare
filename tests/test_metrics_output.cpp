@@ -113,13 +113,19 @@ void perceptual() {
   contains(pooled, "HDR-ChipQA(115.84) [experimental HLG]");
   contains(metrics::result_message(result, options), "experimental HLG");
   expect(pooled.find("QCS") == std::string::npos, "no artificial HDR-ChipQA samples");
-  result.chip_model.device = "cpu";
-  result.chip_model.warm = true;
+  result.models["hdr-chipqa"].device = "cpu";
+  result.models["hdr-chipqa"].warm = true;
   contains(metrics::preload_message(result, true), "hdr-chipqa-device=cpu");
   contains(metrics::console_report(result, options, true), "hdr-chipqa-load=warm");
-  result.chip_model.unavailable = "hdr-chipqa-not-configured";
+  result.models["simplevqa"].device = "mps";
+  result.models["cvqa-hdr-nr"].device = "cuda";
+  const auto devices = metrics::preload_message(result, true);
+  contains(devices, "hdr-chipqa-device=cpu");
+  contains(devices, "simplevqa-device=mps");
+  contains(devices, "cvqa-device=cuda");
+  result.models["hdr-chipqa"].unavailable = "hdr-chipqa-not-configured";
   contains(metrics::preload_message(result, false), "HDR-ChipQA");
-  result.cvvdp_model.unavailable = "missing-runtime";
+  result.models["cvvdp"].unavailable = "missing-runtime";
   contains(metrics::preload_message(result, false), "ColorVideoVDP");
 }
 
@@ -162,7 +168,7 @@ void errors() {
   result.scores.front().unavailable = "new-worker-error";
   contains(metrics::console_report(result, options, false), "use -v");
   contains(metrics::console_report(result, options, true), "new-worker-error");
-  result.model.unavailable = "cvqa-not-configured";
+  result.models["cvqa-hdr-nr"].unavailable = "cvqa-not-configured";
   expect(metrics::preload_message(result, false) == "CVQA-HDR-NR is not configured in PixVQA\n", "model setup message");
   contains(metrics::preload_message(result, true), "cvqa-not-configured");
   contains(metrics::failure_message("pixvqa not found on PATH"), "--pixvqa");

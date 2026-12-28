@@ -129,7 +129,7 @@ class Session {
   }
 
   void preload(Result& result, ModelEligibility eligible) {
-    const auto request = [&](const std::string& metric, ModelInfo& model) {
+    const auto request = [&](const std::string& metric) {
       stage_ = Stage::Loading;
       std::vector<fipc::Field> fields{{"id", "0"}, {"metric", metric}, {"device", metric == chip ? "cpu" : options_.device},
                                       {"threads", to_string(options_.threads)}};
@@ -139,18 +139,18 @@ class Session {
       if (reply.op == "SKIP") {
         reply.check("SKIP", {"id", "metric", "reason"});
         require(reply.get("metric") == metric, "wrong preload metric");
-        model.unavailable = reply.get("reason");
+        result.models[metric].unavailable = reply.get("reason");
       } else {
-        loaded(reply, model, metric);
+        loaded(reply, result, metric);
         if (metric == cvvdp) require(reply.get("display") == "auto", "unexpected preload display");
       }
     };
     const auto selected = options_.expand(eligible.hdr, true);
-    if (independent_ && eligible.cvqa && contains(selected, cvqa)) request(cvqa, result.model);
-    if (deferred_ && eligible.simple && contains(selected, simple)) request(simple, result.simple_model);
-    if (deferred_ && contains(advertised_, cvvdp) && contains(selected, cvvdp)) request(cvvdp, result.cvvdp_model);
+    if (independent_ && eligible.cvqa && contains(selected, cvqa)) request(cvqa);
+    if (deferred_ && eligible.simple && contains(selected, simple)) request(simple);
+    if (deferred_ && contains(advertised_, cvvdp) && contains(selected, cvvdp)) request(cvvdp);
     if (deferred_ && contains(modes_, "chipqa-preload") && contains(advertised_, chip) && contains(selected, chip))
-      request(chip, result.chip_model);
+      request(chip);
   }
 
   void score(Result& result, OwnedPair pair, uint64_t count, const Source& next, std::atomic<size_t>& processed) {
@@ -447,9 +447,9 @@ class Session {
     return samples;
   }
 
-  void loaded(const Record& reply, ModelInfo& model, const std::string& metric) const {
-    require(contains(advertised_, metric) && model.device.empty(), "unexpected loaded model");
-    response::model(reply, model, metric, options_.device);
+  void loaded(const Record& reply, Result& result, const std::string& metric) const {
+    require(contains(advertised_, metric) && !result.has_model(metric), "unexpected loaded model");
+    result.models.emplace(metric, response::model(reply, metric, options_.device));
   }
 
   void validate_size(fipc::Rect r, bool wide) const {
@@ -498,7 +498,7 @@ class Session {
       }
       if (reply.op == "CVVDP") {
         require(plan.perceptual && contains(plan.native, cvvdp), "unsolicited ColorVideoVDP model");
-        loaded(reply, result.cvvdp_model, cvvdp);
+        loaded(reply, result, cvvdp);
         result.cvvdp_display = reply.get("display");
         require(result.cvvdp_display == fipc::cvvdp_display(result.left, result.right, options_.cvvdp_display),
                 "wrong ColorVideoVDP display");
@@ -508,7 +508,7 @@ class Session {
       if (reply.op == "LOADED") {
         const auto& metric = reply.get("metric");
         require(metric != cambi && !plan.selected_sides(metric).empty(), "unsolicited model load");
-        loaded(reply, metric == chip ? result.chip_model : metric == simple ? result.simple_model : result.model, metric);
+        loaded(reply, result, metric);
         deadline = Clock::now() + timeouts_.load;
         continue;
       }
@@ -520,9 +520,9 @@ class Session {
     require(result.vmaf.model.empty() || contains(plan.native, "vmaf"), "skipped VMAF after model selection");
     require(result.cvvdp_display.empty() || contains(plan.native, cvvdp), "skipped ColorVideoVDP after model selection");
     require(plan.cambi_sides.empty() == result.cambi.version.empty(), "unexpected CAMBI plan");
-    require(plan.chip_sides.empty() == result.chip_model.device.empty(), "unexpected HDR-ChipQA plan");
+    require(result.has_model(chip) == !plan.chip_sides.empty(), "unexpected HDR-ChipQA plan");
     if (plan.empty()) {
-      require(result.model.device.empty() && result.simple_model.device.empty(), "loaded a skipped metric");
+      require(result.models.empty(), "loaded a skipped metric");
       done(reply, "0", "0", "unavailable");
       return false;
     }
@@ -586,12 +586,12 @@ class Session {
         require(reply.integer("simple-step") == (plan.simple_sides.empty() ? 0 : step), "wrong SimpleVQA step");
         reply.fields.erase("simple-step");
       }
-      require(plan.simple_sides.empty() == result.simple_model.device.empty() &&
+      require(result.has_model(simple) == !plan.simple_sides.empty() &&
               (plan.simple_sides.empty() || (step && step <= max_frames_ / result.simple.minimum())), "unexpected SimpleVQA plan");
     }
     if (plan.nr || plan.sequence) {
       check_sides("nr-sides", plan.sides, "unexpected learned metric plan");
-      require(plan.sides.empty() == result.model.device.empty(), "unexpected learned metric plan");
+      require(result.has_model(cvqa) == !plan.sides.empty(), "unexpected learned metric plan");
       reply.check("ACCEPT", {"id", "metrics", "device", "left-region", "right-region"});
     } else {
       reply.check("ACCEPT", {"id", "metrics", "device"});

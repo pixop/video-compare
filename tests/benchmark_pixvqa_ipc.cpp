@@ -130,9 +130,9 @@ void benchmark(const char* self, const char* worker, int w, int h, bool nr, bool
         if (!result.error.empty()) throw std::runtime_error(result.error);
         if (vmaf && (result.scores.size() != 1 || result.scores.front().name != "vmaf"))
           throw std::runtime_error("expected a VMAF score, check the installed worker");
-        if (nr && (result.scores.size() != 2 || result.model.device.empty()))
+        if (nr && (result.scores.size() != 2 || !result.has_model("cvqa-hdr-nr")))
           throw std::runtime_error("expected two estimates, check CVQA setup");
-        if (nr && submission.size() == 1) std::cout << "  CVQA device=" << result.model.device << std::endl;
+        if (nr && submission.size() == 1) std::cout << "  CVQA device=" << result.models.at("cvqa-hdr-nr").device << std::endl;
         for (const auto& score : result.scores) {
           if (!score.unavailable.empty()) throw std::runtime_error(score.unavailable);
         }

@@ -65,13 +65,12 @@ void pooled(const Record& reply, Score& score, Result& result) {
   const bool is_chip = score.name == "hdr-chipqa";
   if (is_chip) {
     require(reply.integer("samples") == result.timeline.size(), "wrong HDR-ChipQA frame count");
-    memory(reply, result.chip_model);
   } else {
     const auto step = result.simple.step;
     score.spatial_samples = reply.integer("samples");
     require(step && score.spatial_samples == result.timeline.size() / step, "wrong spatial sample count");
-    memory(reply, result.simple_model);
   }
+  memory(reply, result.models.at(score.name));
   if (reply.get("reason") == "none") {
     require(is_chip ? result.timeline.size() >= fipc::chipqa_min_frames : score.spatial_samples >= result.simple.minimum(),
             "insufficient samples");
@@ -123,7 +122,8 @@ void read_qcs(const Record& reply, Score& score, const metrics::Options& options
 
 }  // namespace
 
-void model(const Record& reply, ModelInfo& model, const std::string& metric, const std::string& requested) {
+ModelInfo model(const Record& reply, const std::string& metric, const std::string& requested) {
+  ModelInfo model;
   const auto* asset = metric == "simplevqa" ? "backbone" : metric == "hdr-chipqa" ? "scaler" : "profile";
   if (metric == "cvvdp") {
     reply.check("CVVDP", {"id", "display", "device", "warm", "fallback", "revision", "rss", "allocated", "reserved"});
@@ -152,6 +152,7 @@ void model(const Record& reply, ModelInfo& model, const std::string& metric, con
   model.fallback = reply.get("fallback");
   model.revision = reply.get("revision");
   memory(reply, model);
+  return model;
 }
 
 void vmaf(const Record& reply, Result& result, bool wide, const std::string& distance) {
@@ -207,7 +208,7 @@ Score sample(const Record& reply, Result& result, const std::string& side) {
               reply.get("source") == p.transfer && score.effective == fipc::effective_transfer(p),
               "wrong estimate type or transfer");
       score.raw = parse_strict_double(reply.get("raw"));
-      memory(reply, result.model);
+      memory(reply, result.models.at(score.name));
     }
   }
   return score;
@@ -263,7 +264,7 @@ void summary(const Record& reply, Score& score, Result& result, fipc::Schedule s
   }
   if (score.mos_height) read_mos(reply, score);
   if (score.windows) {
-    memory(reply, result.simple_model);
+    memory(reply, result.models.at(score.name));
     check_windows(score, result.simple);
   }
   read_qcs(reply, score, options);

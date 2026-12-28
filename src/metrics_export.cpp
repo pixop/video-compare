@@ -296,24 +296,24 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
                           {"color_ref", v.color_ref}, {"color_dist", v.color_dist},
                           {"hlg_to_pq_ref", r.left.transfer == "hlg"}, {"hlg_to_pq_dist", r.right.transfer == "hlg"}}, "model");
   }
-  if (!r.cvvdp_display.empty()) {
-    const auto& m = r.cvvdp_model;
-    const bool pq = r.cvvdp_display == "standard_hdr_pq";
-    out.metadata("cvvdp", {{"display", r.cvvdp_display}, {"revision", m.revision}, {"device", m.device},
-                           {"warm", m.warm}, {"fallback", m.fallback},
-                           {"hlg_to_pq_ref", pq && r.left.transfer == "hlg"}, {"hlg_to_pq_dist", pq && r.right.transfer == "hlg"}}, "model");
+  for (const auto& entry : r.models) {
+    const auto& metric = entry.first;
+    const auto& m = entry.second;
+    if (metric == "cvvdp") {
+      const bool pq = r.cvvdp_display == "standard_hdr_pq";
+      out.metadata(metric, {{"display", r.cvvdp_display}, {"revision", m.revision}, {"device", m.device},
+                            {"warm", m.warm}, {"fallback", m.fallback},
+                            {"hlg_to_pq_ref", pq && r.left.transfer == "hlg"}, {"hlg_to_pq_dist", pq && r.right.transfer == "hlg"}}, "model");
+    } else if (metric == "hdr-chipqa") {
+      const bool hlg = std::any_of(r.scores.begin(), r.scores.end(), [&](const Score& score) {
+        return score.name == metric && score.unavailable.empty() && (score.side == "left" ? r.left : r.right).transfer == "hlg";
+      });
+      out.metadata(metric, {{"revision", m.revision}, {"device", m.device}, {"svr_sha256", m.checkpoint},
+                            {"scaler_sha256", m.profile}, {"warm", m.warm}, {"experimental_hlg", hlg}}, "model");
+    } else {
+      out.metadata(metric, model(m, metric == "simplevqa" ? "backbone_sha256" : "profile_sha256"), "model");
+    }
   }
-  if (!r.chip_model.device.empty()) {
-    const auto& m = r.chip_model;
-    out.metadata("hdr-chipqa", {{"revision", m.revision}, {"device", "cpu"}, {"svr_sha256", m.checkpoint},
-                                {"scaler_sha256", m.profile}, {"warm", m.warm},
-                                {"experimental_hlg", std::any_of(r.scores.begin(), r.scores.end(), [&](const Score& score) {
-                                   return score.name == "hdr-chipqa" && score.unavailable.empty() &&
-                                          (score.side == "left" ? r.left : r.right).transfer == "hlg";
-                                })}}, "model");
-  }
-  if (!r.model.device.empty()) out.metadata("cvqa-hdr-nr", model(r.model, "profile_sha256"), "model");
-  if (!r.simple_model.device.empty()) out.metadata("simplevqa", model(r.simple_model, "backbone_sha256"), "model");
   out.end(false);
 }
 
@@ -343,8 +343,8 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
   const auto qcs_reason = !applicable || !o.qcs || qcs ? Value{} : optional(s.qcs_unavailable.empty() ? s.unavailable : s.qcs_unavailable);
   const auto range = o.ranges.find(s.name);
   const auto bounds = range == o.ranges.end() ? fipc::default_bounds(s.name) : range->second;
-  const auto& device = simple ? r.simple_model.device : cvqa ? r.model.device :
-                       s.name == "cvvdp" ? r.cvvdp_model.device : s.name == "hdr-chipqa" ? r.chip_model.device : r.device;
+  const auto loaded = r.models.find(s.name);
+  const auto& device = loaded == r.models.end() ? r.device : loaded->second.device;
   const bool evaluated = valid || !s.samples.empty() || s.excluded || !s.qcs_unavailable.empty() || s.spatial_samples;
   return {{"metric", s.name}, {"side", s.side.empty() ? "pair" : s.side}, {"kind", s.kind(r.context.mode)},
           {"status", value_status(s.perfect, s.unavailable)}, {"reason", optional(s.unavailable)},

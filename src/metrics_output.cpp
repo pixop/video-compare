@@ -203,13 +203,12 @@ void describe(std::ostream& out, const fipc::Picture& p) {
       << " active=" << p.active.str() << " nr=" << p.nr.str();
 }
 
-void describe_model(std::ostream& out, const pixvqa_ipc::ModelInfo& model, bool simple = false) {
-  if (model.device.empty()) return;
-  const char* name = simple ? "simplevqa" : "cvqa";
+void describe_model(std::ostream& out, const std::string& metric, const pixvqa_ipc::ModelInfo& model) {
+  const auto name = metric == "cvqa-hdr-nr" ? "cvqa" : metric;
   out << " " << name << "-device=" << model.device;
   if (model.fallback != "none") out << " fallback=" << model.fallback;
   out << " " << name << "-load=" << (model.warm ? "warm" : "cold") << " revision=" << model.revision
-      << " checkpoint=" << model.checkpoint << (simple ? " backbone=" : " profile=") << model.profile
+      << " checkpoint=" << model.checkpoint << (metric == "simplevqa" ? " backbone=" : " profile=") << model.profile
       << " peak-rss-bytes=" << model.rss << " peak-allocated-bytes=" << model.allocated
       << " peak-reserved-bytes=" << model.reserved;
 }
@@ -336,17 +335,6 @@ std::string diagnostics(const Result& result, const Options& options) {
     else out << "rgb48le->" << (result.left.hdr() ? "bt2020nc" : "bt709") << "-limited-444p10";
     out << " xpsnr-order=" << (ctx.rate.num / ctx.rate.den < 32 ? 1 : 2);
   }
-  if (!result.cvvdp_display.empty()) {
-    const auto& model = result.cvvdp_model;
-    out << " cvvdp-display=" << result.cvvdp_display << " cvvdp-device=" << model.device
-        << " cvvdp-revision=" << model.revision << " cvvdp-load=" << (model.warm ? "warm" : "cold");
-    if (model.fallback != "none") out << " cvvdp-fallback=" << model.fallback;
-    if (result.cvvdp_display == "standard_hdr_pq" && (result.left.transfer == "hlg" || result.right.transfer == "hlg"))
-      out << " cvvdp-input=HLG → PQ";
-  }
-  if (!result.chip_model.device.empty())
-    out << " hdr-chipqa-device=cpu hdr-chipqa-revision=" << result.chip_model.revision
-        << " hdr-chipqa-load=" << (result.chip_model.warm ? "warm" : "cold");
   if (!result.cambi.version.empty())
     out << " cambi-input=limited-luma" << result.cambi.depth << " libvmaf=" << result.cambi.version
         << " commit=" << result.cambi.commit;
@@ -369,8 +357,20 @@ std::string diagnostics(const Result& result, const Options& options) {
     if (clamp != "none") out << " pu21-clamped=" << clamp;
   }
   if (!result.device.empty()) out << " " << result.device;
-  describe_model(out, result.model);
-  describe_model(out, result.simple_model, true);
+  for (const auto& entry : result.models) {
+    const auto& metric = entry.first;
+    const auto& model = entry.second;
+    if (metric == "cvvdp" || metric == "hdr-chipqa") {
+      if (metric == "cvvdp") out << " cvvdp-display=" << result.cvvdp_display;
+      out << " " << metric << "-device=" << model.device << " " << metric << "-revision=" << model.revision
+          << " " << metric << "-load=" << (model.warm ? "warm" : "cold");
+      if (model.fallback != "none") out << " " << metric << "-fallback=" << model.fallback;
+      if (metric == "cvvdp" && result.cvvdp_display == "standard_hdr_pq" && (result.left.transfer == "hlg" || result.right.transfer == "hlg"))
+        out << " cvvdp-input=HLG → PQ";
+    } else {
+      describe_model(out, metric, model);
+    }
+  }
   if (sequence) describe_sequence(out, result, options);
   for (const auto& score : result.scores) {
     out << (sequence ? "\n  " : " ") << score.name;
@@ -424,7 +424,9 @@ std::string console_report(const Result& result, const Options& options, bool ve
 
 std::string preload_message(const Result& result, bool verbose) {
   std::ostringstream out;
-  const auto describe_load = [&](const pixvqa_ipc::ModelInfo& model, const std::string& metric) {
+  for (const auto& entry : result.models) {
+    const auto& metric = entry.first;
+    const auto& model = entry.second;
     if (!model.unavailable.empty()) {
       out << label(metric) << " " << reason_text(model.unavailable);
       if (verbose) out << " (" << model.unavailable << ")";
@@ -433,14 +435,10 @@ std::string preload_message(const Result& result, bool verbose) {
       out << "PixVQA preloaded";
       if (metric == "cvvdp" || metric == "hdr-chipqa")
         out << " " << metric << "-device=" << model.device << " revision=" << model.revision;
-      else describe_model(out, model, metric == "simplevqa");
+      else describe_model(out, metric, model);
       out << "\n";
     }
-  };
-  describe_load(result.model, "cvqa-hdr-nr");
-  describe_load(result.simple_model, "simplevqa");
-  describe_load(result.cvvdp_model, "cvvdp");
-  describe_load(result.chip_model, "hdr-chipqa");
+  }
   return out.str();
 }
 

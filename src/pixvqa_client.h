@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -133,7 +134,7 @@ struct Result {
   std::string simple_sampling;  // fixed, native, legacy or empty if not requested
   fipc::SimpleSchedule simple;
   std::string device;
-  ModelInfo model, simple_model, cvvdp_model, chip_model;
+  std::map<std::string, ModelInfo> models;  // FIPC metric name -> load or preload outcome
   std::string cvvdp_display;
   VmafInfo vmaf;
   CambiInfo cambi;
@@ -145,6 +146,7 @@ struct Result {
   std::string error, export_error;
   std::vector<std::string> files;
 
+  bool has_model(const std::string& metric) const { return models.count(metric) != 0; }
   const char* status() const;
 };
 
