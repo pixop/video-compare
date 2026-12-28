@@ -8,7 +8,7 @@ import tempfile
 
 import numpy as np
 
-from hdr_metrics import measure, pq
+from hdr_metrics import hdr_color_args, measure, pq
 
 WIDTH, HEIGHT = 1920, 1080
 
@@ -18,8 +18,7 @@ def video(path, trc, rows):
     # including after the buffer. Every row of a given frame is identical.
     with subprocess.Popen(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb48le",
                            "-video_size", f"{WIDTH}x{HEIGHT}", "-framerate", "30", "-i", "-",
-                           "-pix_fmt", "gbrp16le", "-color_range", "pc", "-colorspace", "rgb",
-                           "-color_primaries", "bt2020", "-color_trc", "arib-std-b67" if trc == "hlg" else "smpte2084",
+                           "-pix_fmt", "gbrp16le", *hdr_color_args(trc),
                            "-c:v", "ffv1", "-threads", "3", "-level", "3", path], stdin=subprocess.PIPE) as p:
         for row in rows:
             p.stdin.write(row.tobytes()*HEIGHT)

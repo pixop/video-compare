@@ -28,6 +28,8 @@ generate_clip() {
     "$dest"
 }
 
+# FFmpeg 9 can drop stream-only HDR tags. Also mark the input frames
+# to the FFV1 encoder in the VMAF and metric fixtures.
 if [ "${2:-}" = "--vmaf" ]; then
   # Matched HLG and PQ grays at 1000 nits. The test side has a darker
   # third level and a growing strip of shifted edges on the left.
@@ -45,6 +47,7 @@ if [ "${2:-}" = "--vmaf" ]; then
     value="if(lt($band,4),$5,if(lt($band,8),$6,if(lt($band,12),$2,$7)))"
     ffmpeg -hide_banner -loglevel error -y \
       -f lavfi -i "nullsrc=s=320x180:r=$rate:d=1,format=gbrp16le,geq=r='$value':g='$value':b='$value',scale=$scale:flags=neighbor:in_range=pc:out_range=pc" \
+      -vf "setparams=color_primaries=bt2020:color_trc=$3" \
       -frames:v 6 -pix_fmt gbrp16le -color_range pc -colorspace rgb -color_primaries bt2020 -color_trc "$3" \
       -c:v ffv1 -level 3 -threads 4 "$out_dir/metrics_$1.mkv"
   }
@@ -61,6 +64,7 @@ if [ "${2:-}" = "--metrics" ]; then
   generate_hdr_metrics_clip() {
     ffmpeg -hide_banner -loglevel error -y \
       -f lavfi -i "nullsrc=s=128x72:r=25:d=4,format=gbrp16le,geq=r=$2:g=$2:b=$2" \
+      -vf "setparams=color_primaries=bt2020:color_trc=$3" \
       -pix_fmt gbrp16le -color_range pc -colorspace rgb -color_primaries bt2020 -color_trc "$3" \
       -c:v ffv1 -level 3 -threads 2 "$1"
   }
@@ -72,6 +76,7 @@ if [ "${2:-}" = "--metrics" ]; then
   sequence_clip() {
     ffmpeg -hide_banner -loglevel error -y \
       -f lavfi -i "nullsrc=s=128x72:r=30:d=2,format=gbrp16le,geq=r='$2':g='$2':b='$2'" \
+      -vf "setparams=color_primaries=bt2020:color_trc=$3" \
       -frames:v 50 -pix_fmt gbrp16le -color_range pc -colorspace rgb -color_primaries bt2020 -color_trc "$3" \
       -c:v ffv1 -level 3 -threads 2 "$1"
   }

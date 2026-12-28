@@ -637,8 +637,14 @@ The perceptual test drives **M**, **Ctrl+M** and **Alt+M** on HLG and PQ
 motion clips, including both mixed orders and explicit PQ rendering.
 It compares the exports with an independent full-video prediction, checks
 QCS and continues a 12-pair capture beyond the six-pair buffer. Omit
-`--chipqa` to test ColorVideoVDP alone. Use `--device cuda` for CUDA or
-`--device mps` to compare MPS results with an independent CPU prediction.
+`--chipqa` to test ColorVideoVDP alone. Select `--device cuda` or
+`--device mps` for accelerator testing. The full-video reference runs
+on the selected device with a 0.0001 absolute tolerance for frame and
+pooled scores. MPS also checks against CPU. For PQ output, including
+HLG rendered to PQ, the CPU limits are 0.002 per frame, 0.0005 pooled
+and 0.003 QCS points to accommodate FP32 PQ decoding differences
+measured on Apple M3. The other MPS comparisons against CPU use 0.0001.
+
 For the combined VMAF and ColorVideoVDP tests set `PIXVQA_TEST_ARGS`
 to `"--device cuda --vmaf hd"` (1080p30 at 5H) or
 `"--device cuda --vmaf uhd"` (2160p60 at 3H).

@@ -9,7 +9,7 @@ import numpy as np
 import pycvvdp
 import torch
 
-from hdr_metrics import measure, pq
+from hdr_metrics import hdr_color_args, measure, pq
 
 
 def video(path, trc, distorted):
@@ -25,8 +25,7 @@ def video(path, trc, distorted):
     rgb = rgb.astype("<u2")
     subprocess.run(["ffmpeg", "-v", "error", "-f", "rawvideo", "-pixel_format", "rgb48le",
                     "-video_size", "192x108", "-framerate", "30", "-i", "-", "-pix_fmt", "gbrp16le",
-                    "-color_range", "pc", "-colorspace", "rgb", "-color_primaries", "bt2020",
-                    "-color_trc", "arib-std-b67" if trc == "hlg" else "smpte2084",
+                    *hdr_color_args(trc),
                     "-c:v", "ffv1", "-threads", "2", "-level", "3", path], input=rgb.tobytes(), check=True)
 
 
@@ -44,6 +43,23 @@ def predict(ref, test, display, device, fps):
         bands = m.lp_norm(channels, m.beta_sch, dim=3, normalize=False)
         distortion = m.lp_norm(bands, m.beta_tch, dim=1, normalize=False)
         return score.item(), m.met2jod(distortion.flatten()).tolist()
+
+
+def compare_cpu(ref, test, display, fps, scores, summary):
+    cpu_jod, cpu_trace = predict(ref, test, display, "cpu", fps)
+    # FP32 PQ decoding differs across devices, including when HLG is rendered to PQ.
+    limits = (2e-3, 5e-4, 3e-3) if display == "standard_hdr_pq" else (1e-4,) * 3
+    assert len(cpu_trace) == len(scores)
+    errors = [np.max(np.abs(np.array(scores) - cpu_trace)), abs(summary["value"] - cpu_jod)]
+    if len(scores) > 1:
+        cpu_qcs = 100 * np.clip((np.array(cpu_trace) - 2) / 8, 0, 1).mean()
+        errors.append(abs(summary["qcs"] - cpu_qcs))
+    comparison = ""
+    for field, error, limit in zip(("trace", "JOD", "QCS"), errors, limits):
+        if not error <= limit:
+            raise AssertionError(f"{display} {fps} MPS vs CPU {field} delta {error} exceeds {limit}")
+        comparison += f" CPU {field} delta {error:.3g}"
+    return comparison
 
 
 def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, custom_peak=False, vmaf=None):
@@ -82,6 +98,7 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
     for result, mode, n in [(frame, "frame", 1), (buffer, "buffer", 6), (capture, "capture", 12 if live else 6)]:
         job = result["job"]
         assert job["mode"] == mode and job["pairs"] == n, job
+        assert tuple(result["inputs"][side]["transfer"] for side in ("left", "right")) == pair
         assert [f["pts_us"] for f in result["timeline"]] == [round(i * 1000/fps)*1000 for i in range(n)]
         model = result["models"]["cvvdp"]
         assert model["device"] == device and model["fallback"] == "none", model
@@ -96,9 +113,10 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
         summary, = [s for s in result["summaries"] if s["metric"] == "cvvdp"]
         assert summary["device"] == device and summary["effective_transfer"] == display.split("_")[-1]
         scores = [s["value"] for s in result["samples"] if s["metric"] == "cvvdp"]
-        reference = "cpu" if device == "mps" else device
-        jod, expected = predict(prepared[0][:n], prepared[1][:n], display, reference, fps)
-        np.testing.assert_allclose(scores + [summary["value"]], expected + [jod], atol=1e-4, rtol=0)
+        ref, test = prepared[0][:n], prepared[1][:n]
+        jod, expected = predict(ref, test, display, device, fps)
+        np.testing.assert_allclose(scores + [summary["value"]], expected + [jod], atol=1e-4, rtol=0,
+                                   equal_nan=False, err_msg=f"{mode} vs whole-clip {device}")
         if n > 1:
             assert summary["kind"] == "jod-equivalent" and summary["pooling"] == "cvvdp-jod"
             assert summary["qcs_lower"] == 2 and summary["qcs_upper"] == 10
@@ -112,7 +130,8 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
                     s = sides[side]
                     assert s["status"] == "ok" and s["device"] == "cpu" and s["effective_transfer"] == trc
                     assert s["qcs_status"] == "not-applicable" and s["kind"] == "pooled-only"
-        print(f"PASS {device} {folder.name} {mode} {n} pairs, {jod:.6f} JOD", flush=True)
+        comparison = compare_cpu(ref, test, display, fps, scores, summary) if device == "mps" else ""
+        print(f"PASS {device} {folder.name} {mode} {n} pairs, {jod:.6f} JOD{comparison}", flush=True)
     if not live:
         for field in ("summaries", "samples", "timeline"):
             assert buffer[field] == capture[field], field

@@ -355,9 +355,10 @@ def midpoints(folder):
 
 
 def simplevqa(root, run):
+    tags = "setparams=color_primaries=bt709:color_trc=bt709"
     for quality in (2, 20):
         subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=25",
-                        "-frames:v", "68", "-an", "-c:v", "mpeg4", "-q:v", str(quality), "-threads", "4",
+                        "-vf", tags, "-frames:v", "68", "-an", "-c:v", "mpeg4", "-q:v", str(quality), "-threads", "4",
                         "-color_primaries", "bt709", "-colorspace", "bt709", "-color_trc", "bt709",
                         root / f"sdr{quality}.mp4"], check=True)
     folder = run("windows", "simplevqa", "sdr2.mp4", "sdr20.mp4")
@@ -385,7 +386,7 @@ def simplevqa(root, run):
     # survive even when VMAF cannot score the selected geometry.
     for height in (720, 1440):
         subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", root / "sdr20.mp4",
-                        "-vf", f"scale=-2:{height}", "-c:v", "mpeg4", "-q:v", "8", "-threads", "4",
+                        "-vf", f"scale=-2:{height},{tags}", "-c:v", "mpeg4", "-q:v", "8", "-threads", "4",
                         "-color_primaries", "bt709", "-colorspace", "bt709", "-color_trc", "bt709",
                         root / f"source{height}.mp4"], check=True)
     mixed = run("mos", "simplevqa", "source720.mp4", "source1440.mp4")

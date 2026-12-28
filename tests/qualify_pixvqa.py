@@ -81,12 +81,15 @@ def fixture(root, trc, side, height=1080, rate="30", count=304):
     filters = ["format=" + ("yuv420p10le" if hdr else "yuv420p")]
     if side == "test":
         filters.append("boxblur=10:2:enable='between(t,3,7)'")
+    primaries = "bt2020" if hdr else "bt709"
+    transfer = {"sdr": "bt709", "hlg": "arib-std-b67", "pq": "smpte2084"}[trc]
+    # FFmpeg 9 can lose output-only tags. Mark frames after format conversion and blur.
+    filters.append(f"setparams=color_primaries={primaries}:color_trc={transfer}")
     subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", f"testsrc2=s={width}x{height}:r={rate}",
                     "-vf", ",".join(filters), "-frames:v", str(count), "-threads", "4", "-c:v", "libx264",
                     "-preset", "veryfast", "-crf", "19" if side == "test" else "12", "-bf", "0", "-g", "30",
                     "-color_range", "tv", "-colorspace", "bt2020nc" if hdr else "bt709",
-                    "-color_primaries", "bt2020" if hdr else "bt709",
-                    "-color_trc", {"sdr": "bt709", "hlg": "arib-std-b67", "pq": "smpte2084"}[trc],
+                    "-color_primaries", primaries, "-color_trc", transfer,
                     "-video_track_timescale", "60000", path], check=True)
     return path
 
@@ -105,6 +108,7 @@ def check_job(case, report, mode, n, device):
     hdr = case.left != "sdr"
     for side, source in zip(("left", "right"), (case.left, case.right)):
         assert report["inputs"][side]["transfer"] == ("bt709" if source == "sdr" else source)
+        assert report["inputs"][side]["primaries"] == ("bt709" if source == "sdr" else "bt2020")
     model = report["models"]["vmaf"]
     family = ("hdr_vmaf_v1.1.8" if hdr else "vmaf_v1.0.16") + ("_hfr" if fps > 30 else "")
     assert model["id"] == family + ("_3d0h" if case.height == 1080 else "_1d5h_2160")

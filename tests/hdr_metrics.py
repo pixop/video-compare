@@ -8,6 +8,13 @@ import numpy as np
 from check_metrics_exports import jobs
 
 
+def hdr_color_args(trc):
+    # FFmpeg 9 also needs the tags on the frames fed to the encoder.
+    transfer = {"hlg": "arib-std-b67", "pq": "smpte2084"}[trc]
+    return ["-vf", f"setparams=color_primaries=bt2020:color_trc={transfer}",
+            "-color_range", "pc", "-colorspace", "rgb", "-color_primaries", "bt2020", "-color_trc", transfer]
+
+
 def pq(rgb, peak):
     # Independent inverse HLG OETF and luminance-dependent OOTF.
     v = rgb.astype(np.float64) / 65535
