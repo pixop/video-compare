@@ -119,7 +119,7 @@ std::vector<std::string> expand_options_files(const argagg::option_results& resu
 }
 
 void print_controls() {
-  const auto& sections = get_control_sections();
+  const auto sections = get_control_sections(MetricShortcuts::FrameAndSequence);
   for (size_t i = 0; i < sections.size(); ++i) {
     const auto& section = sections[i];
     std::cout << section.title << ":" << std::endl << std::endl;

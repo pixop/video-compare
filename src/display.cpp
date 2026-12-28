@@ -1024,7 +1024,7 @@ void Display::rebuild_help_textures() {
 
   add_help_texture(small_font_, " ");
 
-  const auto& sections = get_control_sections();
+  const auto sections = get_control_sections(external_metrics_ ? MetricShortcuts::FrameAndSequence : MetricShortcuts::FrameOnly);
   for (size_t i = 0; i < sections.size(); ++i) {
     const auto& section = sections[i];
 
@@ -1038,9 +1038,7 @@ void Display::rebuild_help_textures() {
     // Reset so the first section item toggles to secondary color (light yellow).
     primary_color = true;
 
-    for (size_t j = 0; j < section.entries.size(); ++j) {
-      const auto& entry = section.entries[j];
-      if (entry.requires_external_metrics && !external_metrics_) continue;
+    for (const auto& entry : section.entries) {
       primary_color = !primary_color;
 
       if (entry.key.empty()) {

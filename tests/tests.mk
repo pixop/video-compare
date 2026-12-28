@@ -28,6 +28,7 @@ tests/test_%$(EXE): tests/test_%.o
 
 # Link the production DurationDeriver, not a test-local implementation.
 tests/test_duration_deriver$(EXE): src/duration_deriver.o
+tests/test_controls$(EXE): src/controls.o
 
 tests/test_frame_metadata$(EXE): TEST_LIBS = $(LDLIBS)
 tests/test_progress_dots$(EXE): TEST_LIBS = $(LDLIBS)
