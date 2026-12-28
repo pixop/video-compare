@@ -70,6 +70,10 @@ std::string pts(const AVFrame& frame) {
   return frame.pts == AV_NOPTS_VALUE ? "unknown" : to_string(frame.pts);
 }
 
+void require_capability(bool available, const char* message) {
+  if (!available) throw WorkerError(ErrorCode::IncompatibleWorker, std::string("FIPC/3: ") + message);
+}
+
 class Session {
  public:
   Session(const metrics::Options& options, const Timeouts& timeouts, const std::atomic<bool>& interrupt, std::atomic<Stage>& stage)
@@ -78,49 +82,12 @@ class Session {
   void connect(Result& result) {
     if (!pipe_.running()) {
       const auto path = pipe_.open(options_.executable, options_.worker_diagnostics);
-      const auto hello = fipc::parse(pipe_.line(Clock::now() + timeouts_.startup));
-      const std::initializer_list<const char*> extra = {
-          "max-pixels", "alignment48", "min48-psnr", "min48-ssim", "min48-msssim"};
-      const auto minor = hello.integer("minor");
-      require(minor <= 4, "unsupported worker version, expected FIPC/3.0 through 3.4");
-      extended_ = minor >= 1;
-      independent_ = minor >= 2;
-      sequences_ = minor >= 3;
-      deferred_ = minor >= 4;
-      hello.check("READY", {"minor", "version", "build", "formats", "modes", "max-side", "max-bytes", "max-frames",
-                            "devices", "metrics", "models", "loaded", "qcs", "transfer", "alignment", "min-psnr", "min-ssim", "min-msssim"},
-                  extended_ ? extra : std::initializer_list<const char*>{});
-      const auto formats = fipc::list(hello.get("formats"));
-      transfers_ = fipc::list(hello.get("transfer"));
-      require(contains(formats, "rgb24") && contains(fipc::list(hello.get("modes")), "frame") &&
-                  contains(transfers_, "sdr") && contains(fipc::list(hello.get("devices")), "cpu"), "worker lacks the SDR frame profile");
-      max_side_ = hello.integer("max-side");
-      max_bytes_ = hello.integer("max-bytes");
-      max_pixels_ = extended_ ? hello.integer("max-pixels") : max_bytes_ / 3;
-      require(max_side_ && max_bytes_ && max_pixels_ && hello.integer("max-frames") && hello.integer("alignment") == 2, "invalid worker limits");
-      if (extended_) require(contains(formats, "rgb48le") && hello.integer("alignment48") == 1, "invalid RGB48 profile");
-      advertised_ = fipc::list(hello.get("metrics"));
-      modes_ = fipc::list(hello.get("modes"));
-      qcs_ = sequences_ ? fipc::list(hello.get("qcs")) : std::vector<std::string>{};
-      max_frames_ = hello.integer("max-frames");
-      for (const auto* name : {"psnr", "ssim", "msssim"}) {
-        const auto min = hello.integer(std::string("min-") + name, max_side_);
-        const bool psnr = std::string(name) == "psnr";
-        require(min >= (psnr ? 2u : 22u), "invalid minimum dimensions");
-        min_side_[name] = min;
-        if (extended_) {
-          const auto min48 = hello.integer(std::string("min48-") + name, max_side_);
-          require(min48 >= (psnr ? 1u : 11u), "invalid RGB48 minimum dimensions");
-          min_side48_[name] = min48;
-          min_side48_[std::string("pu21-") + name] = min48;
-        }
+      const auto greeting = pipe_.line(Clock::now() + timeouts_.startup);
+      try {
+        read_capabilities(path, greeting);
+      } catch (const std::runtime_error& e) {
+        throw WorkerError(ErrorCode::IncompatibleWorker, e.what());
       }
-      protocol_ = "FIPC/3." + to_string(minor);
-      version_ = hello.get("version");
-      build_ = hello.get("build");
-      worker_ = path + " " + hello.get("version") + " (" + hello.get("build") + "), formats=" + hello.get("formats") +
-                ", metrics=" + hello.get("metrics") + ", native-devices=" + hello.get("devices") +
-                ", configured-models=" + hello.get("models");
     }
     result.worker = worker_;
     result.protocol = protocol_;
@@ -181,7 +148,7 @@ class Session {
 
     bool cancel = false;
     for (uint64_t index = 0;; ++index) {
-      require(index < max_frames_, "worker frame limit reached");
+      if (index >= max_frames_) throw WorkerError(ErrorCode::FrameLimit, "FIPC/3: worker frame limit reached");
       exchange(index, count, pair, plan, result);
       result.timeline.push_back(pair.timing);
       pair = {};  // Release both retained buffers before waiting for more input.
@@ -221,6 +188,52 @@ class Session {
   void invalidate() { pipe_.close(false); }
 
  private:
+  void read_capabilities(const std::string& path, const std::string& greeting) {
+    const auto hello = fipc::parse(greeting);
+    const std::initializer_list<const char*> extra = {
+        "max-pixels", "alignment48", "min48-psnr", "min48-ssim", "min48-msssim"};
+    const auto minor = hello.integer("minor");
+    require(minor <= 4, "unsupported worker version, expected FIPC/3.0 through 3.4");
+    extended_ = minor >= 1;
+    independent_ = minor >= 2;
+    sequences_ = minor >= 3;
+    deferred_ = minor >= 4;
+    hello.check("READY", {"minor", "version", "build", "formats", "modes", "max-side", "max-bytes", "max-frames",
+                          "devices", "metrics", "models", "loaded", "qcs", "transfer", "alignment", "min-psnr", "min-ssim", "min-msssim"},
+                extended_ ? extra : std::initializer_list<const char*>{});
+    const auto formats = fipc::list(hello.get("formats"));
+    transfers_ = fipc::list(hello.get("transfer"));
+    require(contains(formats, "rgb24") && contains(fipc::list(hello.get("modes")), "frame") &&
+                contains(transfers_, "sdr") && contains(fipc::list(hello.get("devices")), "cpu"), "worker lacks the SDR frame profile");
+    max_side_ = hello.integer("max-side");
+    max_bytes_ = hello.integer("max-bytes");
+    max_pixels_ = extended_ ? hello.integer("max-pixels") : max_bytes_ / 3;
+    require(max_side_ && max_bytes_ && max_pixels_ && hello.integer("max-frames") && hello.integer("alignment") == 2, "invalid worker limits");
+    if (extended_) require(contains(formats, "rgb48le") && hello.integer("alignment48") == 1, "invalid RGB48 profile");
+    advertised_ = fipc::list(hello.get("metrics"));
+    modes_ = fipc::list(hello.get("modes"));
+    qcs_ = sequences_ ? fipc::list(hello.get("qcs")) : std::vector<std::string>{};
+    max_frames_ = hello.integer("max-frames");
+    for (const auto* name : {"psnr", "ssim", "msssim"}) {
+      const auto min = hello.integer(std::string("min-") + name, max_side_);
+      const bool psnr = std::string(name) == "psnr";
+      require(min >= (psnr ? 2u : 22u), "invalid minimum dimensions");
+      min_side_[name] = min;
+      if (extended_) {
+        const auto min48 = hello.integer(std::string("min48-") + name, max_side_);
+        require(min48 >= (psnr ? 1u : 11u), "invalid RGB48 minimum dimensions");
+        min_side48_[name] = min48;
+        min_side48_[std::string("pu21-") + name] = min48;
+      }
+    }
+    protocol_ = "FIPC/3." + to_string(minor);
+    version_ = hello.get("version");
+    build_ = hello.get("build");
+    worker_ = path + " " + hello.get("version") + " (" + hello.get("build") + "), formats=" + hello.get("formats") +
+              ", metrics=" + hello.get("metrics") + ", native-devices=" + hello.get("devices") +
+              ", configured-models=" + hello.get("models");
+  }
+
   struct Plan {
     explicit Plan(const Result& result) : id(to_string(result.id)), sequence(result.context.mode != Mode::Frame) {
       const auto& r = result.context.region;
@@ -257,8 +270,8 @@ class Session {
     const auto roi = plan.roi;
     const bool sequence = plan.sequence;
     const auto mode = !sequence ? "frame" : ctx.mode == Mode::Buffer ? "buffer" : "capture";
-    require(!sequence || (sequences_ && contains(modes_, mode)), "sequence metrics require a PixVQA worker with FIPC/3.3");
-    require(count <= max_frames_, "buffer exceeds worker frame limit");
+    require_capability(!sequence || (sequences_ && contains(modes_, mode)), "sequence metrics require a PixVQA worker with FIPC/3.3");
+    if (count > max_frames_) throw WorkerError(ErrorCode::FrameLimit, "FIPC/3: buffer exceeds worker frame limit");
     auto selection = options_.expand(a.hdr() || b.hdr(), sequence);
     // Capabilities are additive within FIPC/3.4. Never silently substitute
     // the default model when an older worker lacks a requested override.
@@ -291,10 +304,10 @@ class Session {
     plan.exporting = options_.export_format != metrics::Export::Off;
     plan.perceptual = contains(selection, cvvdp);
     plan.deferred = deferred_ && (contains(selection, simple) || contains(selection, chip) || std::any_of(selection.begin(), selection.end(), fipc::deferred));
-    require(!wide || extended_, "RGB48 requires a PixVQA worker with FIPC/3.1");
+    require_capability(!wide || extended_, "RGB48 requires a PixVQA worker with FIPC/3.1");
     require(extended_ || fipc::domain_error(a, b, "psnr").empty(), "different sample domains");
     if (!plan.nr) {
-      require(!roi.empty(), "independent pictures require a PixVQA worker with FIPC/3.2");
+      require_capability(!roi.empty(), "independent pictures require a PixVQA worker with FIPC/3.2");
       for (const auto* p : {&a, &b}) validate_picture(*p, wide);
       validate_size(roi, wide);
     }
@@ -325,8 +338,8 @@ class Session {
       // The SimpleVQA QCS capability also negotiates the trace when the
       // caller has disabled QCS. Old workers only understand POOLED.
       plan.trace_simple = contains(qcs_, simple);
-      require(plan.trace_simple || (options_.simple_step != "32" && !options_.ranges.count(simple)),
-              "SimpleVQA windows or QCS ranges require an updated PixVQA worker");
+      require_capability(plan.trace_simple || (options_.simple_step != "32" && !options_.ranges.count(simple)),
+                         "SimpleVQA windows or QCS ranges require an updated PixVQA worker");
       result.simple = fipc::SimpleSchedule::make(ctx.rate, plan.trace_simple && options_.simple_step != "native");
       result.simple_sampling = !plan.trace_simple ? "legacy" : result.simple.fixed ? "fixed" : "native";
       if (plan.trace_simple) fields.emplace_back("simple-step", result.simple.fixed ? "32" : "native");
@@ -571,7 +584,7 @@ class Session {
     if (plan.sequence) {
       if (options_.qcs) {
         for (const auto& name : accepted)
-          require(!fipc::supports_qcs(name, plan.trace_simple) || contains(qcs_, name), "worker lacks requested QCS capability");
+          require_capability(!fipc::supports_qcs(name, plan.trace_simple) || contains(qcs_, name), "worker lacks requested QCS capability");
       }
       if (!plan.sides.empty()) {
         plan.schedule.step = result.context.rate.interval(options_.cvqa_interval);
@@ -680,25 +693,25 @@ struct Client::Job {
   Timing first{}, last{};
   bool closed{false}, short_eof{false};
 
-  bool retain(const PairView& view, const metrics::Options& options, std::string& error);
+  bool retain(const PairView& view, const metrics::Options& options, Error& error);
 };
 
-bool Client::Job::retain(const PairView& view, const metrics::Options& options, std::string& error) {
+bool Client::Job::retain(const PairView& view, const metrics::Options& options, Error& error) {
   const auto& context = result->context;
   const bool nr = context.mode == Mode::Frame ? options.frame_nr() : options.sequence_nr();
   const auto& roi = context.region;
-  error.clear();
+  error = {};
   const auto* left = view.left;
   const auto* right = view.right;
   const bool empty = !roi.x && !roi.y && !roi.w && !roi.h;
   if (!left || !right || left->format != right->format || left->width != right->width || left->height != right->height ||
       (!(nr && empty) && (!valid(left, roi) || !valid(right, roi))) ||
       (nr && (!valid(left, {0, 0, left->width, left->height}) || !valid(right, {0, 0, right->width, right->height})))) {
-    error = "requires matching reference-counted RGB24 or RGB48LE frames and a valid region";
+    error = {ErrorCode::Other, "requires matching reference-counted RGB24 or RGB48LE frames and a valid region"};
     return false;
   }
   if (std::max(roi.w, roi.h) > static_cast<int>(fipc::max_dimension) || static_cast<uint64_t>(roi.w) * roi.h > fipc::max_pixels) {
-    error = "comparison region is too large for PixVQA";
+    error = {ErrorCode::PictureTooLarge, "comparison region is too large for PixVQA"};
     return false;
   }
 
@@ -708,13 +721,13 @@ bool Client::Job::retain(const PairView& view, const metrics::Options& options, 
   const fipc::Rect crop{roi.x, roi.y, roi.w, roi.h};
   for (const auto* side : {&a, &b}) {
     if (!empty && !side->active.contains(crop)) {
-      error = "region includes canvas padding";
+      error = {ErrorCode::Other, "region includes canvas padding"};
       return false;
     }
     if (nr) continue;  // A bad color tag need only disqualify one side.
-    error = side->unsupported(left->format == AV_PIX_FMT_RGB24 ? 8 : 16);
-    if (!error.empty()) {
-      error = std::string(side == &a ? "reference " : "test ") + error;
+    const auto reason = side->unsupported(left->format == AV_PIX_FMT_RGB24 ? 8 : 16);
+    if (!reason.empty()) {
+      error = side == &a ? Error{ErrorCode::ReferenceColor, "reference " + reason} : Error{ErrorCode::TestColor, "test " + reason};
       return false;
     }
   }
@@ -722,7 +735,7 @@ bool Client::Job::retain(const PairView& view, const metrics::Options& options, 
   const Timing t{view.pts, std::max<int64_t>(0, view.duration), view.shift, left->pts, right->pts,
                  FrameMetadata::get_filter_generation(left), FrameMetadata::get_filter_generation(right)};
   if (count >= max_sequence_pairs) {
-    error = "too many pairs. Reduce duration or buffer length";
+    error = {ErrorCode::FrameLimit, "too many pairs. Reduce duration or buffer length"};
     return false;
   }
   if (!count) {
@@ -747,7 +760,7 @@ bool Client::Job::retain(const PairView& view, const metrics::Options& options, 
         left_geometry != geometry(left) || right_geometry != geometry(right) ||
         t.left_generation != first.left_generation || t.right_generation != first.right_generation ||
         (t.pts != AV_NOPTS_VALUE && last.pts != AV_NOPTS_VALUE && t.pts < last.pts)) {
-      error = "comparison changed during the sequence";
+      error = {ErrorCode::ComparisonChanged, "comparison changed during the sequence"};
       return false;
     }
   }
@@ -757,8 +770,9 @@ bool Client::Job::retain(const PairView& view, const metrics::Options& options, 
     if (context.mode == Mode::Capture) remaining_bytes = uint64_t{512} << 20;
     for (const auto* frame : {left, right}) {
       if (frame->buf[0]->size > remaining_bytes) {
-        error = context.mode == Mode::Capture ? "capture pair exceeds 512 MiB. Reduce the comparison dimensions" :
-                                                "snapshot exceeds memory limit. Use Alt+M to stream or reduce --frame-buffer-size";
+        error = context.mode == Mode::Capture
+                    ? Error{ErrorCode::PictureTooLarge, "capture pair exceeds 512 MiB. Reduce the comparison dimensions"}
+                    : Error{ErrorCode::SnapshotTooLarge, "snapshot exceeds memory limit. Use Alt+M to stream or reduce --frame-buffer-size"};
         return false;
       }
       remaining_bytes -= frame->buf[0]->size;
@@ -766,7 +780,7 @@ bool Client::Job::retain(const PairView& view, const metrics::Options& options, 
   }
   OwnedPair pair{Frame(av_frame_clone(left)), Frame(av_frame_clone(right)), t};
   if (!pair.left || !pair.right) {
-    error = "could not retain frames";
+    error = {ErrorCode::Other, "could not retain frames"};
     return false;
   }
   pending.push_back(std::move(pair));
@@ -835,28 +849,28 @@ bool Client::cancel() {
   return true;
 }
 
-bool Client::submit(const AVFrame* left, const AVFrame* right, FrameContext context, std::string& error) {
+bool Client::submit(const AVFrame* left, const AVFrame* right, FrameContext context, Error& error) {
   const auto* clock = context.swapped ? right : left;
   return submit({left, right, clock ? clock->pts : AV_NOPTS_VALUE, context.duration_us, 0}, context, error);
 }
 
-bool Client::submit(const PairView& pair, FrameContext context, std::string& error) {
+bool Client::submit(const PairView& pair, FrameContext context, Error& error) {
   context.mode = Mode::Frame;
   return start({pair}, context, error);
 }
 
-bool Client::sequence(const std::vector<PairView>& pairs, FrameContext context, std::string& error) {
+bool Client::sequence(const std::vector<PairView>& pairs, FrameContext context, Error& error) {
   if (pairs.empty() || context.mode == Mode::Frame || (context.mode == Mode::Capture && pairs.size() != 1)) {
-    error = "expected a synchronized buffer or one capture start pair";
+    error = {ErrorCode::Other, "expected a synchronized buffer or one capture start pair"};
     return false;
   }
   return start(pairs, context, error);
 }
 
-bool Client::start(const std::vector<PairView>& pairs, FrameContext context, std::string& error) {
+bool Client::start(const std::vector<PairView>& pairs, FrameContext context, Error& error) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (busy_) {
-    error = "previous request is still pending";
+    error = {ErrorCode::Other, "previous request is still pending"};
     return false;
   }
   auto next = std::make_unique<Job>();
@@ -883,10 +897,10 @@ bool Client::has_credit() {
   return job_ && !cancelled_ && !job_->closed && job_->pending.size() < 2;
 }
 
-bool Client::append(const PairView& pair, std::string& error) {
+bool Client::append(const PairView& pair, Error& error) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!job_ || job_->closed || cancelled_ || job_->pending.size() >= 2) {
-    error = "capture cannot accept a pair";
+    error = {ErrorCode::Other, "capture cannot accept a pair"};
     return false;
   }
   if (!job_->retain(pair, options_, error)) return false;
@@ -959,8 +973,12 @@ void Client::run(ModelEligibility eligible) {
           result.span_us = span(job->first, job->last);
         }
       }
+    } catch (const WorkerError& e) {
+      result.error = {e.code, e.what()};
     } catch (const std::exception& e) {
-      result.error = e.what();
+      result.error = {ErrorCode::Other, e.what()};
+    }
+    if (!result.error.empty()) {
       result.scores.clear();
       session.invalidate();
     }
@@ -1002,7 +1020,7 @@ void Client::run(ModelEligibility eligible) {
     if (stop_) return;
     if (cancelled_) {
       result.scores.clear();
-      result.error = "cancelled";
+      result.error = {ErrorCode::Cancelled, "cancelled"};
     }
     completed_ = std::move(retired->result);
     stage_ = Stage::Idle;

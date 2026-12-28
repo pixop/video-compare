@@ -112,9 +112,9 @@ void Jobs::report_problem(const std::string& reason) {
   display_.set_pending_message(reason);
 }
 
-void Jobs::report_failure(const std::string& reason) {
-  if (config_.verbose) std::cerr << "PixVQA: " << reason << std::endl;
-  report_problem(failure_message(reason));
+void Jobs::report_failure(const pixvqa_ipc::Error& error) {
+  if (config_.verbose) std::cerr << "PixVQA: " << error.detail << std::endl;
+  report_problem(failure_message(error.code));
 }
 
 void Jobs::start_client(const AVFrame* left, const AVFrame* right) {
@@ -138,7 +138,7 @@ void Jobs::start_client(const AVFrame* left, const AVFrame* right) {
     preloading_ = config_.metrics.preload;
     if (preloading_) progress();
   } catch (const std::exception& e) {
-    report_failure(e.what());
+    report_failure({pixvqa_ipc::ErrorCode::Other, e.what()});
   }
 }
 
@@ -158,7 +158,7 @@ void Jobs::measure_frame(const AVFrame* left, const AVFrame* right, int64_t dura
     ctx.duration_us = pair.duration;
     if (position) ctx.rate = position->rate;
     if (prepare(left, right, ctx)) {
-      std::string error;
+      pixvqa_ipc::Error error;
       if (client_->submit(pair, ctx, error)) {
         pending_ = true;
         context_ = ctx;
@@ -275,7 +275,7 @@ void Jobs::input(size_t right_index, bool seeking, bool unseekable) {
   ctx.mode = mode;
   ctx.rate = start->rate;
   if (!prepare(pairs.front().left, pairs.front().right, ctx)) return;
-  std::string error;
+  pixvqa_ipc::Error error;
   if (!client_->sequence(pairs, ctx, error)) return report_failure(error);
   pending_ = true;
   context_ = ctx;
@@ -375,12 +375,12 @@ bool Jobs::pump(bool eof) {
       capture.open = false;
       return false;
     }
-    std::string error;
+    pixvqa_ipc::Error error;
     if (!client_->append(pair, error)) {
       poll();
       if (pending_) {
-        if (config_.verbose) std::cerr << "PixVQA: " << error << std::endl;
-        cancel(failure_message(error));
+        if (config_.verbose) std::cerr << "PixVQA: " << error.detail << std::endl;
+        cancel(failure_message(error.code));
       }
       return false;
     }

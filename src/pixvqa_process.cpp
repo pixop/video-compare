@@ -1,4 +1,5 @@
 #include "pixvqa_process.h"
+#include "pixvqa_error.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -28,7 +29,7 @@ std::string resolve(const std::string& override_path) {
   if (!override_path.empty()) {
     if (absolute(override_path)) return override_path;
     char* cwd = SDL_GetCurrentDirectory();
-    if (!cwd) throw std::runtime_error(SDL_GetError());
+    if (!cwd) throw WorkerError(ErrorCode::Launch, SDL_GetError());
     const std::string path = std::string(cwd) + override_path;
     SDL_free(cwd);
     return path;
@@ -59,7 +60,7 @@ std::string resolve(const std::string& override_path) {
     if (end == std::string::npos) break;
     start = end + 1;
   }
-  throw std::runtime_error("pixvqa not found on PATH. Install PixVQA or supply --pixvqa PATH");
+  throw WorkerError(ErrorCode::NotFound, "pixvqa not found on PATH. Install PixVQA or supply --pixvqa PATH");
 }
 
 // Wait in short, cancellable slices. Sleeping a millisecond per full pipe
@@ -116,16 +117,16 @@ std::string Process::open(const std::string& executable, bool diagnostics) {
     }
     SDL_DestroyProperties(props);
   }
-  if (!process_) throw std::runtime_error("could not launch " + path + ": " + SDL_GetError());
+  if (!process_) throw WorkerError(ErrorCode::Launch, "could not launch " + path + ": " + SDL_GetError());
   input_ = SDL_GetProcessInput(process_);
   output_ = SDL_GetProcessOutput(process_);
-  if (!input_ || !output_) throw std::runtime_error("missing worker pipes");
+  if (!input_ || !output_) throw WorkerError(ErrorCode::Launch, "missing worker pipes");
   return path;
 }
 
 void Process::check(Clock::time_point deadline, const char* operation) const {
-  if (interrupt_) throw std::runtime_error("cancelled");
-  if (Clock::now() >= deadline) throw std::runtime_error(std::string("worker timed out during ") + operation);
+  if (interrupt_) throw WorkerError(ErrorCode::Cancelled, "cancelled");
+  if (Clock::now() >= deadline) throw WorkerError(ErrorCode::Timeout, std::string("worker timed out during ") + operation);
 }
 
 void Process::send(const std::string& control, Clock::time_point deadline) {
@@ -138,7 +139,7 @@ void Process::write(const uint8_t* pixels, size_t size, Clock::duration inactivi
     check(deadline, "transfer");
     const auto written = SDL_WriteIO(input_, pixels, std::min<size_t>(size, 65536));
     if (written == 0) {
-      if (SDL_GetIOStatus(input_) != SDL_IO_STATUS_NOT_READY) throw std::runtime_error("worker closed its input");
+      if (SDL_GetIOStatus(input_) != SDL_IO_STATUS_NOT_READY) throw WorkerError(ErrorCode::WorkerStopped, "worker closed its input");
       wait_for_io(input_, true);
       continue;
     }
@@ -163,7 +164,7 @@ std::string Process::line(Clock::time_point deadline) {
     if (bytes) {
       pending_.append(buffer, bytes);
     } else {
-      if (SDL_GetIOStatus(output_) != SDL_IO_STATUS_NOT_READY) throw std::runtime_error("worker exited before completing its reply");
+      if (SDL_GetIOStatus(output_) != SDL_IO_STATUS_NOT_READY) throw WorkerError(ErrorCode::WorkerStopped, "worker exited before completing its reply");
       wait_for_io(output_, false);
     }
   }

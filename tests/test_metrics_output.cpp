@@ -171,9 +171,15 @@ void errors() {
   result.models["cvqa-hdr-nr"].unavailable = "cvqa-not-configured";
   expect(metrics::preload_message(result, false) == "CVQA-HDR-NR is not configured in PixVQA\n", "model setup message");
   contains(metrics::preload_message(result, true), "cvqa-not-configured");
-  contains(metrics::failure_message("pixvqa not found on PATH"), "--pixvqa");
-  contains(metrics::failure_message("could not launch /path/to/worker"), "--pixvqa");
-  contains(metrics::failure_message("arbitrary process error"), "-v");
+  contains(metrics::failure_message(ErrorCode::NotFound), "--pixvqa");
+  contains(metrics::failure_message(ErrorCode::Launch), "--pixvqa");
+  contains(metrics::failure_message(ErrorCode::IncompatibleWorker), "Incompatible PixVQA version");
+  contains(metrics::failure_message(ErrorCode::Timeout), "timed out");
+  contains(metrics::failure_message(ErrorCode::WorkerStopped), "stopped unexpectedly");
+  contains(metrics::failure_message(ErrorCode::SnapshotTooLarge), "Alt+M");
+  contains(metrics::failure_message(ErrorCode::ReferenceColor), "left video");
+  contains(metrics::failure_message(ErrorCode::TestColor), "right video");
+  contains(metrics::failure_message(ErrorCode::Other), "-v");
 }
 }  // namespace
 

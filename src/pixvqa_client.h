@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 #include "metrics_options.h"
+#include "pixvqa_error.h"
 #include "pixvqa_picture.h"
 #include "pixvqa/fipc_sequence.hpp"
 
@@ -143,7 +144,8 @@ struct Result {
   uint64_t span_us{0};
   bool short_eof{false};
   uint64_t submitted{0}, processed{0};
-  std::string error, export_error;
+  Error error;
+  std::string export_error;
   std::vector<std::string> files;
 
   bool has_model(const std::string& metric) const { return models.count(metric) != 0; }
@@ -159,13 +161,13 @@ class Client {
 
   // Keeps independent AVFrame references until the exchange has finished.
   // Never waits for a preceding job, the subprocess or the scoring thread.
-  bool submit(const AVFrame* left, const AVFrame* right, FrameContext context, std::string& error);
-  bool submit(const PairView& pair, FrameContext context, std::string& error);
+  bool submit(const AVFrame* left, const AVFrame* right, FrameContext context, Error& error);
+  bool submit(const PairView& pair, FrameContext context, Error& error);
   // A buffer snapshot is sealed at submission. A live capture starts
   // with one pair and can accept at most two additional unconsumed pairs.
-  bool sequence(const std::vector<PairView>& pairs, FrameContext context, std::string& error);
+  bool sequence(const std::vector<PairView>& pairs, FrameContext context, Error& error);
   bool has_credit();
-  bool append(const PairView& pair, std::string& error);
+  bool append(const PairView& pair, Error& error);
   void finish(bool short_eof);
   size_t processed() const { return processed_.load(); }
   static constexpr size_t max_sequence_pairs = 100000;
@@ -176,7 +178,7 @@ class Client {
 
  private:
   struct Job;
-  bool start(const std::vector<PairView>& pairs, FrameContext context, std::string& error);
+  bool start(const std::vector<PairView>& pairs, FrameContext context, Error& error);
   void run(ModelEligibility eligible);
 
   const metrics::Options options_;

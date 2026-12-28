@@ -48,7 +48,7 @@ class Jobs {
   };
   void start_client(const AVFrame* left, const AVFrame* right);
   void report_problem(const std::string& reason);
-  void report_failure(const std::string& reason);
+  void report_failure(const pixvqa_ipc::Error& error);
   void cancel(const std::string& reason = {});
   void busy();
   enum class Activity { Measuring, Paused, Waiting };

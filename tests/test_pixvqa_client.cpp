@@ -435,13 +435,16 @@ void submit(Client& client, int side = 32, bool test_invalid = false) {
     FrameMetadata::set_filter_generation(frame, frame == ref ? 3 : 4);
   }
   const FrameContext context{{1, 1, side, side}, 1, true, 40000};
-  string error;
+  Error error;
   if (test_invalid) {
     ref->color_trc = AVCOL_TRC_SMPTE2084;
-    expect(!client.submit(ref, test, context, error), "accepted PQ");
+    expect(!client.submit(ref, test, context, error) && error.code == ErrorCode::ReferenceColor, "accepted PQ");
     ref->color_trc = AVCOL_TRC_ARIB_STD_B67;
     expect(!client.submit(ref, test, context, error), "accepted HLG");
     ref->color_trc = AVCOL_TRC_BT709;
+    test->color_trc = AVCOL_TRC_SMPTE2084;
+    expect(!client.submit(ref, test, context, error) && error.code == ErrorCode::TestColor, "wrong test color error");
+    test->color_trc = AVCOL_TRC_UNSPECIFIED;
     ref->format = AV_PIX_FMT_RGB48LE;
     expect(!client.submit(ref, test, context, error), "accepted RGB48");
     ref->format = AV_PIX_FMT_RGB24;
@@ -453,8 +456,8 @@ void submit(Client& client, int side = 32, bool test_invalid = false) {
     expect(!client.submit(ref, test, context, error), "accepted undersized buffer");
     ref->buf[0]->size = saved;
   }
-  if (!client.submit(ref, test, context, error)) throw std::runtime_error("submit failed: " + error);
-  expect(!client.submit(ref, test, context, error) && error.find("pending") != string::npos, "missing busy feedback");
+  if (!client.submit(ref, test, context, error)) throw std::runtime_error("submit failed: " + error.detail);
+  expect(!client.submit(ref, test, context, error) && error.detail.find("pending") != string::npos, "missing busy feedback");
   av_frame_free(&ref);
   av_frame_free(&test);
   // Retire the entire pool before consuming any results.
@@ -462,7 +465,7 @@ void submit(Client& client, int side = 32, bool test_invalid = false) {
 
 Result success(Client& client) {
   auto result = wait_result(client);
-  expect(result.error.empty(), "unexpected failure: " + result.error);
+  expect(result.error.empty(), "unexpected failure: " + result.error.detail);
   expect(result.left_key == "-123:3" && result.right_key == "7000:4" && result.context.swapped && result.context.right_index == 1, "lost attribution");
   return result;
 }
@@ -496,7 +499,7 @@ void submit_golden48(Client& client, bool nr = false) {
   context.fit = ConversionFit::Native;
   context.left_settings = {2, {203, hdr_color::HlgReference(10000)}};
   context.right_settings.gain = 0.5F;
-  string error;
+  Error error;
   auto bad = context;
   bad.region.x = 0;
   expect(!client.submit(ref, test, bad, error), "accepted canvas bars");
@@ -512,7 +515,7 @@ void submit_golden48(Client& client, bool nr = false) {
   ref->linesize[0] = 41;
   expect(!client.submit(ref, test, context, error), "short RGB48 pitch");
   ref->linesize[0] = pitch;
-  if (!client.submit(ref, test, context, error)) throw std::runtime_error(error);
+  if (!client.submit(ref, test, context, error)) throw std::runtime_error(error.detail);
   av_frame_free(&ref);
   av_frame_free(&test);
 }
@@ -561,12 +564,12 @@ void check_levels(const string& path) {
       auto& settings = swap ? ctx.right_settings : ctx.left_settings;
       settings.levels.hlg = hdr_color::HlgReference(static_cast<float>(test.first));
       settings.gain = swap ? 2 : 1;  // already baked in
-      string error;
-      if (!client.submit(swap ? pq : hlg, swap ? hlg : pq, ctx, error)) throw std::runtime_error(error);
+      Error error;
+      if (!client.submit(swap ? pq : hlg, swap ? hlg : pq, ctx, error)) throw std::runtime_error(error.detail);
       ctx.right_index = 0;
       settings.levels.hlg = hdr_color::HlgReference(1000);
       auto result = wait_result(client);
-      expect(result.error.empty() && result.context.right_index == rendition, "lost settings: " + result.error);
+      expect(result.error.empty() && result.context.right_index == rendition, "lost settings: " + result.error.detail);
       expect(result.left.nr.str() == (swap ? "0:2:20:18" : "2:2:18:19") &&
              result.right.nr.str() == (swap ? "3:0:18:20" : "3:1:19:19"), "independent visible crops");
       expect(result.scores.size() == 4 && result.scores[0].name == "vmaf" &&
@@ -580,8 +583,8 @@ void check_levels(const string& path) {
   }
   FrameContext ctx{{3, 2, 17, 17}, 0, false, 40000};
   ctx.left_settings.levels.sdr_white_nits = 203;
-  string error;
-  if (!client.submit(hlg, pq, ctx, error)) throw std::runtime_error(error);
+  Error error;
+  if (!client.submit(hlg, pq, ctx, error)) throw std::runtime_error(error.detail);
   const auto sdr = wait_result(client);
   expect(sdr.error.empty() && sdr.scores.size() == 4 && sdr.scores[1].name == "psnr" && sdr.scores[1].value > 0 &&
          sdr.left.white == 203 && sdr.right.white == 100, "SDR RGB48 was treated as HDR");
@@ -606,7 +609,7 @@ void check_sequence(const string& path, bool real) {
   ctx.rate = {25, 1, 1};
   const PairView p{a, a, 0, 40000, 0}, q{b, b, 40000, 40000, 0};
   const auto options = metrics::parse({"psnr"}, {"device=cpu:threads=1"}, {}, {path});
-  string error;
+  Error error;
   // Finalize only after a catch-up replacement. A held source frame
   // can be valid at more than one comparison instant.
   metrics::History history;
@@ -638,7 +641,7 @@ void check_sequence(const string& path, bool real) {
       expect(!result.error.empty() && result.scores.empty(), "accepted invalid delayed score");
       continue;
     }
-    expect(result.error.empty() && result.scores.size() == 2, "wrong deferred exchange " + result.error);
+    expect(result.error.empty() && result.scores.size() == 2, "wrong deferred exchange " + result.error.detail);
     const auto& score = result.scores.back();
     expect(score.name == "xpsnr" && score.perfect && score.samples.size() == 2 && score.qcs == 100 &&
            score.samples.front().index == 0 && score.samples.back().index == 1, "wrong deferred score");
@@ -656,7 +659,7 @@ void check_sequence(const string& path, bool real) {
         expect(!result.error.empty() && result.scores.empty(), "invalid MOS accepted " + mode);
         continue;
       }
-      expect(result.error.empty() && result.scores.size() == 1, "failed MOS summary " + mode + " " + result.error);
+      expect(result.error.empty() && result.scores.size() == 1, "failed MOS summary " + mode + " " + result.error.detail);
       const auto& score = result.scores.front();
       expect(score.value == 7.5 && score.qcs == 75, "MOS changed the CVQA scale");
       if (mode == "nr-mos-ok") {
@@ -684,12 +687,12 @@ void check_sequence(const string& path, bool real) {
       if (mode != "sv-ok" && mode != "sv-trace") {
         expect(!result.error.empty() && result.scores.empty(), "incorrect window metadata accepted");
       } else if (trace) {
-        expect(result.error.empty() && result.scores.size() == 1, "SimpleVQA trace " + result.error);
+        expect(result.error.empty() && result.scores.size() == 1, "SimpleVQA trace " + result.error.detail);
         const auto& score = result.scores.front();
         expect(score.windows && score.samples.size() == 2 && score.samples.back().index == 32 &&
                score.value == 3.25 && score.worst_index == 32 && score.qcs == 56.25, "wrong window summary");
       } else {
-        expect(result.error.empty() && result.scores.size() == 1 && result.models.at("simplevqa").warm, "SimpleVQA " + result.error);
+        expect(result.error.empty() && result.scores.size() == 1 && result.models.at("simplevqa").warm, "SimpleVQA " + result.error.detail);
         const auto& score = result.scores.front();
         expect(score.name == "simplevqa" && score.side == "right" && score.value == 2.75 &&
                score.samples.empty() && score.spatial_samples == 8, "wrong pooled SimpleVQA score");
@@ -702,22 +705,22 @@ void check_sequence(const string& path, bool real) {
     expect(!client.sequence({}, ctx, error), "empty snapshot accepted");
     const auto saved_size = a->buf[0]->size;
     a->buf[0]->size = SIZE_MAX;
-    expect(!client.sequence({p}, ctx, error) && error.find("Alt+M") != string::npos, "missing snapshot limit");
+    expect(!client.sequence({p}, ctx, error) && error.code == ErrorCode::SnapshotTooLarge, "missing snapshot limit");
     auto live = ctx;
     live.mode = Mode::Capture;
-    expect(!client.sequence({p}, live, error) && error.find("512 MiB") != string::npos, "missing capture byte limit");
+    expect(!client.sequence({p}, live, error) && error.code == ErrorCode::PictureTooLarge, "missing capture byte limit");
     a->buf[0]->size = saved_size;
     FrameMetadata::set_filter_generation(b, 1);
-    expect(!client.sequence({p, q}, ctx, error), "mixed filter generations accepted");
+    expect(!client.sequence({p, q}, ctx, error) && error.code == ErrorCode::ComparisonChanged, "mixed filter generations accepted");
     FrameMetadata::set_filter_generation(b, 0);
     FrameMetadata::set_original_dimensions(b, 4, 2);
     expect(!client.sequence({p, q}, ctx, error), "changed source geometry accepted");
     FrameMetadata::set_original_dimensions(b, 2, 2);
     expect(!client.sequence({q, p}, ctx, error), "backwards snapshot accepted");
-    expect(client.sequence({p, q}, ctx, error), "snapshot submit failed " + error);
+    expect(client.sequence({p, q}, ctx, error), "snapshot submit failed " + error.detail);
     const auto result = wait_result(client);
     expect(result.error.empty() && result.span_us == 80000 && result.timeline.size() == 2 && result.timeline.back().pts == 40000,
-           "lost sequence clock " + result.error);
+           "lost sequence clock " + result.error.detail);
     const auto& score = result.scores.at(0);
     expect(score.perfect && score.minimum_perfect && score.worst_index == 0 && score.samples.size() == 2 &&
            score.samples.back().index == 1 && score.qcs == 100 && !score.excluded, "wrong perfect-frame QCS");
@@ -740,7 +743,7 @@ void check_sequence(const string& path, bool real) {
       expect(!slow.has_credit() && !slow.append(q, error), "slow worker queue exceeded");
       expect(av_buffer_get_ref_count(a->buf[0]) == before + 6, "unbounded capture references");
       slow.cancel();
-      expect(wait_result(slow).error == "cancelled", "slow capture not cancelled");
+      expect(wait_result(slow).error.code == ErrorCode::Cancelled, "slow capture not cancelled");
       const auto limit = Clock::now() + seconds(1);
       while (av_buffer_get_ref_count(a->buf[0]) != before && Clock::now() < limit) SDL_Delay(1);
       expect(av_buffer_get_ref_count(a->buf[0]) == before, "capture retained frames after cancellation");
@@ -752,20 +755,20 @@ void check_sequence(const string& path, bool real) {
       expect(client.sequence({p, q}, ctx, error), "could not submit bad sequence");
       const auto result = wait_result(client);
       expect(!result.error.empty() && result.scores.empty(), string("invalid sequence accepted ") + mode);
-      if (string(mode) == "preview") expect(result.error.find("FIPC/3.3") != string::npos, "missing version guidance");
+      if (string(mode) == "preview") expect(result.error.code == ErrorCode::IncompatibleWorker && result.error.detail.find("FIPC/3.3") != string::npos, "missing version guidance");
     }
   } else {
     ctx.mode = Mode::Capture;
     Client client(metrics::parse({"psnr"}, {"threads=1"}, {"psnr=10:19.5"}, {path}));
     for (int attempt = 0; attempt < 2; ++attempt) {
       expect(!client.sequence({p, q}, ctx, error), "capture accepted two initial frames");
-      expect(client.sequence({p}, ctx, error), "capture failed " + error);
+      expect(client.sequence({p}, ctx, error), "capture failed " + error.detail);
       const auto deadline = Clock::now() + seconds(3);
       while (!client.processed() && Clock::now() < deadline) SDL_Delay(1);
       expect(client.processed() == 1 && client.has_credit(), "missing consume credit");
       if (!attempt) {
         client.cancel();
-        expect(wait_result(client).error == "cancelled", "lost paused cancellation");
+        expect(wait_result(client).error.code == ErrorCode::Cancelled, "lost paused cancellation");
         continue;
       }
       expect(client.append({b, a, 40000, 40000, -40000}, error), "held frame rejected");
@@ -773,7 +776,7 @@ void check_sequence(const string& path, bool real) {
       expect(!client.has_credit() && !client.append(q, error), "closed capture accepted appends");
       const auto result = wait_result(client);
       expect(result.error.empty() && result.short_eof && result.span_us == 80000 &&
-             result.timeline.at(1).shift == -40000 && result.timeline.at(1).right_pts == 0, "capture timing " + result.error);
+             result.timeline.at(1).shift == -40000 && result.timeline.at(1).right_pts == 0, "capture timing " + result.error.detail);
       expect(result.scores.at(0).qcs == 100 && result.scores.at(0).bounds == fipc::Bounds{10, 19.5}, "lost custom bounds");
     }
     ctx.mode = Mode::Buffer;
@@ -819,12 +822,12 @@ void check_vmaf(const string& path, bool real) {
     FrameContext crop{};
     crop.left_visible = {13, 25, 217, 219};
     crop.right_visible = {450, 6, 215, 216};
-    string why;
+    Error why;
     if (real) {
       Client client(metrics::parse({"cambi"}, {"roi=visible"}, {}, {path}));
       expect(client.submit(frames[0], frames[3], crop, why), "independent CAMBI submit");
       const auto result = wait_result(client);
-      expect(result.error.empty() && !result.scores.empty(), "invalid CAMBI result " + result.error);
+      expect(result.error.empty() && !result.scores.empty(), "invalid CAMBI result " + result.error.detail);
       if (result.scores.front().unavailable != "libvmaf-unavailable") {
         expect(result.scores.size() == 2 && result.scores.front().side == "right" &&
                result.scores.front().unavailable == "cambi-needs-216x216" && result.scores.back().side == "left" &&
@@ -836,13 +839,13 @@ void check_vmaf(const string& path, bool real) {
         Client client(metrics::parse({"cambi"}, {"roi=visible:nr-sides=left"}, {}, {path}));
         expect(client.submit(frames[0], frames[3], crop, why), "CAMBI validation submit");
         const auto result = wait_result(client);
-        expect(result.error.find("CAMBI") != string::npos && result.scores.empty(), "invalid CAMBI reply accepted");
+        expect(result.error.detail.find("CAMBI") != string::npos && result.scores.empty(), "invalid CAMBI reply accepted");
       }
     }
   }
   // VMAF remains on the CPU even with a preferred learned accelerator.
   const auto options = metrics::parse({"vmaf"}, {"threads=2:device=cuda"}, {}, {path});
-  string error;
+  Error error;
   if (!real) {
     for (const string mode : {"vm-chip", "vm-chip-old"}) {
       scenario(mode.c_str());
@@ -863,14 +866,14 @@ void check_vmaf(const string& path, bool real) {
       Client client(metrics::parse({"cvvdp"}, {"device=cpu"}, {}, {path}));
       expect(client.submit(frames[0], frames[1], ctx, error), "ColorVideoVDP metadata test submit");
       const auto reply = wait_result(client);
-      expect(reply.error.find("ColorVideoVDP") != string::npos && reply.scores.empty(), "invalid display accepted");
+      expect(reply.error.detail.find("ColorVideoVDP") != string::npos && reply.scores.empty(), "invalid display accepted");
     }
     for (const char* mode : {"vm-missing", "vm-sdr", "vm-color"}) {
       scenario(mode);
       Client client(options);
       expect(client.submit(frames[0], frames[1], ctx, error), "VMAF metadata test submit");
       const auto reply = wait_result(client);
-      expect(reply.error.find("VMAF") != string::npos && reply.scores.empty(), "invalid VMAF metadata accepted");
+      expect(reply.error.detail.find("VMAF") != string::npos && reply.scores.empty(), "invalid VMAF metadata accepted");
     }
   } else {
     Client client(options);
@@ -881,7 +884,7 @@ void check_vmaf(const string& path, bool real) {
       ctx.mode = Mode::Frame;
       expect(client.submit(left, right, ctx, error), "VMAF frame submit");
       const auto frame = wait_result(client, 30000);
-      expect(frame.error.empty() && frame.scores.size() == 1, "invalid frame response " + frame.error);
+      expect(frame.error.empty() && frame.scores.size() == 1, "invalid frame response " + frame.error.detail);
       if (frame.scores.front().unavailable == "libvmaf-unavailable") break;  // portable build
       const auto& meta = frame.vmaf;
       expect(frame.device == "cpu" && meta.model == "hdr_vmaf_v1.1.8_3d0h" && meta.depth == 10 && meta.color_ref == "limited:bt2020:pq:bt2020nc" &&
@@ -901,7 +904,7 @@ void check_vmaf(const string& path, bool real) {
         }
         const auto result = wait_result(client, 30000);
         expect(result.error.empty() && result.vmaf.sha256 == meta.sha256 && result.scores.size() == 1,
-               "VMAF sequence response " + result.error);
+               "VMAF sequence response " + result.error.detail);
         const auto& score = result.scores.front();
         expect(score.samples.size() == 2 && score.samples[0].index == 0 && score.samples[1].index == 1 &&
                result.timeline.at(1).pts == 50333 && score.qcs_unavailable.empty() && score.bounds == fipc::Bounds{70, 100} &&
@@ -996,7 +999,7 @@ void check_learned(const string& path) {
     Client client(metrics::parse({"cvqa-hdr-nr"}, {"device=" + test.requested}, {}, {path}));
     submit_golden48(client, true);
     const auto result = wait_result(client);
-    expect(result.error.find("device") != string::npos && result.scores.empty(), "invalid device reply for " + test.requested);
+    expect(result.error.detail.find("device") != string::npos && result.scores.empty(), "invalid device reply for " + test.requested);
   }
   scenario("nr-oom");
   {
@@ -1018,7 +1021,7 @@ void check_learned(const string& path) {
     Timeouts timeouts;
     timeouts.load = milliseconds(200);
     Client client(metrics::parse({"nr"}, {"preload=on"}, {}, {path}), timeouts);
-    expect(wait_result(client).error.find("timed out") != string::npos, "stuck model load did not time out");
+    expect(wait_result(client).error.code == ErrorCode::Timeout, "stuck model load did not time out");
   }
 }
 
@@ -1067,18 +1070,18 @@ void export_case(const string& path, const string& name) {
       for (int i = 0; i < (trace ? 65 : 8); ++i) pairs.push_back({a, a, i * duration, duration, -25000});
     }
     if (name == "cancel") pairs.resize(1);
-    string error;
-    if (!client.sequence(pairs, ctx, error)) throw std::runtime_error(error);
+    Error error;
+    if (!client.sequence(pairs, ctx, error)) throw std::runtime_error(error.detail);
     av_frame_free(&a);
     av_frame_free(&b);
   }
   if (name == "cancel") expect(client.cancel(), "cancellation lost");
   auto result = wait_result(client);
   if (name == "cancel") {
-    expect(result.error == "cancelled" && result.files.empty(), "cancelled export");
+    expect(result.error.code == ErrorCode::Cancelled && result.files.empty(), "cancelled export");
     return;
   }
-  expect((name == "failed") == !result.error.empty(), "unexpected terminal status " + result.error);
+  expect((name == "failed") == !result.error.empty(), "unexpected terminal status " + result.error.detail);
   if (name == "disk") {
     expect(!result.export_error.empty() && result.files.empty() && result.scores.at(0).perfect, "write failure lost scores");
     return;
@@ -1103,7 +1106,7 @@ void check_discovery() {
   {
     Client client(metrics::parse({"psnr"}, {}, {}, {}));
     submit(client);
-    expect(wait_result(client).error.find("not found on PATH") != string::npos, "implicit current-directory search");
+    expect(wait_result(client).error.code == ErrorCode::NotFound, "implicit current-directory search");
   }
   expect(SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "PATH", saved.c_str(), true), "cannot restore test PATH");
 }
@@ -1123,13 +1126,13 @@ void check_fake(const string& path) {
     submit_golden48(client);
     const auto failed = wait_result(client);
     const auto expected = mode == "bad-clamp" ? "invalid PU21 clamp" : "incompatible sample domain";
-    expect(failed.scores.empty() && failed.error.find(expected) != string::npos, "accepted invalid RGB48 response " + failed.error);
+    expect(failed.scores.empty() && failed.error.detail.find(expected) != string::npos, "accepted invalid RGB48 response " + failed.error.detail);
   }
   {
     scenario("reuse");
     Client client(options);
     submit_golden48(client);
-    expect(wait_result(client).error.find("FIPC/3.1") != string::npos, "sent RGB48 to old worker");
+    expect(wait_result(client).error.detail.find("FIPC/3.1") != string::npos, "sent RGB48 to old worker");
   }
   {
     scenario("golden");
@@ -1144,7 +1147,7 @@ void check_fake(const string& path) {
     preload.preload = true;
     Client client(preload);
     auto hello = wait_result(client);
-    expect(hello.id == 0 && hello.error.empty() && !hello.worker.empty(), "preload: " + hello.error);
+    expect(hello.id == 0 && hello.error.empty() && !hello.worker.empty(), "preload: " + hello.error.detail);
     for (int i = 1; i <= 2; ++i) {
       submit(client);
       expect(success(client).scores.at(0).value == i, "worker not reused");
@@ -1173,7 +1176,7 @@ void check_fake(const string& path) {
     submit(client);
     client.cancel();
     expect(wait_result(client).id == 0, "missing preload report");
-    expect(wait_result(client).error == "cancelled", "lost request cancelled during preload");
+    expect(wait_result(client).error.code == ErrorCode::Cancelled, "lost request cancelled during preload");
     scenario("retry");
     submit(client);
     expect(success(client).id == 2, "preload retry failed");
@@ -1181,7 +1184,7 @@ void check_fake(const string& path) {
   {
     Client missing(metrics::parse({"psnr"}, {}, {}, {"tests/no such program"}), deadlines);
     submit(missing);
-    expect(!wait_result(missing).error.empty(), "missing executable");
+    expect(wait_result(missing).error.code == ErrorCode::Launch, "missing executable");
   }
   {
     scenario("capability");
@@ -1200,9 +1203,13 @@ void check_fake(const string& path) {
     }
     const auto failed = wait_result(client);
     expect(!failed.error.empty() && failed.scores.empty(), mode + " did not fail cleanly");
-    if (mode == "old" || mode == "future") expect(failed.error.find("FIPC/3") != string::npos, "missing version guidance");
-    if (mode == "cancel") expect(failed.error == "cancelled", "lost cancellation");
-    if (mode == "silent" || mode == "stall" || mode == "inference") expect(failed.error.find("timed out") != string::npos, mode + ": " + failed.error);
+    if (mode == "old" || mode == "future") {
+      expect(failed.error.code == ErrorCode::IncompatibleWorker, "missing version guidance for " + mode);
+      expect(failed.error.detail.find("FIPC/3") != string::npos, "lost protocol diagnostic");
+    }
+    if (mode == "exit") expect(failed.error.code == ErrorCode::WorkerStopped, "worker exit misclassified");
+    if (mode == "cancel") expect(failed.error.code == ErrorCode::Cancelled, "lost cancellation");
+    if (mode == "silent" || mode == "stall" || mode == "inference") expect(failed.error.code == ErrorCode::Timeout, mode + ": " + failed.error.detail);
     scenario("retry");
     submit(client);
     expect(success(client).id == 2, mode + " retry failed");

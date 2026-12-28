@@ -121,13 +121,13 @@ void benchmark(const char* self, const char* worker, int w, int h, bool nr, bool
       const int samples = nr ? 40 : 20;
       const auto label = nr ? "cvqa-hdr-nr " + selection : vmaf ? (hdr ? "vmaf hdr" : "vmaf sdr") : selection;
       measure(label, size_t(w) * h * (hdr ? 12 : 6), samples, [&] {
-        std::string error;
+        Error error;
         const auto start = Clock::now();
-        if (!client.submit(a, b, context, error)) throw std::runtime_error(error);
+        if (!client.submit(a, b, context, error)) throw std::runtime_error(error.detail);
         submission.push_back(duration<double, std::micro>(Clock::now() - start).count());
         Result result;
         while (!client.poll(result)) SDL_Delay(1);
-        if (!result.error.empty()) throw std::runtime_error(result.error);
+        if (!result.error.empty()) throw std::runtime_error(result.error.detail);
         if (vmaf && (result.scores.size() != 1 || result.scores.front().name != "vmaf"))
           throw std::runtime_error("expected a VMAF score, check the installed worker");
         if (nr && (result.scores.size() != 2 || !result.has_model("cvqa-hdr-nr")))

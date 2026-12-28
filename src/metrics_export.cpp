@@ -248,7 +248,7 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
   const auto coverage = !r.error.empty() ? "failed" : !r.processed ? "unavailable" : r.short_eof ? "partial-eof" : "complete";
   out.metadata("job", {
       {"job_id", r.id}, {"export_id", id}, {"mode", mode_name(ctx.mode)}, {"status", r.status()},
-      {"error", optional(utf8(r.error))}, {"player_version", VersionInfo::version}, {"coverage", coverage},
+      {"error", optional(utf8(r.error.detail))}, {"player_version", VersionInfo::version}, {"coverage", coverage},
       {"pairs", count}, {"submitted_pairs", r.submitted}, {"processed_pairs", r.processed},
       {"requested_s", ctx.mode == Mode::Capture ? Value(o.duration) : Value{}},
       {"start_left_pts_us", timestamp(r.first.left_pts)}, {"start_right_pts_us", timestamp(r.first.right_pts)},

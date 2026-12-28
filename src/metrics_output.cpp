@@ -442,18 +442,24 @@ std::string preload_message(const Result& result, bool verbose) {
   return out.str();
 }
 
-std::string failure_message(const std::string& reason) {
-  if (reason.find("not found on PATH") != std::string::npos) return "PixVQA not found. Set the path with --pixvqa.";
-  if (reason.find("could not launch") == 0) return "Could not start PixVQA. Check --pixvqa.";
-  if (reason.find("worker with FIPC/") != std::string::npos) return "Incompatible PixVQA version. Update PixVQA.";
-  if (reason.find("frame limit") != std::string::npos || reason.find("too many pairs") == 0) return "Try a shorter capture or a smaller buffer.";
-  if (reason.find("timed out") != std::string::npos) return "PixVQA timed out.";
-  if (reason.find("worker exited") == 0 || reason.find("worker closed") == 0) return "PixVQA stopped unexpectedly.";
-  if (reason.find("snapshot exceeds") == 0) return "Buffer too large. Try Alt+M or a smaller buffer.";
-  if (reason.find("capture pair exceeds") == 0 || reason.find("comparison region is too large") == 0) return "Picture too large for PixVQA.";
-  if (reason.find("reference ") == 0) return "Check the color settings for the left video.";
-  if (reason.find("test ") == 0) return "Check the color settings for the right video.";
-  if (reason.find("comparison changed") == 0) return "The input changed during measurement.";
+std::string failure_message(pixvqa_ipc::ErrorCode code) {
+  using pixvqa_ipc::ErrorCode;
+  switch (code) {
+    case ErrorCode::None: return {};
+    case ErrorCode::NotFound: return "PixVQA not found. Set the path with --pixvqa.";
+    case ErrorCode::Launch: return "Could not start PixVQA. Check --pixvqa.";
+    case ErrorCode::IncompatibleWorker: return "Incompatible PixVQA version. Check the worker selected by --pixvqa.";
+    case ErrorCode::FrameLimit: return "Try a shorter capture or a smaller buffer.";
+    case ErrorCode::Timeout: return "PixVQA timed out.";
+    case ErrorCode::WorkerStopped: return "PixVQA stopped unexpectedly.";
+    case ErrorCode::SnapshotTooLarge: return "Buffer too large. Try Alt+M or a smaller buffer.";
+    case ErrorCode::PictureTooLarge: return "Picture too large for PixVQA.";
+    case ErrorCode::ReferenceColor: return "Check the color settings for the left video.";
+    case ErrorCode::TestColor: return "Check the color settings for the right video.";
+    case ErrorCode::ComparisonChanged: return "The input changed during measurement.";
+    case ErrorCode::Cancelled: return "Measurement cancelled.";
+    case ErrorCode::Other: break;
+  }
   return "Could not measure quality with PixVQA. Use -v for details.";
 }
 
