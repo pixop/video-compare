@@ -402,7 +402,7 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
   display_ = std::make_unique<Display>(config_.display_number, config_.display_mode, config_.verbose, config_.fit_window_to_usable_bounds, config_.high_dpi_allowed, config_.ui_scale, config_.font_selection, config_.aspect_lock_mode,
                                        config_.aspect_view_mode, config_.use_10_bpc, config_.native_hdr, use_fast_input_alignment(config_), config_.bilinear_texture_filtering, config_.conversion_fit, config_.window_size, canvas_width_,
                                        canvas_height_, shortest_duration_, config_.wheel_sensitivity, config_.start_in_subtraction_mode, config_.start_in_fullscreen, config_.left.file_name, right_file_name, std::move(hdr_inputs),
-                                       config_.hdr_text_boost, config_.hdr_output, config_.metrics.external());
+                                       config_.hdr_text_boost, config_.hdr_output, config_.metrics.external() ? MetricShortcuts::FrameAndSequence : MetricShortcuts::FrameOnly);
   display_->set_num_right_videos(right_video_info_.size());
   display_->set_active_right_index(active_right_index_);
   display_->update_metadata(left_video_metadata_, right_video_info_[active_right].metadata);
@@ -1988,7 +1988,12 @@ void VideoCompare::compare() {
 
             const int64_t frame_duration = comparison_duration();
             const bool display_repaint_gate = display_->possibly_refresh(left_display_frame, right_display_frame, current_total_browsable, frame_duration);
-            if (metric_jobs) metric_jobs->displayed(frame_offset, left_display_frame, right_display_frame, frame_duration);
+            if (metric_jobs) {
+              metric_jobs->displayed(frame_offset, left_display_frame, right_display_frame, frame_duration);
+            } else if (display_->metrics_request() == Display::MetricsRequest::Frame) {
+              display_->clear_metrics_request();
+              display_->print_builtin_metrics(left_display_frame, right_display_frame);
+            }
             if (display_repaint_gate) {
               ui_refreshes++;
               if (!config_.native_hdr) {

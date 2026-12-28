@@ -25,11 +25,12 @@ void check(bool ok, const char* message) {
   }
 }
 
-void key(Display& display, SDL_Keycode keycode, SDL_Keymod mod = SDL_KMOD_NONE) {
+void key(Display& display, SDL_Keycode keycode, SDL_Keymod mod = SDL_KMOD_NONE, bool repeat = false) {
   SDL_Event event{};
   event.type = SDL_EVENT_KEY_DOWN;
   event.key.key = keycode;
   event.key.mod = mod;
+  event.key.repeat = repeat;
   display.handle_event(event);
 }
 
@@ -76,7 +77,22 @@ Scores exercise_preview(hdr_output::Mode mode, const char* worker, bool nr) {
   const hdr_color::ReferenceLevels second{203, hdr_color::HlgReference(1000)};
   const hdr_output::Inputs inputs{{1.5F, first}, {{2, first}, {0.75F, second}}};
   Display display(0, Display::Mode::Split, false, false, false, 1, {}, Display::AspectLockMode::Off, Display::AspectViewMode::Stretch, true, true, false, false, ConversionFit::Stretch,
-                  {width, height}, width, height, 1, 1, false, false, l + ".mkv", r + ".mkv", inputs, 2, {mode, -0.5F}, worker != nullptr);
+                  {width, height}, width, height, 1, 1, false, false, l + ".mkv", r + ".mkv", inputs, 2, {mode, -0.5F},
+                  worker ? MetricShortcuts::FrameAndSequence : MetricShortcuts::FrameOnly);
+
+  using Request = Display::MetricsRequest;
+  const auto check_shortcut = [&](SDL_Keymod mod, Request expected) {
+    key(display, SDLK_M, mod);
+    check(display.metrics_request() == expected, "wrong measurement shortcut");
+    display.clear_metrics_request();
+    key(display, SDLK_M, mod, true);
+    check(display.metrics_request() == (worker ? Request::None : Request::Frame), "wrong measurement key repeat behavior");
+    display.clear_metrics_request();
+  };
+  check_shortcut(SDL_KMOD_NONE, Request::Frame);
+  check_shortcut(SDL_KMOD_CTRL, worker ? Request::Buffer : Request::Frame);
+  check_shortcut(SDL_KMOD_ALT, worker ? Request::Capture : Request::Frame);
+
   if (mode == hdr_output::Mode::Auto) {
     // The same SDR-only backend must fail when the user explicitly requires HDR.
     const std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(SDL_CreateWindow("Strict HDR", 64, 64, SDL_WINDOW_HIDDEN), SDL_DestroyWindow);

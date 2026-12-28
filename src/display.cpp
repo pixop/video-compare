@@ -16,7 +16,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include "controls.h"
 #include "display_pixel_scale.h"
 #include "display_readout.h"
 #include "ffmpeg.h"
@@ -256,7 +255,7 @@ Display::Display(const int display_number,
                  hdr_output::Inputs hdr_inputs,
                  const float hdr_text_boost,
                  const hdr_output::Options hdr_options,
-                 const bool external_metrics)
+                 const MetricShortcuts metric_shortcuts)
     : display_number_{display_number},
       mode_{mode},
       fit_window_to_usable_bounds_{fit_window_to_usable_bounds},
@@ -280,7 +279,7 @@ Display::Display(const int display_number,
       start_in_fullscreen_{start_in_fullscreen},
       subtraction_mode_{start_in_subtraction_mode},
       pending_verbose_print_{verbose},
-      external_metrics_{external_metrics},
+      metric_shortcuts_{metric_shortcuts},
       diff_mode_{native_hdr ? DiffMode::LegacyAbs : DiffMode::AbsLinear},
       wheel_sensitivity_{wheel_sensitivity} {
   const int auto_width = mode == Mode::HStack ? width * 2 : width;
@@ -1024,7 +1023,7 @@ void Display::rebuild_help_textures() {
 
   add_help_texture(small_font_, " ");
 
-  const auto sections = get_control_sections(external_metrics_ ? MetricShortcuts::FrameAndSequence : MetricShortcuts::FrameOnly);
+  const auto sections = get_control_sections(metric_shortcuts_);
   for (size_t i = 0; i < sections.size(); ++i) {
     const auto& section = sections[i];
 
@@ -2761,11 +2760,6 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     print_mouse_position_and_color_ = false;
   }
 
-  if (print_image_similarity_metrics_) {
-    print_builtin_metrics(left_frame, right_frame);
-    print_image_similarity_metrics_ = false;
-  }
-
   // clear everything
   SDL_SetRenderDrawColor(renderer_, BACKGROUND_COLOR.r, BACKGROUND_COLOR.g, BACKGROUND_COLOR.b, BACKGROUND_COLOR.a);
   SDL_RenderClear(renderer_);
@@ -3994,8 +3988,8 @@ void Display::handle_event(const SDL_Event& event) {
 
             const std::string mode_name = mode_to_string(mode_);
             notify_user(string_sprintf("Display mode set to '%s'", to_upper_case(mode_name).c_str()));
-          } else if (!external_metrics_) {
-            print_image_similarity_metrics_ = true;
+          } else if (metric_shortcuts_ == MetricShortcuts::FrameOnly) {
+            metrics_request_ = MetricsRequest::Frame;
           } else if (!event_.key.repeat) {
             metrics_request_ = is_ctrl_down ? MetricsRequest::Buffer : is_alt_down ? MetricsRequest::Capture : MetricsRequest::Frame;
           }
