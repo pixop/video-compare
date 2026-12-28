@@ -61,6 +61,13 @@ int main() {
   expect_rect("native oversized does not produce negative coords", content_rect_in_canvas(ConversionFit::Native, 1920, 1080, 2048, 1080), 0, 0, 0, 0);
   expect_rect("stretch fills canvas", content_rect_in_canvas(ConversionFit::Stretch, 1920, 1440, 1440, 1080), 0, 0, 1920, 1440);
 
+  const CanvasRect full{0, 0, 1920, 1080};
+  expect_rect("common native content", common_content_in_canvas(ConversionFit::Native, 1920, 1080, 1280, 720, 1280, 720, full), 320, 180, 1280, 720);
+  expect_rect("common stretch content", common_content_in_canvas(ConversionFit::Stretch, 1920, 1080, 1280, 720, 1280, 720, full), 0, 0, 1920, 1080);
+  expect_rect("clip against both inputs", common_content_in_canvas(ConversionFit::Native, 11, 11, 4, 11, 11, 6, {0, 4, 6, 7}), 3, 4, 3, 4);
+  expect_rect("selection in padding", common_content_in_canvas(ConversionFit::Native, 11, 11, 4, 11, 11, 6, {0, 0, 3, 11}), 0, 0, 0, 0);
+  expect_rect("empty selection", common_content_in_canvas(ConversionFit::Stretch, 11, 11, 4, 11, 11, 6, {2, 1, 0, 6}), 0, 0, 0, 0);
+
   const CanvasRect inside{240, 180, 1440, 1080};
   expect_mapped("native crop fully inside", canvas_selection_to_content_crop(ConversionFit::Native, 1920, 1440, 1440, 1080, inside), true, 0, 0, 1440, 1080);
 

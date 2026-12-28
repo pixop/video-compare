@@ -3,6 +3,7 @@
 extern "C" {
 #include <libavutil/intreadwrite.h>
 }
+#include "conversion_geometry.h"
 #include "display_readout.h"
 #include "frame_metadata.h"
 #include "hdr_luminance_metrics.h"
@@ -144,8 +145,10 @@ void Display::print_native_hdr_metrics(const AVFrame* left_frame, const AVFrame*
     }
   }
 
-  const SDL_Rect roi = hdr_luminance_metrics::intersect_native_valid_metrics_roi(
-      conversion_fit_, video_width_, video_height_, left_orig_w, left_orig_h, right_orig_w, right_orig_h, get_visible_roi_in_single_frame_coordinates());
+  const auto visible = get_visible_roi_in_single_frame_coordinates();
+  const auto overlap = common_content_in_canvas(conversion_fit_, video_width_, video_height_, left_orig_w, left_orig_h, right_orig_w, right_orig_h,
+                                                {visible.x, visible.y, visible.w, visible.h});
+  const SDL_Rect roi{overlap.x, overlap.y, overlap.width, overlap.height};
 
   if (roi.w <= 0 || roi.h <= 0) {
     std::cerr << "ROI has no overlapping valid picture content, skipping PQ luminance metrics" << std::endl;

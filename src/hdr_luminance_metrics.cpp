@@ -1,29 +1,12 @@
 #include "hdr_luminance_metrics.h"
-#include "conversion_geometry.h"
 #include "hdr_color.h"
 #include "hdr_metadata.h"
 #include <algorithm>
 #include <cstdio>
 #include <cmath>
-#include <SDL3/SDL_rect.h>
 
 namespace hdr_luminance_metrics {
 namespace {
-
-SDL_Rect intersect_rects(const SDL_Rect& a, const SDL_Rect& b) {
-  const int x0 = std::max(a.x, b.x);
-  const int y0 = std::max(a.y, b.y);
-  const int x1 = std::min(a.x + a.w, b.x + b.w);
-  const int y1 = std::min(a.y + a.h, b.y + b.h);
-  if (x1 <= x0 || y1 <= y0) {
-    return {0, 0, 0, 0};
-  }
-  return {x0, y0, x1 - x0, y1 - y0};
-}
-
-SDL_Rect content_rect_to_sdl(const ContentRect& rect) {
-  return {rect.x, rect.y, rect.width, rect.height};
-}
 
 float ssim_block(const float* left_plane, const float* right_plane, const int width, const int x_offset, const int y_offset, const int block_size) {
   const int block_elements = block_size * block_size;
@@ -202,21 +185,6 @@ PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame&
   result.ssim = pq_luminance_ssim(left_plane.data(), right_plane.data(), grid.out_width, grid.out_height);
   result.ok = true;
   return result;
-}
-
-SDL_Rect intersect_native_valid_metrics_roi(const ConversionFit fit, const int canvas_width, const int canvas_height, const int left_content_w, const int left_content_h, const int right_content_w,
-                                              const int right_content_h, const SDL_Rect& roi) {
-  if (roi.w <= 0 || roi.h <= 0) {
-    return {0, 0, 0, 0};
-  }
-  if (fit != ConversionFit::Native) {
-    return roi;
-  }
-  const ContentRect left_content = content_rect_in_canvas(fit, canvas_width, canvas_height, left_content_w, left_content_h);
-  const ContentRect right_content = content_rect_in_canvas(fit, canvas_width, canvas_height, right_content_w, right_content_h);
-  SDL_Rect valid = intersect_rects(roi, content_rect_to_sdl(left_content));
-  valid = intersect_rects(valid, content_rect_to_sdl(right_content));
-  return valid;
 }
 
 }  // namespace hdr_luminance_metrics

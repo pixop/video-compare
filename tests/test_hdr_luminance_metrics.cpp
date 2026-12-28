@@ -263,19 +263,6 @@ int test_invalid_transfer() {
   return EXIT_SUCCESS;
 }
 
-int test_native_padding_intersection() {
-  const SDL_Rect roi{0, 0, 1920, 1080};
-  const SDL_Rect valid = hdr_luminance_metrics::intersect_native_valid_metrics_roi(ConversionFit::Native, 1920, 1080, 1280, 720, 1280, 720, roi);
-  if (valid.w != 1280 || valid.h != 720) {
-    return fail("native padding intersection");
-  }
-  const SDL_Rect stretch = hdr_luminance_metrics::intersect_native_valid_metrics_roi(ConversionFit::Stretch, 1920, 1080, 1280, 720, 1280, 720, roi);
-  if (stretch.w != roi.w || stretch.h != roi.h) {
-    return fail("stretch fit keeps full ROI");
-  }
-  return EXIT_SUCCESS;
-}
-
 int test_sdr_regression_pq_helper() {
   if (hdr_color::pq_signal_to_linear_nits(0.0F) != 0.0F) {
     return fail("PQ zero regression");
@@ -301,7 +288,6 @@ int main() {
       {"sd_primaries", test_sd_red_primaries},
       {"small_ssim", test_small_image_ssim_fail_closed},
       {"invalid_trc", test_invalid_transfer},
-      {"padding", test_native_padding_intersection},
       {"sdr_regression", test_sdr_regression_pq_helper},
   };
   for (const auto& c : cases) {

@@ -5,9 +5,9 @@
 #include <iostream>
 #include <sstream>
 #include "config.h"
+#include "conversion_geometry.h"
 #include "ffmpeg.h"
 #include "frame_metadata.h"
-#include "hdr_luminance_metrics.h"
 #include "metrics_output.h"
 
 namespace metrics {
@@ -181,19 +181,16 @@ void Jobs::measure_frame(const AVFrame* left, const AVFrame* right, int64_t dura
 bool Jobs::prepare(const AVFrame* left, const AVFrame* right, pixvqa_ipc::FrameContext& ctx) {
   const auto& options = config_.metrics;
   const auto requested = options.roi == Region::Full ? SDL_Rect{0, 0, left->width, left->height} : display_.get_visible_roi_in_single_frame_coordinates();
-  auto roi = hdr_luminance_metrics::intersect_native_valid_metrics_roi(
+  const auto roi = common_content_in_canvas(
       config_.conversion_fit, left->width, left->height, FrameMetadata::get_original_width(left, left->width), FrameMetadata::get_original_height(left, left->height),
-      FrameMetadata::get_original_width(right, right->width), FrameMetadata::get_original_height(right, right->height), requested);
-  if (roi.w <= 0 || roi.h <= 0) {
-    if (!(ctx.mode == Mode::Frame ? options.frame_nr() : options.sequence_nr())) {
-      report_problem("The pictures do not overlap");
-      return false;
-    }
-    roi = {};
+      FrameMetadata::get_original_width(right, right->width), FrameMetadata::get_original_height(right, right->height), {requested.x, requested.y, requested.w, requested.h});
+  if (roi.empty() && !(ctx.mode == Mode::Frame ? options.frame_nr() : options.sequence_nr())) {
+    report_problem("The pictures do not overlap");
+    return false;
   }
   if (!client_) start_client(left, right);
   if (!client_) return false;
-  ctx.region = roi;
+  ctx.region = {roi.x, roi.y, roi.width, roi.height};
   ctx.right_index = right_index_;
   ctx.swapped = display_.get_swap_left_right();
   ctx.fit = config_.conversion_fit;
