@@ -49,8 +49,29 @@ constexpr const char* FILE_SIZE = "File Size";
 constexpr const char* BIT_RATE = "Bit Rate";
 constexpr const char* FILTERS = "Filters";
 
-constexpr const char* const ALL[] = {RESOLUTION,      SAMPLE_ASPECT_RATIO, DISPLAY_ASPECT_RATIO, DURATION,  FRAME_RATE, FIELD_ORDER, CODEC,  HARDWARE_ACCELERATION, PIXEL_FORMAT, COLOR_SPACE,
-                                     COLOR_PRIMARIES, TRANSFER_CURVE,      COLOR_RANGE,          CONTAINER, FILE_SIZE,  BIT_RATE,    FILTERS};
+constexpr const char* const ALL[] = {
+    RESOLUTION,
+    SAMPLE_ASPECT_RATIO,
+    DISPLAY_ASPECT_RATIO,
+
+    DURATION,
+    FRAME_RATE,
+    FIELD_ORDER,
+
+    CODEC,
+    HARDWARE_ACCELERATION,
+
+    PIXEL_FORMAT,
+    COLOR_SPACE,
+    COLOR_PRIMARIES,
+    TRANSFER_CURVE,
+    COLOR_RANGE,
+
+    CONTAINER,
+    FILE_SIZE,
+    BIT_RATE,
+    FILTERS,
+};
 
 constexpr size_t COUNT = sizeof(ALL) / sizeof(ALL[0]);
 
@@ -81,6 +102,7 @@ class Vector2D {
   Vector2D(float px, float py) : x_(px), y_(py) {}
 
   float x() const { return x_; }
+
   float y() const { return y_; }
 
   Vector2D operator+(const Vector2D& v) const { return Vector2D(x_ + v.x_, y_ + v.y_); }
@@ -109,6 +131,7 @@ struct PendingCropRequest {
   SDL_Rect rect{0, 0, 0, 0};
   bool valid{false};
   bool clear_requested{false};
+
   bool apply_left{false};
   bool apply_right{false};
   size_t right_target_index{0};
@@ -175,22 +198,30 @@ class Display {
   Mode mode_;
   const bool fit_window_to_usable_bounds_;
   const bool high_dpi_allowed_;
+
   const float ui_scale_;
   const FontSelection font_selection_;
   EmbeddedFont active_embedded_font_{EmbeddedFont::SourceCodePro};
+
   const AspectLockMode aspect_lock_mode_;
   AspectViewMode aspect_view_mode_;
+
   const bool use_10_bpc_;
   const bool hdr_analysis_;
   hdr_output::Options hdr_options_;
   const hdr_output::Inputs hdr_inputs_;
   const float hdr_text_boost_;
   overlay::Colors overlay_colors_;
+
   const hdr_color::InputSettings& active_right_hdr_input() const;
+
   float scrgb_content_white_nits_{hdr_color::platform_scrgb_content_white_nits()};
   hdr_output::NativeHdrStatus native_hdr_status_;
+
   bool native_output() const { return native_hdr_status_.use_native_texture(hdr_options_.mode); }
+
   bool hdr_preview_active() const { return hdr_analysis_ && !native_output(); }
+
   bool fast_input_alignment_;
   bool bilinear_texture_filtering_;
   const ConversionFit conversion_fit_;
@@ -202,9 +233,11 @@ class Display {
   // Can differ from window_width_/window_height_ on high-DPI displays.
   int drawable_width_;
   int drawable_height_;
+
   // Full SDL window dimensions (container area, including any letterbox/pillarbox margins).
   int window_width_;
   int window_height_;
+
   // Video content viewport inside the window in *window coordinates*.
   // In regular windowed mode this normally matches the full window.
   // In fullscreen-like states this can be centered and smaller than the full
@@ -214,18 +247,23 @@ class Display {
   // Scale from window coordinates to drawable pixel coordinates.
   float drawable_to_window_width_factor_;
   float drawable_to_window_height_factor_;
+
   // Scale from content-window coordinates to video-layout coordinates.
   // (layout is split/vstack/hstack space, not per-side source coordinates)
   float video_to_window_width_factor_;
   float video_to_window_height_factor_;
+
   // UI text scale derived from drawable/window density.
   float font_scale_;
+
   // Stored window aspect ratio used by AspectLockMode::Window.
   float window_aspect_ratio_{1.0F};
+
   // Last known effective DAR of the currently displayed reference (original left-input) frame.
   // Updated from possibly_refresh() even when AspectViewMode::Dynamic is inactive.
   bool has_reference_display_aspect_{false};
   AVRational reference_display_aspect_{1, 1};
+
   // Last displayed visual-left/right pre-canvas (content) size. Visual order
   // follows Swap; ref_dar stays the original left-input (seek master).
   std::pair<int, int> visual_left_pre_canvas_size_{0, 0};
@@ -233,41 +271,52 @@ class Display {
 
   // Last size we programmatically forced (used to avoid resize feedback loops).
   std::array<int, 2> last_forced_window_size_{{-1, -1}};
+
   // Initial window size captured at startup (restore with Ctrl+W).
   std::array<int, 2> startup_window_size_{{-1, -1}};
+
   // User-saved window size snapshot (save: Ctrl+Shift+W, restore: Shift+W).
   std::array<int, 2> saved_window_size_{{-1, -1}};
+
   // Windowed size to restore when exiting fullscreen.
   std::array<int, 2> windowed_size_before_fullscreen_{{-1, -1}};
 
   bool show_help_{false};
   bool show_metadata_{false};
   std::atomic_bool quit_{false};
+
   bool play_{true};
   Loop buffer_play_loop_mode_{Loop::Off};
   bool buffer_play_forward_{true};
+
   bool swap_left_right_{false};
   bool zoom_left_{false};
   bool zoom_right_{false};
   bool show_left_{true};
   bool show_right_{true};
   bool show_hud_{true};
+
   bool start_in_fullscreen_{false};
   bool is_fullscreen_{false};
   bool subtraction_mode_{false};
   bool pending_verbose_print_{false};
+
   float seek_relative_{0.0F};
   int frame_buffer_offset_delta_{0};
   int frame_navigation_delta_{0};
   int keyframe_navigation_delta_{0};
   int shift_right_frames_{0};
   bool seek_from_start_{false};
+
   bool save_image_frames_{false};
   bool print_mouse_position_and_color_{false};
+
   const MetricShortcuts metric_shortcuts_;
   MetricsRequest metrics_request_{MetricsRequest::None};
   bool metrics_padding_warned_{false};
+
   bool mouse_is_inside_window_{false};
+
   float playback_speed_level_{0.0F};
   float playback_speed_factor_{1.0F};
   bool tick_playback_{false};
@@ -284,11 +333,13 @@ class Display {
   // Rectangle selection state
   enum class SelectionState { None, Started, Completed };
   enum class CropTargetSide { Undefined, Left, Right, Both };
+
   SelectionState selection_state_{SelectionState::None};
   Vector2D selection_start_{0.0F, 0.0F};
   Vector2D selection_end_{0.0F, 0.0F};
   bool selection_wrap_{false};
   bool save_selected_area_{false};
+
   bool crop_mode_{false};
   CropTargetSide crop_target_side_{CropTargetSide::Undefined};
   PendingCropRequest pending_crop_request_;
@@ -296,10 +347,12 @@ class Display {
   PendingCropClear pending_crop_clear_;
 
   bool input_received_{true};
+
   int64_t previous_left_frame_pts_{0};
   int64_t previous_right_frame_pts_{0};
   std::string previous_left_frame_key_;
   std::string previous_right_frame_key_;
+
   bool timer_based_update_performed_{false};
   Uint64 last_timer_update_{0};
 
@@ -311,15 +364,18 @@ class Display {
   SDL sdl_;
   TTF_Font* small_font_{nullptr};
   TTF_Font* big_font_{nullptr};
+
   SDL_Cursor* normal_mode_cursor_;
   SDL_Cursor* pan_mode_cursor_;
   SDL_Cursor* selection_mode_cursor_;
+
   uint8_t* diff_buffer_{nullptr};
   uint32_t* left_buffer_{nullptr};
   hdr_native_fp16_upload::StagingBuffer hdr_staging_;
   std::vector<uint32_t> preview_staging_;
   hdr_color::SdrUploadLut sdr_hdr_upload_lut_;
   uint32_t* right_buffer_{nullptr};
+
   std::array<uint8_t*, 3> diff_planes_;
   std::array<uint32_t*, 3> left_planes_;
   std::array<uint32_t*, 3> right_planes_;
@@ -349,8 +405,10 @@ class Display {
   SDL_Window* window_;
   SDL_Renderer* renderer_;
   SDL_Texture* video_texture_{nullptr};
+
   bool split_cache_active_{false};
   SplitTextureUploadCache split_texture_upload_cache_;
+
   std::vector<SDL_Rect> progress_bright_rects_;
   std::vector<SDL_Rect> progress_dark_rects_;
   bool batch_progress_dots_{false};
@@ -370,14 +428,17 @@ class Display {
   int metadata_total_height_{0};
   float metadata_table_width_{0.0F};
   int metadata_y_offset_{0};
+
   VideoMetadata left_metadata_;
   VideoMetadata right_metadata_;
   bool last_swap_left_right_state_{false};
   bool metadata_dirty_{true};
+
   Side displayed_left_side_{LEFT};
   Side displayed_right_side_{RIGHT};
   size_t num_right_videos_{1};
   size_t active_right_index_{0};
+
   std::string left_file_name_;
   std::string right_file_name_;
   std::string last_window_title_;
@@ -393,6 +454,7 @@ class Display {
 
   void clear_hud_text_caches();
   const HudTextCache& cached_hud_text(HudLabel label, const std::string& text, SDL_Color color, TTF_Font* font = nullptr, int wrap_width = 0);
+
   void rebuild_fonts();
   void rebuild_font_dependent_ui();
   bool resolve_embedded_font_for_current_labels();
@@ -400,6 +462,7 @@ class Display {
   void rebuild_side_ui_textures();
   void rebuild_help_textures();
   void clamp_overlay_offsets();
+
   bool detect_fullscreen_like_state() const;
   float compute_content_aspect_ratio() const;
   float compute_active_content_aspect_ratio() const;
@@ -408,6 +471,7 @@ class Display {
   void update_content_window_layout();
   void apply_window_size_and_relayout(int target_w, int target_h, bool force_layout_refresh);
   void fit_window_to_current_video_view();
+
   void set_fullscreen(bool fullscreen);
   void resize_window_for_mode_switch();
   void handle_window_resize(bool reset_forced_size_guard = false, bool force_layout_refresh = false);
@@ -424,14 +488,15 @@ class Display {
   float calculate_frame_p99(const typename BitDepthTraits<Bpc>::P* plane_left, const typename BitDepthTraits<Bpc>::P* plane_right, const size_t pitch_left, const size_t pitch_right, const int width_right) const;
 
   template <int Bpc>
-  void process_difference_planes(const typename BitDepthTraits<Bpc>::P* plane_left0,
-                                 const typename BitDepthTraits<Bpc>::P* plane_right0,
-                                 typename BitDepthTraits<Bpc>::P* plane_difference0,
-                                 const size_t pitch_left,
-                                 const size_t pitch_right,
-                                 const size_t pitch_difference,
-                                 const int width_right,
-                                 const float diff_max) const;
+  void process_difference_planes(
+      const typename BitDepthTraits<Bpc>::P* plane_left0,
+      const typename BitDepthTraits<Bpc>::P* plane_right0,
+      typename BitDepthTraits<Bpc>::P* plane_difference0,
+      const size_t pitch_left,
+      const size_t pitch_right,
+      const size_t pitch_difference,
+      const int width_right,
+      const float diff_max) const;
 
   void save_image_frames(const AVFrame* left_frame, const AVFrame* right_frame);
   AVFrame* capture_native_hdr_screenshot();
@@ -441,6 +506,7 @@ class Display {
   SDL_FRect video_rect_to_drawable_transform(const SDL_FRect& rect) const {
     const float width_scale = drawable_to_window_width_factor_ / video_to_window_width_factor_;
     const float height_scale = drawable_to_window_height_factor_ / video_to_window_height_factor_;
+
     const float x_offset = static_cast<float>(content_window_.x) * drawable_to_window_width_factor_;
     const float y_offset = static_cast<float>(content_window_.y) * drawable_to_window_height_factor_;
 
@@ -486,6 +552,7 @@ class Display {
   Vector2D wrap_to_left_frame(const Vector2D& video_position) const;
   void refresh_selection_end_from_mouse();
   void on_view_transform_changed();
+
   void draw_selection_rect();
   void possibly_save_selected_area(const AVFrame* left_frame, const AVFrame* right_frame);
   void possibly_apply_crop();
@@ -511,31 +578,34 @@ class Display {
   void update_playback_speed(const float playback_speed_level_delta);
 
  public:
-  Display(const int display_number,
-          const Mode mode,
-          const bool verbose,
-          const bool fit_window_to_usable_bounds,
-          const bool high_dpi_allowed,
-          const float ui_scale,
-          const FontSelection& font_selection,
-          const AspectLockMode aspect_lock_mode,
-          const AspectViewMode aspect_view_mode,
-          const bool use_10_bpc,
-          const bool native_hdr,
-          const bool fast_input_alignment,
-          const bool bilinear_texture_filtering,
-          const ConversionFit conversion_fit,
-          const std::tuple<int, int> window_size,
-          const unsigned width,
-          const unsigned height,
-          const double duration,
-          const float wheel_sensitivity,
-          const bool start_in_subtraction_mode,
-          const bool start_in_fullscreen,
-          const std::string& left_file_name,
-          const std::string& right_file_name,
-          hdr_output::Inputs hdr_inputs = {}, float hdr_text_boost = overlay::kDefaultHdrTextBoost, hdr_output::Options hdr_options = {},
-          MetricShortcuts metric_shortcuts = MetricShortcuts::FrameOnly);
+  Display(
+      const int display_number,
+      const Mode mode,
+      const bool verbose,
+      const bool fit_window_to_usable_bounds,
+      const bool high_dpi_allowed,
+      const float ui_scale,
+      const FontSelection& font_selection,
+      const AspectLockMode aspect_lock_mode,
+      const AspectViewMode aspect_view_mode,
+      const bool use_10_bpc,
+      const bool native_hdr,
+      const bool fast_input_alignment,
+      const bool bilinear_texture_filtering,
+      const ConversionFit conversion_fit,
+      const std::tuple<int, int> window_size,
+      const unsigned width,
+      const unsigned height,
+      const double duration,
+      const float wheel_sensitivity,
+      const bool start_in_subtraction_mode,
+      const bool start_in_fullscreen,
+      const std::string& left_file_name,
+      const std::string& right_file_name,
+      hdr_output::Inputs hdr_inputs = {},
+      float hdr_text_boost = overlay::kDefaultHdrTextBoost,
+      hdr_output::Options hdr_options = {},
+      MetricShortcuts metric_shortcuts = MetricShortcuts::FrameOnly);
   ~Display();
 
   // Reinitialize size-dependent rendering resources while preserving the SDL window.
@@ -543,8 +613,11 @@ class Display {
 
   // Copy frame to display
   bool possibly_refresh(const AVFrame* left_frame, const AVFrame* right_frame, const std::string& current_total_browsable, const int64_t frame_duration);
+
   MetricsRequest metrics_request() const { return metrics_request_; }
+
   void clear_metrics_request() { metrics_request_ = MetricsRequest::None; }
+
   void print_builtin_metrics(const AVFrame* left, const AVFrame* right);
 
   // Set a pending message to be displayed
@@ -571,19 +644,24 @@ class Display {
 
   bool get_quit() const;
   bool get_play() const;
+
   bool needs_timer_refresh() const { return timer_based_update_performed_; }
+
   Loop get_buffer_play_loop_mode() const;
   void set_buffer_play_loop_mode(const Loop& mode);
   bool get_buffer_play_forward() const;
   void toggle_buffer_play_direction();
+
   bool get_fast_input_alignment() const;
   bool get_swap_left_right() const;
+
   float get_seek_relative() const;
   bool get_seek_from_start() const;
   int get_frame_buffer_offset_delta() const;
   int get_frame_navigation_delta() const;
   int get_keyframe_navigation_delta() const;
   int get_shift_right_frames() const;
+
   float get_playback_speed_factor() const;
   bool get_tick_playback() const;
   bool get_possibly_tick_playback() const;

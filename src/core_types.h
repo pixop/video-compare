@@ -35,10 +35,15 @@ class Side {
 
   // Accessors (kept inline for performance)
   SideType type() const { return type_; }
+
   size_t right_index() const { return right_index_; }
+
   bool is_left() const { return type_ == SideType::Left; }
+
   bool is_right() const { return type_ == SideType::Right; }
+
   bool is_none() const { return type_ == SideType::None; }
+
   bool is_valid() const { return type_ != SideType::None; }
 
   // Convert to array index (for backward compatibility)

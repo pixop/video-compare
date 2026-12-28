@@ -1,9 +1,8 @@
 #include "display.h"
-#include "sdl_display.h"
 #include <libgen.h>
 #include <algorithm>
-#include <cstring>
 #include <atomic>
+#include <cstring>
 #include <future>
 #include <iomanip>
 #include <iostream>
@@ -20,14 +19,15 @@
 #include "display_readout.h"
 #include "ffmpeg.h"
 #include "format_converter.h"
+#include "frame_metadata.h"
 #include "hdr_color.h"
-#include "sdr_rgb_difference.h"
 #include "hdr_output.h"
 #include "hdr_preview.h"
-#include "frame_metadata.h"
 #include "png_saver.h"
 #include "progress_dots.h"
 #include "scope_window.h"
+#include "sdl_display.h"
+#include "sdr_rgb_difference.h"
 #include "side_aware_logger.h"
 #include "version.h"
 #include "video_compare_icon.h"
@@ -79,6 +79,7 @@ inline T check_sdl(T value, const std::string& message) {
   if (!value) {
     throw std::runtime_error{"SDL " + message + " - " + SDL_GetError()};
   }
+
   return value;
 }
 
@@ -126,8 +127,10 @@ template <>
 struct BitDepthTraits<8> {
   using P = uint8_t;
   static constexpr uint32_t MaxCode = 255u;
-  static constexpr int PackShift = 0;          // stored as 8b
+  static constexpr int PackShift = 0;  // stored as 8b
+
   static inline int to10(int v) { return v; }  // already 8-bit working domain
+
   static inline P from10(uint32_t v) { return (P)clamp_u32((int)v, MaxCode); }
 };
 
@@ -135,8 +138,10 @@ template <>
 struct BitDepthTraits<10> {
   using P = uint16_t;
   static constexpr uint32_t MaxCode = 1023u;
-  static constexpr int PackShift = 6;          // stored as 16b with <<6
+  static constexpr int PackShift = 6;  // stored as 16b with <<6
+
   static inline int to10(int v) { return v; }  // values in working domain are 10b
+
   static inline P from10(uint32_t v) { return (P)(clamp_u32((int)v, MaxCode) << PackShift); }
 };
 
@@ -197,6 +202,7 @@ static std::string format_position_difference(const double position1, const doub
   if (delta_ms == 0) {
     return "";
   }
+
   return (delta_ms < 0 ? " (-" : " (+") + format_position(std::abs(delta_ms) / 1000.0, true) + ")";
 }
 
@@ -211,6 +217,7 @@ static std::string format_libav_version(unsigned version) {
   int major = (version >> 16) & 0xff;
   int minor = (version >> 8) & 0xff;
   int micro = version & 0xff;
+
   return string_sprintf("%2u.%2u.%3u", major, minor, micro);
 }
 
@@ -221,6 +228,7 @@ SDL::SDL() {
   if (SDL_GetHint("SDL_WINDOWS_DPI_SCALING") == nullptr) {
     SDL_SetHint("SDL_WINDOWS_DPI_SCALING", "1");
   }
+
   check_sdl(SDL_Init(SDL_INIT_VIDEO), "SDL init");
   check_sdl(TTF_Init(), "TTF init");
 }
@@ -229,33 +237,34 @@ SDL::~SDL() {
   SDL_Quit();
 }
 
-Display::Display(const int display_number,
-                 const Mode mode,
-                 const bool verbose,
-                 const bool fit_window_to_usable_bounds,
-                 const bool high_dpi_allowed,
-                 const float ui_scale,
-                 const FontSelection& font_selection,
-                 const AspectLockMode aspect_lock_mode,
-                 const AspectViewMode aspect_view_mode,
-                 const bool use_10_bpc,
-                 const bool native_hdr,
-                 const bool fast_input_alignment,
-                 const bool bilinear_texture_filtering,
-                 const ConversionFit conversion_fit,
-                 const std::tuple<int, int> window_size,
-                 const unsigned width,
-                 const unsigned height,
-                 const double duration,
-                 const float wheel_sensitivity,
-                 const bool start_in_subtraction_mode,
-                 const bool start_in_fullscreen,
-                 const std::string& left_file_name,
-                 const std::string& right_file_name,
-                 hdr_output::Inputs hdr_inputs,
-                 const float hdr_text_boost,
-                 const hdr_output::Options hdr_options,
-                 const MetricShortcuts metric_shortcuts)
+Display::Display(
+    const int display_number,
+    const Mode mode,
+    const bool verbose,
+    const bool fit_window_to_usable_bounds,
+    const bool high_dpi_allowed,
+    const float ui_scale,
+    const FontSelection& font_selection,
+    const AspectLockMode aspect_lock_mode,
+    const AspectViewMode aspect_view_mode,
+    const bool use_10_bpc,
+    const bool native_hdr,
+    const bool fast_input_alignment,
+    const bool bilinear_texture_filtering,
+    const ConversionFit conversion_fit,
+    const std::tuple<int, int> window_size,
+    const unsigned width,
+    const unsigned height,
+    const double duration,
+    const float wheel_sensitivity,
+    const bool start_in_subtraction_mode,
+    const bool start_in_fullscreen,
+    const std::string& left_file_name,
+    const std::string& right_file_name,
+    hdr_output::Inputs hdr_inputs,
+    const float hdr_text_boost,
+    const hdr_output::Options hdr_options,
+    const MetricShortcuts metric_shortcuts)
     : display_number_{display_number},
       mode_{mode},
       fit_window_to_usable_bounds_{fit_window_to_usable_bounds},
@@ -340,6 +349,7 @@ Display::Display(const int display_number,
   if (window_width < MIN_WINDOW_WIDTH) {
     throw std::runtime_error{"Window width cannot be less than " + std::to_string(MIN_WINDOW_WIDTH)};
   }
+
   if (window_height < MIN_WINDOW_HEIGHT) {
     throw std::runtime_error{"Window height cannot be less than " + std::to_string(MIN_WINDOW_HEIGHT)};
   }
@@ -348,12 +358,16 @@ Display::Display(const int display_number,
   // Start with a reasonably sized window to measure its actual pixel density;
   // this is not a constraint on the final requested size.
   const bool physical_startup_size = high_dpi_allowed_ && !fit_window_to_usable_bounds;
+
   const int initial_width = physical_startup_size ? std::min(window_width, std::max(bounds.w - border_width, MIN_WINDOW_WIDTH)) : window_width;
   const int initial_height = physical_startup_size ? std::min(window_height, std::max(bounds.h - border_height, MIN_WINDOW_HEIGHT)) : window_height;
+
   Uint32 create_window_flags = SDL_WINDOW_RESIZABLE;
+
   if (high_dpi_allowed_) {
     create_window_flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
   }
+
   window_ = check_sdl(SDL_CreateWindow(format_window_title(left_file_name, right_file_name).c_str(), initial_width, initial_height, create_window_flags), "window");
   SDL_SetWindowPosition(window_, window_x, window_y);
 
@@ -363,7 +377,9 @@ Display::Display(const int display_number,
 #ifdef _WIN32
   SDL_Surface* resized_icon_surface = check_sdl(SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_ARGB8888), "resized window icon");
   check_sdl(SDL_BlitSurfaceScaled(icon_surface, nullptr, resized_icon_surface, nullptr, SDL_SCALEMODE_LINEAR), "scale window icon");
+
   SDL_SetWindowIcon(window_, resized_icon_surface);
+
   SDL_DestroySurface(resized_icon_surface);
 #else
   SDL_SetWindowIcon(window_, icon_surface);
@@ -372,9 +388,11 @@ Display::Display(const int display_number,
   SDL_DestroySurface(icon_surface);
 
   renderer_ = check_sdl(hdr_output::create_renderer(window_, hdr_analysis_ ? hdr_options_.mode : hdr_output::Mode::Sdr, native_hdr_status_), "renderer");
+
   if (hdr_preview_active()) {
     overlay_colors_ = overlay::preview_colors(hdr_text_boost_);
   }
+
   // Use native drawable pixels. Setting SDL's logical size would also remap
   // mouse events to drawable coordinates, while input expects window coordinates.
   batch_progress_dots_ = progress_dots::can_batch_for_renderer();
@@ -385,18 +403,23 @@ Display::Display(const int display_number,
 
   const auto query_initial_geometry = [this]() {
     int drawable_w = 0, drawable_h = 0, window_w = 0, window_h = 0;
+
     SDL_GetWindowSize(window_, &window_w, &window_h);
+
     if (!SDL_GetCurrentRenderOutputSize(renderer_, &drawable_w, &drawable_h) || drawable_w <= 0 || drawable_h <= 0 || window_w <= 0 || window_h <= 0) {
       return false;
     }
+
     drawable_width_ = drawable_w;
     drawable_height_ = drawable_h;
     window_width_ = window_w;
     window_height_ = window_h;
+
     return true;
   };
 
   check_sdl(query_initial_geometry(), "get initial window and renderer geometry");
+
   startup_window_size_ = {window_width_, window_height_};
 
   if (physical_startup_size) {
@@ -404,12 +427,15 @@ Display::Display(const int display_number,
     const int target_h = display_pixel_scale::window_size_for_drawable(window_height, window_height_, drawable_height_, MIN_WINDOW_HEIGHT);
 
     startup_window_size_ = {target_w, target_h};
+
     if (target_w != window_width_ || target_h != window_height_) {
       SDL_SetWindowSize(window_, target_w, target_h);
+
       // A delayed resize is handled by the normal SDL window events.
       query_initial_geometry();
     }
   }
+
   window_aspect_ratio_ = static_cast<float>(startup_window_size_[0]) / static_cast<float>(startup_window_size_[1]);
   saved_window_size_ = startup_window_size_;
 
@@ -427,6 +453,7 @@ Display::Display(const int display_number,
   drawable_to_window_width_factor_ = static_cast<float>(drawable_width_) / static_cast<float>(window_width_);
   drawable_to_window_height_factor_ = static_cast<float>(drawable_height_) / static_cast<float>(window_height_);
   content_window_ = SDL_Rect{0, 0, window_width_, window_height_};
+
   video_to_window_width_factor_ = 1.0F;
   video_to_window_height_factor_ = 1.0F;
 
@@ -445,6 +472,7 @@ Display::Display(const int display_number,
   } else {
     resolve_embedded_font_for_current_labels();
   }
+
   rebuild_fonts();
   update_hud_text_layout();
 
@@ -480,6 +508,7 @@ Display::Display(const int display_number,
 
 Display::~Display() {
   clear_hud_text_caches();
+
   SDL_DestroyTexture(video_texture_);
   SDL_DestroyTexture(side_ui_[LEFT.as_simple_index()].text_texture);
   SDL_DestroyTexture(side_ui_[RIGHT.as_simple_index()].text_texture);
@@ -504,6 +533,7 @@ Display::~Display() {
   if (left_buffer_ != nullptr) {
     delete[] left_buffer_;
   }
+
   if (right_buffer_ != nullptr) {
     delete[] right_buffer_;
   }
@@ -520,31 +550,40 @@ void Display::recreate_video_texture_for_current_mode() {
 
   const SDL_PropertiesID props = check_sdl(SDL_CreateProperties(), "video texture properties");
   SDL_PixelFormat format = use_10_bpc_ ? SDL_PIXELFORMAT_ARGB2101010 : SDL_PIXELFORMAT_RGB24;
+
   if (native_output()) {
     format = SDL_PIXELFORMAT_RGBA64_FLOAT;
   } else if (hdr_preview_active()) {
     const auto* formats = static_cast<const SDL_PixelFormat*>(SDL_GetPointerProperty(SDL_GetRendererProperties(renderer_), SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER, nullptr));
     format = hdr_preview::texture_format(formats, native_hdr_status_.output_hdr_capable);
   }
+
   SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, format);
   SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, mode_ == Mode::HStack ? video_width_ * 2 : video_width_);
   SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, mode_ == Mode::VStack ? video_height_ * 2 : video_height_);
   SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
   SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, native_output() ? SDL_COLORSPACE_SRGB_LINEAR : SDL_COLORSPACE_SRGB);
+
   video_texture_ = SDL_CreateTextureWithProperties(renderer_, props);
+
   if (!video_texture_ && hdr_preview_active() && format != SDL_PIXELFORMAT_ARGB8888) {
     SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_ARGB8888);
     video_texture_ = SDL_CreateTextureWithProperties(renderer_, props);
   }
+
   SDL_DestroyProperties(props);
+
   check_sdl(video_texture_, "video texture");
+
   if (hdr_analysis_) {
     // All HDR video and difference pixels have alpha 1. SDL otherwise
     // enables blending for RGBA textures, including the full 4K canvas.
     check_sdl(SDL_SetTextureBlendMode(video_texture_, SDL_BLENDMODE_NONE), "opaque HDR video");
   }
+
   apply_video_texture_filter();
   split_cache_active_ = false;
+
   split_texture_upload_cache_.reset(video_width_);
 }
 
@@ -560,7 +599,9 @@ void Display::fit_window_to_current_video_view() {
   surface_state.borderless = (window_flags & SDL_WINDOW_BORDERLESS) != 0;
   surface_state.maximized = (window_flags & SDL_WINDOW_MAXIMIZED) != 0;
   surface_state.fullscreen_like = detect_fullscreen_like_state();
+
   const window_fit::FitSurfaceAction surface = window_fit::fit_surface_action(surface_state);
+
   if (surface == window_fit::FitSurfaceAction::Ignore) {
     // Native fullscreen, or a borderless desktop-sized surface. Do not resize it
     // and do not change zoom or pan.
@@ -571,18 +612,22 @@ void Display::fit_window_to_current_video_view() {
   // Choose the display once, before the resize. An oversized window can span
   // monitors; recentering must stay on the display that contained it.
   int display_index = sdl_display_index_from_id(SDL_GetDisplayForWindow(window_));
+
   if (display_index < 0) {
     display_index = display_number_;
   }
 
   bool have_bounds = false;
   window_fit::DisplayBounds display_bounds{0, 0, 0, 0};
+
   int max_w = 0;
   int max_h = 0;
   SDL_Rect bounds{};
+
   if (SDL_GetDisplayUsableBounds(sdl_display_id_from_index(display_index), &bounds)) {
     have_bounds = true;
     display_bounds = {bounds.x, bounds.y, bounds.w, bounds.h};
+
     const auto limits = window_fit::usable_window_limits(bounds.w, bounds.h, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
     max_w = limits.max_w;
     max_h = limits.max_h;
@@ -594,8 +639,10 @@ void Display::fit_window_to_current_video_view() {
   input.content_w = static_cast<float>(std::max(1, content_window_.w));
   input.content_h = static_cast<float>(std::max(1, content_window_.h));
   input.zoom_factor = global_zoom_factor_;
+
   input.drawable_to_window_width_factor = drawable_to_window_width_factor_;
   input.drawable_to_window_height_factor = drawable_to_window_height_factor_;
+
   input.max_window_w = max_w;
   input.max_window_h = max_h;
   input.min_window_w = MIN_WINDOW_WIDTH;
@@ -615,12 +662,15 @@ void Display::fit_window_to_current_video_view() {
   // display chosen above, not a display queried again after the resize.
   int reported_w = fit.width;
   int reported_h = fit.height;
+
   SDL_GetWindowSize(window_, &reported_w, &reported_h);
 
   bool centered = false;
+
   if (have_bounds) {
     const window_fit::WindowPosition origin = window_fit::centered_window_position(display_bounds, reported_w, reported_h, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
     SDL_SetWindowPosition(window_, origin.x, origin.y);
+
     centered = true;
   }
 
@@ -638,8 +688,10 @@ void Display::fit_window_to_current_video_view() {
 void Display::set_fullscreen(const bool fullscreen) {
   int current_window_w = window_width_;
   int current_window_h = window_height_;
+
   SDL_GetWindowSize(window_, &current_window_w, &current_window_h);
   const Uint32 flags_before = SDL_GetWindowFlags(window_);
+
   const bool sdl_fullscreen_before = (flags_before & SDL_WINDOW_FULLSCREEN) != 0;
 
   if (fullscreen == sdl_fullscreen_before) {
@@ -683,22 +735,27 @@ bool Display::detect_fullscreen_like_state() const {
   int window_y = 0;
   int window_w = 0;
   int window_h = 0;
+
   SDL_GetWindowSize(window_, &window_w, &window_h);
   SDL_GetWindowPosition(window_, &window_x, &window_y);
 
   int display_index = sdl_display_index_from_id(SDL_GetDisplayForWindow(window_));
+
   if (display_index < 0) {
     display_index = display_number_;
   }
 
   SDL_Rect display_bounds{};
   SDL_Rect usable_bounds{};
+
   if (!SDL_GetDisplayBounds(sdl_display_id_from_index(display_index), &display_bounds) || !SDL_GetDisplayUsableBounds(sdl_display_id_from_index(display_index), &usable_bounds)) {
     return false;
   }
 
   constexpr int tolerance = 4;
+
   const auto near = [&](const int a, const int b) { return std::abs(a - b) <= tolerance; };
+
   const bool fills_display_bounds = near(window_x, display_bounds.x) && near(window_y, display_bounds.y) && near(window_w, display_bounds.w) && near(window_h, display_bounds.h);
   const bool fills_usable_bounds = near(window_x, usable_bounds.x) && near(window_y, usable_bounds.y) && near(window_w, usable_bounds.w) && near(window_h, usable_bounds.h);
 
@@ -713,11 +770,13 @@ std::array<int, 2> Display::compute_mode_switch_target_window_size() const {
   int target_h = std::max(MIN_WINDOW_HEIGHT, static_cast<int>(std::round(std::sqrt(current_area / target_aspect_ratio))));
 
   int display_index = sdl_display_index_from_id(SDL_GetDisplayForWindow(window_));
+
   if (display_index < 0) {
     display_index = display_number_;
   }
 
   SDL_Rect bounds;
+
   if (SDL_GetDisplayUsableBounds(sdl_display_id_from_index(display_index), &bounds)) {
     const int max_w = std::max(1, bounds.w);
     const int max_h = std::max(1, bounds.h);
@@ -730,6 +789,7 @@ std::array<int, 2> Display::compute_mode_switch_target_window_size() const {
 
     const int min_w = std::min(MIN_WINDOW_WIDTH, max_w);
     const int min_h = std::min(MIN_WINDOW_HEIGHT, max_h);
+
     target_w = std::max(min_w, std::min(target_w, max_w));
     target_h = std::max(min_h, std::min(target_h, max_h));
   }
@@ -739,8 +799,10 @@ std::array<int, 2> Display::compute_mode_switch_target_window_size() const {
 
 void Display::resize_window_for_mode_switch() {
   const auto target_size = compute_mode_switch_target_window_size();
+
   const int target_w = target_size[0];
   const int target_h = target_size[1];
+
   const float target_aspect_ratio = std::max(compute_active_content_aspect_ratio(), 0.001F);
 
   // Keep WINDOW aspect lock consistent with the newly selected display mode.
@@ -752,6 +814,7 @@ void Display::resize_window_for_mode_switch() {
     // Keep the future windowed restore size in sync with mode changes done in fullscreen.
     windowed_size_before_fullscreen_ = target_size;
     handle_window_resize(true, true);
+
     return;
   }
 
@@ -761,9 +824,11 @@ void Display::resize_window_for_mode_switch() {
 void Display::reinitialize_video_dimensions(const unsigned width, const unsigned height) {
   const int new_video_width = static_cast<int>(width);
   const int new_video_height = static_cast<int>(height);
+
   if (new_video_width <= 0 || new_video_height <= 0) {
     throw std::runtime_error("Video dimensions must be positive");
   }
+
   if (video_width_ == new_video_width && video_height_ == new_video_height) {
     return;
   }
@@ -776,8 +841,10 @@ void Display::reinitialize_video_dimensions(const unsigned width, const unsigned
   // HDR differences write straight to the upload buffer.
   if (!hdr_analysis_) {
     delete[] diff_buffer_;
+
     diff_buffer_ = nullptr;
     diff_pitches_ = {video_width_ * 3 * (use_10_bpc_ ? sizeof(uint16_t) : sizeof(uint8_t)), 0, 0};
+
     diff_buffer_ = new uint8_t[diff_pitches_[0] * video_height_];
     diff_planes_ = {diff_buffer_, nullptr, nullptr};
   }
@@ -786,12 +853,15 @@ void Display::reinitialize_video_dimensions(const unsigned width, const unsigned
     delete[] left_buffer_;
     left_buffer_ = nullptr;
   }
+
   if (right_buffer_ != nullptr) {
     delete[] right_buffer_;
     right_buffer_ = nullptr;
   }
+
   hdr_staging_.reset_dimensions();
   preview_staging_.clear();
+
   left_planes_ = {nullptr, nullptr, nullptr};
   right_planes_ = {nullptr, nullptr, nullptr};
 
@@ -807,17 +877,20 @@ void Display::print_verbose_info() {
     if (font_selection_.mode == FontMode::CustomFile) {
       return font_selection_.custom_file_path;
     }
+
     return embedded_font_display_name(active_embedded_font_);
   };
 
   std::cout << "Main program version:  " << VersionInfo::version << std::endl;
   std::cout << "Video size:            " << video_width_ << "x" << video_height_ << std::endl;
   std::cout << "Video duration:        " << format_duration(duration_) << std::endl;
+
   std::cout << "Display mode:          " << mode_to_string(mode_) << std::endl;
   std::cout << "Fit to usable bounds:  " << std::boolalpha << fit_window_to_usable_bounds_ << std::endl;
   std::cout << "High-DPI allowed:      " << std::boolalpha << high_dpi_allowed_ << std::endl;
   std::cout << "UI font:               " << active_font_verbose_label() << std::endl;
   std::cout << "UI scale:              " << ui_scale_ << std::endl;
+
   std::cout << "Aspect lock mode:      " << aspect_lock_mode_to_string(aspect_lock_mode_) << std::endl;
   std::cout << "Aspect view mode:      " << aspect_view_mode_to_string(aspect_view_mode_) << std::endl;
   std::cout << "Use 10 bpc:            " << std::boolalpha << use_10_bpc_ << std::endl;
@@ -827,23 +900,23 @@ void Display::print_verbose_info() {
   std::cout << "Mouse whl sensitivity: " << wheel_sensitivity_ << std::endl;
 
   const int sdl_linked_version = SDL_GetVersion();
-  std::cout << "SDL version:           " << static_cast<int>(SDL_VERSIONNUM_MAJOR(sdl_linked_version)) << "."
-            << static_cast<int>(SDL_VERSIONNUM_MINOR(sdl_linked_version)) << "."
-            << static_cast<int>(SDL_VERSIONNUM_MICRO(sdl_linked_version)) << std::endl;
+  std::cout << "SDL version:           " << static_cast<int>(SDL_VERSIONNUM_MAJOR(sdl_linked_version)) << "." << static_cast<int>(SDL_VERSIONNUM_MINOR(sdl_linked_version)) << "." << static_cast<int>(SDL_VERSIONNUM_MICRO(sdl_linked_version))
+            << std::endl;
 
   const int sdl_ttf_version = TTF_Version();
-  std::cout << "SDL_ttf version:       " << static_cast<int>(SDL_VERSIONNUM_MAJOR(sdl_ttf_version)) << "."
-            << static_cast<int>(SDL_VERSIONNUM_MINOR(sdl_ttf_version)) << "."
-            << static_cast<int>(SDL_VERSIONNUM_MICRO(sdl_ttf_version)) << std::endl;
+  std::cout << "SDL_ttf version:       " << static_cast<int>(SDL_VERSIONNUM_MAJOR(sdl_ttf_version)) << "." << static_cast<int>(SDL_VERSIONNUM_MINOR(sdl_ttf_version)) << "." << static_cast<int>(SDL_VERSIONNUM_MICRO(sdl_ttf_version))
+            << std::endl;
 
   const char* renderer_name = SDL_GetRendererName(renderer_);
   std::cout << "SDL renderer:          " << (renderer_name ? renderer_name : "unknown") << std::endl;
 
   const SDL_DisplayID display_id = SDL_GetDisplayForWindow(window_);
   const int current_display_number = sdl_display_index_from_id(display_id);
+
   std::cout << "SDL display number:    " << current_display_number << std::endl;
 
   const SDL_DisplayMode* desktop_display_mode = SDL_GetDesktopDisplayMode(display_id);
+
   if (desktop_display_mode) {
     std::cout << "SDL desktop size:      " << desktop_display_mode->w << "x" << desktop_display_mode->h << std::endl;
   }
@@ -858,25 +931,32 @@ void Display::print_verbose_info() {
 
   SDL_PropertiesID props = SDL_GetTextureProperties(video_texture_);
   SDL_PixelFormat video_pixel_format = static_cast<SDL_PixelFormat>(SDL_GetNumberProperty(props, SDL_PROP_TEXTURE_FORMAT_NUMBER, SDL_PIXELFORMAT_UNKNOWN));
+
   std::cout << "SDL video px format:   " << stringify_format_and_bpp(video_pixel_format) << std::endl;
 
   std::cout << "Native HDR active:     " << std::boolalpha << (native_output() && native_hdr_status_.display_hdr_enabled) << std::endl;
+
   if (hdr_analysis_) {
     const auto& left = hdr_inputs_.left.levels;
     const auto& rights = hdr_inputs_.right;
+
     const auto values = [&](auto value) {
       std::ostringstream text;
       text << value(left);
+
       if (std::any_of(rights.begin(), rights.end(), [&](const auto& input) { return value(input.levels) != value(left); })) {
         for (const auto& input : rights) {
           text << ':' << value(input.levels);
         }
       }
+
       return text.str();
     };
+
     std::cout << "SDR reference white:   " << values([](const auto& l) { return l.sdr_white_nits; }) << " nits" << std::endl;
     std::cout << "HLG reference peak:    " << values([](const auto& l) { return l.hlg.peak_nits(); }) << " nits (system gamma " << values([](const auto& l) { return l.hlg.system_gamma(); }) << ")" << std::endl;
   }
+
   if (hdr_preview_active()) {
     std::cout << "SDR preview:           Reinhard, " << hdr_options_.exposure_ev << " EV" << std::endl;
   } else if (native_output()) {
@@ -904,6 +984,7 @@ void Display::clear_hud_text_caches() {
 const HudTextCache& Display::cached_hud_text(const HudLabel label, const std::string& text, const SDL_Color color, TTF_Font* font, const int wrap_width) {
   HudTextCache& cache = hud_text_caches_[static_cast<size_t>(label)];
   cache.update(renderer_, font != nullptr ? font : small_font_, text, color, wrap_width);
+
   return cache;
 }
 
@@ -921,9 +1002,11 @@ void Display::rebuild_fonts() {
   TTF_FontPtr new_large{open_ui_font_at_size(font_selection_, active_embedded_font_, big_font_size, "large text")};
 
   clear_hud_text_caches();
+
   if (small_font_ != nullptr) {
     TTF_CloseFont(small_font_);
   }
+
   if (big_font_ != nullptr) {
     TTF_CloseFont(big_font_);
   }
@@ -938,8 +1021,10 @@ bool Display::resolve_embedded_font_for_current_labels() {
 
   if (font_selection_.mode == FontMode::Auto) {
     bool malformed = false;
+
     TTF_Font* probe = open_ui_font_at_size(FontSelection{FontMode::SourceCodePro, {}}, EmbeddedFont::SourceCodePro, 16, "probe");
     active_embedded_font_ = resolve_auto_embedded_font(probe, labels.first, labels.second, &malformed);
+
     TTF_CloseFont(probe);
 
     if (malformed && pending_verbose_print_) {
@@ -957,12 +1042,14 @@ void Display::rebuild_font_dependent_ui() {
   update_hud_text_layout();
   rebuild_side_ui_textures();
   rebuild_help_textures();
+
   metadata_dirty_ = true;
 }
 
 void Display::update_hud_text_layout() {
   const int small_font_height = std::max(1, TTF_GetFontHeight(small_font_));
   const int outer_margin = std::max(8, static_cast<int>(std::lround(8.0F * font_scale_ * ui_scale_)));
+
   const int desired_line_spacing = std::max(small_font_height + double_border_extension_ + outer_margin / 2, static_cast<int>(std::lround(30.0F * font_scale_)));
 
   line1_y_ = outer_margin + border_extension_;
@@ -979,6 +1066,7 @@ void Display::update_hud_text_layout() {
 void Display::rebuild_side_ui_textures() {
   auto rebuild_side = [&](Side side, const std::string& label) {
     auto& ui = side_ui_[side.as_simple_index()];
+
     if (ui.text_texture != nullptr) {
       SDL_DestroyTexture(ui.text_texture);
       ui.text_texture = nullptr;
@@ -988,6 +1076,7 @@ void Display::rebuild_side_ui_textures() {
     ui.text_texture = SDL_CreateTextureFromSurface(renderer_, text_surface);
     ui.text_width = text_surface->w;
     ui.text_height = text_surface->h;
+
     SDL_DestroySurface(text_surface);
   };
 
@@ -1003,6 +1092,7 @@ void Display::rebuild_help_textures() {
   for (auto help_texture : help_textures_) {
     SDL_DestroyTexture(help_texture);
   }
+
   help_textures_.clear();
   help_total_height_ = 0;
 
@@ -1012,10 +1102,12 @@ void Display::rebuild_help_textures() {
   auto add_help_texture = [&](TTF_Font* font, const std::string& text) {
     SDL_Surface* surface = TTF_RenderText_Blended_Wrapped(font, text.c_str(), text.length(), primary_color ? HELP_TEXT_PRIMARY_COLOR : HELP_TEXT_ALTERNATE_COLOR, drawable_width_ - HELP_TEXT_HORIZONTAL_MARGIN * 2);
     SDL_Texture* texture = SDL_CreateTextureFromSurface(renderer_, surface);
+
     SDL_DestroySurface(surface);
 
     float texture_h = 0.0f;
     SDL_GetTextureSize(texture, nullptr, &texture_h);
+
     help_total_height_ += static_cast<int>(texture_h);
 
     help_textures_.push_back(texture);
@@ -1024,6 +1116,7 @@ void Display::rebuild_help_textures() {
   add_help_texture(small_font_, " ");
 
   const auto sections = get_control_sections(metric_shortcuts_);
+
   for (size_t i = 0; i < sections.size(); ++i) {
     const auto& section = sections[i];
 
@@ -1082,6 +1175,7 @@ float Display::compute_active_content_aspect_ratio() const {
     if (mode_ == Mode::VStack) {
       return single_frame_ratio * 0.5F;
     }
+
     return single_frame_ratio;
   };
 
@@ -1131,6 +1225,7 @@ void Display::update_content_window_layout() {
 
   const float layout_w = static_cast<float>(std::max(1, video_width_)) * ((mode_ == Mode::HStack) ? 2.0F : 1.0F);
   const float layout_h = static_cast<float>(std::max(1, video_height_)) * ((mode_ == Mode::VStack) ? 2.0F : 1.0F);
+
   video_to_window_width_factor_ = layout_w / static_cast<float>(std::max(1, content_window_.w));
   video_to_window_height_factor_ = layout_h / static_cast<float>(std::max(1, content_window_.h));
 }
@@ -1150,7 +1245,9 @@ void Display::handle_window_resize(const bool reset_forced_size_guard, const boo
   if (!SDL_GetCurrentRenderOutputSize(renderer_, &new_drawable_w, &new_drawable_h)) {
     return;
   }
+
   SDL_GetWindowSize(window_, &new_window_w, &new_window_h);
+
   if (new_drawable_w <= 0 || new_drawable_h <= 0 || new_window_w <= 0 || new_window_h <= 0) {
     return;
   }
@@ -1176,18 +1273,21 @@ void Display::handle_window_resize(const bool reset_forced_size_guard, const boo
     const float target_aspect_ratio = (aspect_lock_mode_ == AspectLockMode::Window) ? window_aspect_ratio_ : compute_active_content_aspect_ratio();
     const float safe_target_aspect_ratio = std::max(target_aspect_ratio, 0.001F);
     const float current_ratio = static_cast<float>(new_window_w) / static_cast<float>(new_window_h);
+
     if (std::abs(current_ratio - safe_target_aspect_ratio) > 0.001F) {
       int target_w = new_window_w;
       int target_h = new_window_h;
 
       if (current_ratio > safe_target_aspect_ratio) {
         target_w = static_cast<int>(std::round(new_window_h * safe_target_aspect_ratio));
+
         if (target_w < MIN_WINDOW_WIDTH) {
           target_w = MIN_WINDOW_WIDTH;
           target_h = std::max(MIN_WINDOW_HEIGHT, static_cast<int>(std::round(static_cast<float>(target_w) / safe_target_aspect_ratio)));
         }
       } else {
         target_h = static_cast<int>(std::round(new_window_w / safe_target_aspect_ratio));
+
         if (target_h < MIN_WINDOW_HEIGHT) {
           target_h = MIN_WINDOW_HEIGHT;
           target_w = std::max(MIN_WINDOW_WIDTH, static_cast<int>(std::round(static_cast<float>(target_h) * safe_target_aspect_ratio)));
@@ -1213,6 +1313,7 @@ void Display::handle_window_resize(const bool reset_forced_size_guard, const boo
 
   drawable_to_window_width_factor_ = static_cast<float>(drawable_width_) / static_cast<float>(window_width_);
   drawable_to_window_height_factor_ = static_cast<float>(drawable_height_) / static_cast<float>(window_height_);
+
   update_content_window_layout();
 
   font_scale_ = (drawable_to_window_width_factor_ + drawable_to_window_height_factor_) / 2.0F;
@@ -1232,6 +1333,7 @@ void Display::handle_window_resize(const bool reset_forced_size_guard, const boo
   if (was_fullscreen != is_fullscreen_) {
     float global_mouse_x = 0.0F;
     float global_mouse_y = 0.0F;
+
     SDL_GetGlobalMouseState(&global_mouse_x, &global_mouse_y);
     SDL_WarpMouseGlobal(global_mouse_x, global_mouse_y);
 
@@ -1257,8 +1359,10 @@ void Display::convert_to_packed_10_bpc(std::array<uint8_t*, 3> in_planes, std::a
       p_out += out_pitches[0] / sizeof(uint32_t);
     }
   };
+
   // A small slider movement exposes less than one worker's chunk of RGB48.
   constexpr int chunk_bytes = 256 * 1024;
+
   if (static_cast<int64_t>(roi.w) * roi.h * 6 <= chunk_bytes) {
     convert_rows(0, roi.h);
   } else {
@@ -1273,18 +1377,21 @@ bool Display::reject_native_hdr_scope(const ScopeWindow::Type type) {
   if (type == ScopeWindow::Type::Waveform || type == ScopeWindow::Type::Histogram || type == ScopeWindow::Type::Vectorscope) {
     return false;
   }
+
   return false;
 }
 
 template <int Bpc>
-inline void process_luma_difference_scanline(const typename BitDepthTraits<Bpc>::P* plane_left,
-                                             const typename BitDepthTraits<Bpc>::P* plane_right,
-                                             typename BitDepthTraits<Bpc>::P* plane_difference,
-                                             const int pixels,
-                                             const Display::DiffMode mode,
-                                             const std::vector<uint32_t>& mag_u,
-                                             const std::vector<uint32_t>& mag_s) {
+inline void process_luma_difference_scanline(
+    const typename BitDepthTraits<Bpc>::P* plane_left,
+    const typename BitDepthTraits<Bpc>::P* plane_right,
+    typename BitDepthTraits<Bpc>::P* plane_difference,
+    const int pixels,
+    const Display::DiffMode mode,
+    const std::vector<uint32_t>& mag_u,
+    const std::vector<uint32_t>& mag_s) {
   using T = BitDepthTraits<Bpc>;
+
   constexpr uint32_t MAX = T::MaxCode;
   constexpr uint32_t MID = MAX >> 1;
 
@@ -1294,14 +1401,17 @@ inline void process_luma_difference_scanline(const typename BitDepthTraits<Bpc>:
     const int idx = i * 3;
     const int rl = load(plane_left[idx]), gl = load(plane_left[idx + 1]), bl = load(plane_left[idx + 2]);
     const int rr = load(plane_right[idx]), gr = load(plane_right[idx + 1]), br = load(plane_right[idx + 2]);
+
     const int dl = luma709(rl, gl, bl) - luma709(rr, gr, br);
 
     uint32_t y;
+
     if (mode == Display::DiffMode::LegacyAbs) {
       constexpr int AMPLIFICATION = 2;
       y = clamp_u32(std::abs(dl) * AMPLIFICATION, MAX);
     } else {
       const uint32_t a = (uint32_t)std::min<int>(MAX, std::abs(dl));
+
       if (mode == Display::DiffMode::SignedDiverging) {
         const uint32_t m = mag_s[a];
         y = (dl >= 0) ? (MID + m) : (MID - m);
@@ -1309,6 +1419,7 @@ inline void process_luma_difference_scanline(const typename BitDepthTraits<Bpc>:
         y = mag_u[a];
       }
     }
+
     const auto packed = T::from10(y);
     plane_difference[idx] = packed;
     plane_difference[idx + 1] = packed;
@@ -1320,6 +1431,7 @@ template <int Bpc>
 float Display::calculate_frame_p99(const typename BitDepthTraits<Bpc>::P* plane_left, const typename BitDepthTraits<Bpc>::P* plane_right, const size_t pitch_left, const size_t pitch_right, const int width_right) const {
   using T = BitDepthTraits<Bpc>;
   static_assert(Bpc == 8 || Bpc == 10, "Bpc must be 8 or 10");
+
   constexpr int CHANNELS = 3;
 
   const size_t stride_l = pitch_left / sizeof(typename T::P);
@@ -1353,14 +1465,17 @@ float Display::calculate_frame_p99(const typename BitDepthTraits<Bpc>::P* plane_
             const int br = row_r[idx + 2] >> T::PackShift;
 
             int d;
+
             if (diff_luma_only_) {
               const int yl = luma709(rl, gl, bl);
               const int yr = luma709(rr, gr, br);
+
               d = std::abs(yl - yr);
             } else {
               const int dr = std::abs(rl - rr);
               const int dg = std::abs(gl - gr);
               const int db = std::abs(bl - br);
+
               d = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
             }
 
@@ -1373,6 +1488,7 @@ float Display::calculate_frame_p99(const typename BitDepthTraits<Bpc>::P* plane_
 
   // Merge histograms
   std::array<uint32_t, bins> hist{};
+
   for (const auto& thread_hist : thread_histograms) {
     for (size_t i = 0; i < bins; ++i) {
       hist[i] += thread_hist[i];
@@ -1390,6 +1506,7 @@ float Display::calculate_frame_p99(const typename BitDepthTraits<Bpc>::P* plane_
   const double target_f = 0.99 * (double)(total - 1);
   const uint64_t r0 = (uint64_t)std::floor(target_f);
   const uint64_t r1 = (uint64_t)std::ceil(target_f);
+
   const double frac = target_f - (double)r0;
 
   int v0 = bins - 1, v1 = bins - 1;
@@ -1398,17 +1515,21 @@ float Display::calculate_frame_p99(const typename BitDepthTraits<Bpc>::P* plane_
   // Find the values at ranks r0 and r1
   for (int k = 0; k < bins; k++) {
     const uint64_t next = acc + hist[static_cast<size_t>(k)];
+
     if (acc <= r0 && r0 < next) {
       v0 = k;
     }
+
     if (acc <= r1 && r1 < next) {
       v1 = k;
       break;
     }
+
     acc = next;
   }
 
   const float p = (float)v0 + frac * (float)(v1 - v0);
+
   return p;
 }
 
@@ -1418,12 +1539,14 @@ std::pair<std::vector<uint32_t>, std::vector<uint32_t>> make_diff_lut(uint32_t m
   if (mode != Display::DiffMode::LegacyAbs) {
     mag_u.resize(max_code + 1);
     mag_s.resize(max_code + 1);
+
     if (scale_max == 0) {
       scale_max = 1;
     }
 
     const uint32_t MID = max_code >> 1;
     const uint32_t Q = 16;
+
     const uint32_t ONE_Q = 1u << Q;
     const uint64_t HALF = uint64_t(1) << (Q - 1);
 
@@ -1433,6 +1556,7 @@ std::pair<std::vector<uint32_t>, std::vector<uint32_t>> make_diff_lut(uint32_t m
 
       // map_unit(x): Linear / Sqrt (SignedDiverging uses sqrt magnitude)
       uint32_t y_q;
+
       switch (mode) {
         case Display::DiffMode::AbsLinear:
           y_q = x_q;
@@ -1441,6 +1565,7 @@ std::pair<std::vector<uint32_t>, std::vector<uint32_t>> make_diff_lut(uint32_t m
         case Display::DiffMode::SignedDiverging: {
           const double x = double(x_q) / double(ONE_Q);
           const double y = std::sqrt(x);
+
           y_q = (uint32_t)std::llround(y * double(ONE_Q));
           break;
         }
@@ -1459,15 +1584,17 @@ std::pair<std::vector<uint32_t>, std::vector<uint32_t>> make_diff_lut(uint32_t m
 };
 
 template <int Bpc>
-void Display::process_difference_planes(const typename BitDepthTraits<Bpc>::P* plane_left0,
-                                        const typename BitDepthTraits<Bpc>::P* plane_right0,
-                                        typename BitDepthTraits<Bpc>::P* plane_difference0,
-                                        const size_t pitch_left,
-                                        const size_t pitch_right,
-                                        const size_t pitch_difference,
-                                        const int width_right,
-                                        const float diff_max) const {
+void Display::process_difference_planes(
+    const typename BitDepthTraits<Bpc>::P* plane_left0,
+    const typename BitDepthTraits<Bpc>::P* plane_right0,
+    typename BitDepthTraits<Bpc>::P* plane_difference0,
+    const size_t pitch_left,
+    const size_t pitch_right,
+    const size_t pitch_difference,
+    const int width_right,
+    const float diff_max) const {
   using T = BitDepthTraits<Bpc>;
+
   constexpr uint32_t MAX = T::MaxCode;
 
   const float scale_max = (diff_mode_ == Display::DiffMode::LegacyAbs) ? -1.f : clamp_range(diff_max, 4.f, (float)MAX);
@@ -1478,9 +1605,8 @@ void Display::process_difference_planes(const typename BitDepthTraits<Bpc>::P* p
   const auto mode = diff_mode_;
   const bool luma_only = diff_luma_only_;
   const auto luts = make_diff_lut(MAX, mode, scale_max_i);
-  const auto rgb_lut = !luma_only && mode != DiffMode::LegacyAbs
-      ? sdr_rgb_difference::make_delta_lut<Bpc, typename T::P>(mode, luts.first, luts.second)
-      : std::vector<typename T::P>{};
+
+  const auto rgb_lut = !luma_only && mode != DiffMode::LegacyAbs ? sdr_rgb_difference::make_delta_lut<Bpc, typename T::P>(mode, luts.first, luts.second) : std::vector<typename T::P>{};
 
   // RowWorkers completes synchronously, so callbacks share the read-only tables.
   row_workers_.run_dynamic(
@@ -1488,6 +1614,7 @@ void Display::process_difference_planes(const typename BitDepthTraits<Bpc>::P* p
       [=, &luts, &rgb_lut](const int start_row, const int end_row) {
         auto plane_left = plane_left0 + start_row * (pitch_left / sizeof(typename T::P));
         auto plane_right = plane_right0 + start_row * (pitch_right / sizeof(typename T::P));
+
         auto plane_difference = plane_difference0 + start_row * (pitch_difference / sizeof(typename T::P));
 
         for (int y = start_row; y < end_row; y++) {
@@ -1498,6 +1625,7 @@ void Display::process_difference_planes(const typename BitDepthTraits<Bpc>::P* p
           } else {
             sdr_rgb_difference::adaptive_scanline<Bpc>(plane_left, plane_right, plane_difference, width_right, rgb_lut.data());
           }
+
           plane_left += pitch_left / sizeof(typename T::P);
           plane_right += pitch_right / sizeof(typename T::P);
           plane_difference += pitch_difference / sizeof(typename T::P);
@@ -1560,6 +1688,7 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
   const auto create_onscreen_display_avframe = [&]() -> AVFramePtr {
     const size_t bytes_per_component = use_10_bpc_ ? sizeof(uint16_t) : sizeof(uint8_t);
     const size_t pitch = drawable_width_ * 3 * bytes_per_component;
+
     uint8_t* pixels = reinterpret_cast<uint8_t*>(av_malloc(pitch * drawable_height_));
 
     const auto read_convert_and_copy = [&](const SDL_PixelFormat sdl_format, uint8_t* dst, const size_t max_size) -> bool {
@@ -1567,12 +1696,16 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
         if (SDL_Surface* converted = SDL_ConvertSurfaceAndColorspace(surface, sdl_format, nullptr, SDL_COLORSPACE_SRGB, 0)) {
           const size_t copy_size = std::min(static_cast<size_t>(converted->pitch * converted->h), max_size);
           memcpy(dst, converted->pixels, copy_size);
+
           SDL_DestroySurface(converted);
           SDL_DestroySurface(surface);
+
           return true;
         }
+
         SDL_DestroySurface(surface);
       }
+
       return false;
     };
 
@@ -1610,9 +1743,12 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
   };
 
   const auto osd_frame = hdr_analysis_ ? AVFramePtr(nullptr, frame_deleter) : create_onscreen_display_avframe();
+
   const auto free_buffered_frame = [](AVFrame* frame) { av_frame_free(&frame); };
+
   std::unique_ptr<AVFrame, decltype(free_buffered_frame)> hdr_osd_frame(nullptr, free_buffered_frame);
   std::atomic_bool hdr_osd_error{false};
+
   if (hdr_analysis_) {
     try {
       hdr_osd_frame.reset(capture_native_hdr_screenshot());
@@ -1625,15 +1761,19 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
   const std::string& left_stem = side_ui_[displayed_left_side_.as_simple_index()].file_stem;
   const std::string& right_stem = side_ui_[displayed_right_side_.as_simple_index()].file_stem;
   const bool stems_equal = (left_stem == right_stem);
+
   const std::string left_filename = string_sprintf("%s%s_%04d.png", left_stem.c_str(), stems_equal ? "_left" : "", saved_image_number_);
   const std::string right_filename = string_sprintf("%s%s_%04d.png", right_stem.c_str(), stems_equal ? "_right" : "", saved_image_number_);
+
   const std::string osd_filename = string_sprintf("%s_%s_osd_%04d.png", left_stem.c_str(), right_stem.c_str(), saved_image_number_);
 
   auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred, hdr_analysis_); };
 
   std::thread save_left_frame_thread(save_frame, left_frame, left_filename);
   std::thread save_right_frame_thread(save_frame, right_frame, right_filename);
+
   std::thread save_osd_frame_thread;
+
   if (osd_frame) {
     save_osd_frame_thread = std::thread(save_frame, osd_frame.get(), osd_filename);
   } else if (hdr_osd_frame) {
@@ -1642,6 +1782,7 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
 
   save_left_frame_thread.join();
   save_right_frame_thread.join();
+
   if (save_osd_frame_thread.joinable()) {
     save_osd_frame_thread.join();
   }
@@ -1652,6 +1793,7 @@ void Display::save_image_frames(const AVFrame* left_frame, const AVFrame* right_
     } else {
       notify_user(string_sprintf("Saved %s, %s and %s", left_filename.c_str(), right_filename.c_str(), osd_filename.c_str()));
     }
+
     saved_image_number_++;
   } else if (hdr_analysis_) {
     notify_user("Could not save all PNGs. See terminal for details.");
@@ -1680,6 +1822,7 @@ void Display::render_text(const int x, const int y, SDL_Texture* texture, const 
   SDL_FRect fill_rect_f = {static_cast<float>(fill_rect.x), static_cast<float>(fill_rect.y), static_cast<float>(fill_rect.w), static_cast<float>(fill_rect.h)};
   SDL_FRect src_rect_f = {static_cast<float>(src_rect.x), static_cast<float>(src_rect.y), static_cast<float>(src_rect.w), static_cast<float>(src_rect.h)};
   SDL_FRect text_rect_f = {static_cast<float>(text_rect.x), static_cast<float>(text_rect.y), static_cast<float>(text_rect.w), static_cast<float>(text_rect.h)};
+
   SDL_RenderFillRect(renderer_, &fill_rect_f);
   overlay_colors_.draw_text(renderer_, texture, &src_rect_f, &text_rect_f);
 
@@ -1699,6 +1842,7 @@ void Display::render_text(const int x, const int y, SDL_Texture* texture, const 
 
     src_rect_f.x--;
     src_rect_f.w = 1.0f;
+
     text_rect_f.x--;
     text_rect_f.w = 1.0f;
 
@@ -1738,25 +1882,32 @@ void Display::render_progress_dots(const float position, const float progress, c
         } else {
           SDL_SetRenderDrawColor(renderer_, 0, 0, 0, dark_alpha);
         }
+
         SDL_RenderLine(renderer_, static_cast<float>(x), static_cast<float>(y_offset), static_cast<float>(x), static_cast<float>(y_offset + dot_height - 1));
       }
     } else {
       auto rects_to_frects = [](const std::vector<SDL_Rect>& rects, std::vector<SDL_FRect>& out) {
         out.clear();
         out.reserve(rects.size());
+
         for (const SDL_Rect& rect : rects) {
           out.push_back({static_cast<float>(rect.x), static_cast<float>(rect.y), static_cast<float>(rect.w), static_cast<float>(rect.h)});
         }
       };
+
       progress_dots::build_rects(x_position, drawable_width_, dot_width, dot_height, y_offset, progress_bright_rects_, progress_dark_rects_);
+
       if (!progress_bright_rects_.empty()) {
         SDL_SetRenderDrawColor(renderer_, POSITION_COLOR.r, POSITION_COLOR.g, POSITION_COLOR.b, bright_alpha);
+
         std::vector<SDL_FRect> bright_frects;
         rects_to_frects(progress_bright_rects_, bright_frects);
         SDL_RenderFillRects(renderer_, bright_frects.data(), static_cast<int>(bright_frects.size()));
       }
+
       if (!progress_dark_rects_.empty()) {
         SDL_SetRenderDrawColor(renderer_, 0, 0, 0, dark_alpha);
+
         std::vector<SDL_FRect> dark_frects;
         rects_to_frects(progress_dark_rects_, dark_frects);
         SDL_RenderFillRects(renderer_, dark_frects.data(), static_cast<int>(dark_frects.size()));
@@ -1892,12 +2043,15 @@ void Display::print_sdr_metrics(const AVFrame* left_frame, const AVFrame* right_
     const int left_orig_h = FrameMetadata::get_original_height(left_frame, left_frame->height);
     const int right_orig_w = FrameMetadata::get_original_width(right_frame, right_frame->width);
     const int right_orig_h = FrameMetadata::get_original_height(right_frame, right_frame->height);
+
     const bool has_padding = (left_orig_w > 0 && left_orig_h > 0 && (left_orig_w < video_width_ || left_orig_h < video_height_)) || (right_orig_w > 0 && right_orig_h > 0 && (right_orig_w < video_width_ || right_orig_h < video_height_));
+
     if (has_padding) {
       std::cerr << "Objective metrics may include conversion-canvas padding in native fit mode." << std::endl;
       metrics_padding_warned_ = true;
     }
   }
+
   SDL_Rect roi = get_visible_roi_in_single_frame_coordinates();
 
   if (roi.w <= 0 || roi.h <= 0) {
@@ -1937,20 +2091,24 @@ float* Display::rgb_to_grayscale(const uint8_t* plane, const size_t pitch, const
   if (use_10_bpc_) {
     for (int y = 0; y < height; y++) {
       const uint16_t* row = reinterpret_cast<const uint16_t*>(plane + y * pitch);
+
       for (int x = 0; x < (width * 3); x += 3) {
         const float r = row[x] >> 6;
         const float g = row[x + 1] >> 6;
         const float b = row[x + 2] >> 6;
+
         *(p_out++) = to_grayscale(r, g, b, 1.f / 1023.f);
       }
     }
   } else {
     for (int y = 0; y < height; y++) {
       const uint8_t* row = plane + y * pitch;
+
       for (int x = 0; x < (width * 3); x += 3) {
         const float r = row[x];
         const float g = row[x + 1];
         const float b = row[x + 2];
+
         *(p_out++) = to_grayscale(r, g, b, 1.f / 255.f);
       }
     }
@@ -2005,6 +2163,7 @@ float Display::compute_ssim_block(const float* left_plane, const float* right_pl
   // compute SSIM metrics
   static constexpr float k1 = 0.01f;
   static constexpr float k2 = 0.03f;
+
   static constexpr float c1 = k1 * k1;
   static constexpr float c2 = k2 * k2;
   static constexpr float c3 = c2 / 2.f;
@@ -2034,6 +2193,7 @@ std::string Display::compute_ssim(const float* left_plane, const float* right_pl
   }
 
   const float ssim = ssim_sum / static_cast<float>(count);
+
   return string_sprintf("%.5f", ssim);
 }
 
@@ -2066,6 +2226,7 @@ void Display::render_help() {
   for (SDL_Texture* texture : help_textures_) {
     float w = 0.0f;
     float h = 0.0f;
+
     SDL_GetTextureSize(texture, &w, &h);
 
     const SDL_FRect dst_rect = {static_cast<float>(HELP_TEXT_HORIZONTAL_MARGIN), y, w, h};
@@ -2083,6 +2244,7 @@ void Display::render_metadata_overlay() {
   SDL_RenderFillRect(renderer_, nullptr);
 
   const float available_width = static_cast<float>(std::max(0, drawable_width_ - HELP_TEXT_HORIZONTAL_MARGIN * 2));
+
   const float table_width = std::min(metadata_table_width_, available_width);
   const float table_x = std::floor((drawable_width_ - table_width) / 2.0F);
 
@@ -2101,6 +2263,7 @@ void Display::render_metadata_overlay() {
     SDL_Texture* texture = metadata_textures_[i];
     float w = 0.0f;
     float h = 0.0f;
+
     SDL_GetTextureSize(texture, &w, &h);
 
     const SDL_FRect dst_rect = {table_x, static_cast<float>(y), w, h};
@@ -2110,6 +2273,7 @@ void Display::render_metadata_overlay() {
       // SDL_ttf stops underlining at the last non-space glyph. Draw the rule
       // across the laid-out table, not just the visible header text.
       const float rule_y = static_cast<float>(y) + h - 1.0F;
+
       SDL_SetRenderDrawColor(renderer_, HELP_TEXT_PRIMARY_COLOR.r, HELP_TEXT_PRIMARY_COLOR.g, HELP_TEXT_PRIMARY_COLOR.b, 255);
       SDL_RenderLine(renderer_, table_x, rule_y, table_x + table_width - 1.0F, rule_y);
     }
@@ -2129,6 +2293,7 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
   for (auto texture : metadata_textures_) {
     SDL_DestroyTexture(texture);
   }
+
   metadata_textures_.clear();
   metadata_total_height_ = 0;
   metadata_table_width_ = 0.0F;
@@ -2140,10 +2305,12 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
     // render text with word wrapping to fit available width
     SDL_Surface* surface = TTF_RenderText_Blended_Wrapped(font, text.c_str(), text.length(), text_color, drawable_width_ - HELP_TEXT_HORIZONTAL_MARGIN * 2);
     SDL_Texture* texture = SDL_CreateTextureFromSurface(renderer_, surface);
+
     SDL_DestroySurface(surface);
 
     float texture_w = 0.0f;
     float texture_h = 0.0f;
+
     SDL_GetTextureSize(texture, &texture_w, &texture_h);
     metadata_table_width_ = std::max(metadata_table_width_, texture_w);
     metadata_total_height_ += static_cast<int>(texture_h) + HELP_TEXT_LINE_SPACING;
@@ -2154,13 +2321,16 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
   // Calculate max length for column sizing
   auto calculate_max_length = [](const VideoMetadata& metadata) -> size_t {
     size_t max_length = 0;
+
     for (const auto& kv : metadata.properties) {
       // comma tokenize value and find max length among all tokens
       std::vector<std::string> tokens = string_split(kv.second, TOKENIZER);
+
       for (const auto& token : tokens) {
         max_length = std::max(max_length, token.length());
       }
     }
+
     return max_length;
   };
 
@@ -2179,6 +2349,7 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
   int prop_cols = MetadataProperties::LONGEST + spacing;
   int left_cols = left_max_length + spacing;
   int right_cols = right_max_length + spacing;
+
   int total_cols = prop_cols + left_cols + right_cols;
 
   // determine character widths for both font sizes to choose optimal font
@@ -2192,6 +2363,7 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
   if (TTF_GetStringSize(small_font_, test_text.c_str(), test_text.length(), &text_width, &text_height)) {
     char_width_small = text_width / test_text.length() + 1;
   }
+
   if (TTF_GetStringSize(big_font_, test_text.c_str(), test_text.length(), &text_width, &text_height)) {
     char_width_big = text_width / test_text.length() + 1;
   }
@@ -2213,6 +2385,7 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
     // distribute the overshoot proportionally across columns
     // property column gets priority (2x weight) since it's the least important
     const int prop_cols_overshoot = std::min(prop_cols, overshoot * prop_cols / total_cols * 2);
+
     const int left_cols_overshoot = std::max(0, overshoot - prop_cols_overshoot) * left_cols / (left_cols + right_cols);
     const int right_cols_overshoot = overshoot - prop_cols_overshoot - left_cols_overshoot;
 
@@ -2244,6 +2417,7 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
 
     for (size_t i = 0; i < max_tokens; i++) {
       std::string current_prop_value = (i == 0) ? prop_value : "";
+
       std::string current_left_value = (i < left_tokens.size()) ? left_tokens[i] : "";
       std::string current_right_value = (i < right_tokens.size()) ? right_tokens[i] : "";
 
@@ -2251,9 +2425,11 @@ void Display::build_metadata_textures(const VideoMetadata& left_metadata, const 
       if (static_cast<int>(current_prop_value.length()) >= prop_cols) {
         current_prop_value = prop_cols > 1 ? current_prop_value.substr(0, prop_cols - 2) + "… " : "";
       }
+
       if (static_cast<int>(current_left_value.length()) >= left_cols) {
         current_left_value = "…" + current_left_value.substr(current_left_value.length() - left_cols + 2) + " ";
       }
+
       if (static_cast<int>(current_right_value.length()) >= right_cols) {
         current_right_value = "…" + current_right_value.substr(current_right_value.length() - right_cols + 2) + " ";
       }
@@ -2293,6 +2469,7 @@ void Display::update_right_video(const std::string& right_file_name, const Video
     side_ui_[RIGHT.as_simple_index()].text_texture = SDL_CreateTextureFromSurface(renderer_, text_surface);
     side_ui_[RIGHT.as_simple_index()].text_width = text_surface->w;
     side_ui_[RIGHT.as_simple_index()].text_height = text_surface->h;
+
     SDL_DestroySurface(text_surface);
   }
 
@@ -2308,6 +2485,7 @@ void Display::update_window_title_with_current_roi() {
 
   if (mode_ == Mode::HStack || mode_ == Mode::VStack) {
     const auto rois = get_visible_rois_in_single_frame_coordinates();
+
     const SDL_Rect left_roi = rois.first;
     const SDL_Rect right_roi = rois.second;
 
@@ -2324,14 +2502,17 @@ void Display::update_window_title_with_current_roi() {
       const std::string right_roi_str = (!right_off && !right_full) ? format_roi_bbox("R", right_roi) : "";
 
       title += left_roi_str;
+
       if (!left_roi_str.empty() && !right_roi_str.empty()) {
         title += " ";
       }
+
       title += right_roi_str;
     }
   } else {
     const SDL_Rect roi = get_visible_roi_in_single_frame_coordinates();
     const bool roi_is_full = (roi.x == 0 && roi.y == 0 && roi.w == video_width_ && roi.h == video_height_);
+
     if (!roi_is_full && roi.w > 0 && roi.h > 0) {
       title += string_sprintf("   %s", format_roi_bbox("", roi).c_str());
     }
@@ -2361,6 +2542,7 @@ void Display::ensure_metadata_textures_current() {
 
     const VideoMetadata& left_meta = (displayed_left_side_.is_left()) ? left_metadata_ : right_metadata_;
     const VideoMetadata& right_meta = (displayed_right_side_.is_right()) ? right_metadata_ : left_metadata_;
+
     build_metadata_textures(left_meta, right_meta);
 
     metadata_dirty_ = false;
@@ -2411,9 +2593,11 @@ void Display::on_view_transform_changed() {
   // new mouse event. Sample the live cursor, then recompute from the cache.
   float live_mouse_x = 0.0F;
   float live_mouse_y = 0.0F;
+
   SDL_GetMouseState(&live_mouse_x, &live_mouse_y);
   mouse_x_ = static_cast<int>(live_mouse_x);
   mouse_y_ = static_cast<int>(live_mouse_y);
+
   refresh_selection_end_from_mouse();
 }
 
@@ -2455,6 +2639,7 @@ void Display::draw_selection_rect() {
     } else {
       draw_rect(drawable_rect, 255, 255, 255);
     }
+
     return;
   } else {
     if (!crop_mode_ || crop_target_side_ == CropTargetSide::Left || crop_target_side_ == CropTargetSide::Both) {
@@ -2547,18 +2732,19 @@ void Display::commit_crop_selection_for_copy() {
   if (!crop_mode_) {
     return;
   }
+
   if (selection_state_ == SelectionState::Started) {
     selection_state_ = SelectionState::Completed;
   }
+
   possibly_apply_crop();
 }
 
 void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right_frame, const SDL_Rect& selection_rect) {
   // A single PNG cannot signal different reference levels for the two halves.
   const auto levels = displayed_hdr_levels();
-  const bool convert_concat = hdr_analysis_ &&
-                              (left_frame->color_trc != right_frame->color_trc || left_frame->color_primaries != right_frame->color_primaries ||
-                               left_frame->color_range != right_frame->color_range || !levels.match_for(left_frame->color_trc));
+  const bool convert_concat =
+      hdr_analysis_ && (left_frame->color_trc != right_frame->color_trc || left_frame->color_primaries != right_frame->color_primaries || left_frame->color_range != right_frame->color_range || !levels.match_for(left_frame->color_trc));
   std::atomic_bool error_occurred(false);
 
   // Lambda for creating and initializing frames
@@ -2567,6 +2753,7 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
     if (!frame) {
       return nullptr;
     }
+
     frame->format = source_frame->format;
     frame->width = width;
     frame->height = height;
@@ -2574,17 +2761,23 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
     frame->color_range = source_frame->color_range;
     frame->color_primaries = source_frame->color_primaries;
     frame->color_trc = source_frame->color_trc;
+
     if (av_frame_get_buffer(frame, 0) < 0) {
       av_frame_free(&frame);
     }
+
     return frame;
   };
 
   const auto free_frame = [](AVFrame* frame) { av_frame_free(&frame); };
+
   using CutoutFramePtr = std::unique_ptr<AVFrame, decltype(free_frame)>;
+
   const CutoutFramePtr left_selected(create_frame(selection_rect.w, selection_rect.h, left_frame), free_frame);
   const CutoutFramePtr right_selected(create_frame(selection_rect.w, selection_rect.h, right_frame), free_frame);
+
   CutoutFramePtr concatenated(convert_concat ? nullptr : create_frame(selection_rect.w * 2, selection_rect.h, left_frame), free_frame);
+
   if (!left_selected || !right_selected || (!convert_concat && !concatenated)) {
     notify_user("Could not allocate PNG cutouts.");
     return;
@@ -2604,22 +2797,24 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
 
     if (concatenated) {
       memcpy(concatenated->data[0] + dst_y * concatenated->linesize[0], left_frame->data[0] + src_y * left_frame->linesize[0] + selection_rect.x * pixel_size, selection_rect.w * pixel_size);
-      memcpy(concatenated->data[0] + dst_y * concatenated->linesize[0] + selection_rect.w * pixel_size, right_frame->data[0] + src_y * right_frame->linesize[0] + selection_rect.x * pixel_size,
-             selection_rect.w * pixel_size);
+      memcpy(concatenated->data[0] + dst_y * concatenated->linesize[0] + selection_rect.w * pixel_size, right_frame->data[0] + src_y * right_frame->linesize[0] + selection_rect.x * pixel_size, selection_rect.w * pixel_size);
     }
   }
 
   const std::string& left_stem = side_ui_[displayed_left_side_.as_simple_index()].file_stem;
   const std::string& right_stem = side_ui_[displayed_right_side_.as_simple_index()].file_stem;
   const bool stems_equal = (left_stem == right_stem);
+
   const std::string left_filename = string_sprintf("%s%s_cutout_%04d.png", left_stem.c_str(), stems_equal ? "_left" : "", saved_selected_image_number_);
   const std::string right_filename = string_sprintf("%s%s_cutout_%04d.png", right_stem.c_str(), stems_equal ? "_right" : "", saved_selected_image_number_);
+
   const std::string concatenated_filename = string_sprintf("%s_%s_cutout_concat_%04d.png", left_stem.c_str(), right_stem.c_str(), saved_selected_image_number_);
 
   auto save_frame = [&](const AVFrame* frame, const std::string& filename) { return write_png(frame, filename, error_occurred, hdr_analysis_); };
 
   std::thread save_left_thread(save_frame, left_selected.get(), left_filename);
   std::thread save_right_thread(save_frame, right_selected.get(), right_filename);
+
   std::thread save_concatenated_thread([&] {
     if (convert_concat) {
       try {
@@ -2630,6 +2825,7 @@ void Display::save_selected_area(const AVFrame* left_frame, const AVFrame* right
         return;
       }
     }
+
     save_frame(concatenated.get(), concatenated_filename);
   });
 
@@ -2661,6 +2857,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
   if (FrameMetadata::try_display_aspect_ratio(reference_frame, &reference_dar)) {
     const bool dar_changed = !has_reference_display_aspect_ || av_cmp_q(reference_dar, reference_display_aspect_) != 0;
+
     if (dar_changed) {
       reference_display_aspect_ = reference_dar;
       has_reference_display_aspect_ = true;
@@ -2675,6 +2872,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   // Only rate-limit redraws for the fading message and blinking loop label.
   // New frames and input always take precedence.
   const bool timer_update_due = timer_based_update_performed_ && SDL_GetTicks() - last_timer_update_ >= 8;
+
   if (!input_received_ && !has_updated_left_frame && !has_updated_right_frame && !timer_update_due && pending_message_.empty() && !dynamic_layout_changed) {
     return false;
   }
@@ -2684,6 +2882,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
   std::array<uint8_t*, 3> planes_left{left_frame->data[0], left_frame->data[1], left_frame->data[2]};
   std::array<uint8_t*, 3> planes_right{right_frame->data[0], right_frame->data[1], right_frame->data[2]};
+
   std::array<size_t, 3> pitches_left{static_cast<size_t>(left_frame->linesize[0]), static_cast<size_t>(left_frame->linesize[1]), static_cast<size_t>(left_frame->linesize[2])};
   std::array<size_t, 3> pitches_right{static_cast<size_t>(right_frame->linesize[0]), static_cast<size_t>(right_frame->linesize[1]), static_cast<size_t>(right_frame->linesize[2])};
 
@@ -2693,6 +2892,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       left_buffer_ = new uint32_t[pitches_left[0] * video_height_ / 4];
       left_planes_ = {left_buffer_, nullptr, nullptr};
     }
+
     if (right_buffer_ == nullptr) {
       right_buffer_ = new uint32_t[pitches_right[0] * video_height_ / 4];
       right_planes_ = {right_buffer_, nullptr, nullptr};
@@ -2706,6 +2906,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   update_window_title_with_current_roi();
 
   const Vector2D mouse_video_pos = window_to_video_position(mouse_x_, mouse_y_, zoom_rect);
+
   const int mouse_video_x = mouse_video_pos.x();
   const int mouse_video_y = mouse_video_pos.y();
 
@@ -2738,15 +2939,17 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       const auto format_content_coord = [&](const std::pair<int, int>& original_dims) {
         int content_x = 0;
         int content_y = 0;
+
         const bool valid = canvas_point_to_content(conversion_fit_, video_width_, video_height_, original_dims.first, original_dims.second, pixel_video_x, pixel_video_y, &content_x, &content_y);
+
         return std::make_pair(valid ? string_sprintf("[%4d,%4d]", content_x, content_y) : std::string("[padding]"), valid);
       };
+
       const auto left_coord = format_content_coord(original_left_dims);
       const auto right_coord = format_content_coord(original_right_dims);
 
       if (hdr_analysis_) {
-        std::cout << display_readout::hdr_pixels(left_coord.second ? left_frame : nullptr, right_coord.second ? right_frame : nullptr, pixel_video_x, pixel_video_y, left_coord.first, right_coord.first, displayed_hdr_levels())
-                  << std::endl;
+        std::cout << display_readout::hdr_pixels(left_coord.second ? left_frame : nullptr, right_coord.second ? right_frame : nullptr, pixel_video_x, pixel_video_y, left_coord.first, right_coord.first, displayed_hdr_levels()) << std::endl;
       } else {
         std::cout << "Left:  " << left_coord.first;
         std::cout << ", " << get_and_format_rgb_yuv_pixel(planes_left[0], pitches_left[0], left_frame, pixel_video_x, pixel_video_y);
@@ -2767,6 +2970,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   // mouse video x-position stretched to the active content area (letterboxed in fullscreen)
   const float content_mouse_x = static_cast<float>(mouse_x_ - content_window_.x);
   const float safe_content_window_w = static_cast<float>(std::max(1, content_window_.w));
+
   const float full_ws_mouse_video_x = (content_mouse_x * safe_content_window_w / std::max(1.0F, safe_content_window_w - 1.0F)) * video_to_window_width_factor_;
 
   // mouse x-position in video coordinates
@@ -2778,15 +2982,19 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   // HDR can update only newly exposed columns even during playback when
   // a redraw reuses one or both frames. Keep SDR caching limited to pause.
   const bool cache_split_uploads = (hdr_analysis_ || !play_) && mode_ == Mode::Split && !subtraction_mode_;
+
   if (cache_split_uploads) {
     if (!split_cache_active_) {
       split_texture_upload_cache_.reset(video_width_);
     }
+
     split_texture_upload_cache_.set_frames(left_frame, left_frame_key, right_frame, right_frame_key);
   }
+
   split_cache_active_ = cache_split_uploads;
 
   const float video_scale = native_output() ? hdr_output::native_video_color_scale(native_hdr_status_.sdl_sdr_white_level) : 1.0F;
+
   if (video_scale != 1.0F) {
     check_sdl(SDL_SetRenderColorScale(renderer_, video_scale), "native HDR video color scale");
   }
@@ -2795,32 +3003,40 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     const int split_x = (compare_mode && mode_ == Mode::Split) ? clamp_range(std::round(video_mouse_x), 0.0F, float(video_width_)) : show_left_ ? video_width_ : 0;
 
     const int start_right = mode_ == Mode::Split ? split_x : 0;
+
     const int right_x_offset = mode_ == Mode::HStack ? video_width_ : 0;
     const int right_y_offset = mode_ == Mode::VStack ? video_height_ : 0;
+
     const SDL_Rect tex_render_quad_left{0, 0, split_x, video_height_};
     const SDL_Rect tex_render_quad_right{right_x_offset + start_right, right_y_offset, video_width_ - start_right, video_height_};
+
     const bool draw_left = show_left_ && split_x > 0;
     const bool draw_right = show_right_ && start_right < video_width_;
+
     const bool need_left_upload = draw_left && (cache_split_uploads ? split_texture_upload_cache_.needs_left_upload(split_x) : input_received_ || has_updated_left_frame);
-    const bool need_right_upload =
-        draw_right && (cache_split_uploads ? split_texture_upload_cache_.needs_right_upload(start_right) : input_received_ || has_updated_right_frame || (subtraction_mode_ && has_updated_left_frame));
+    const bool need_right_upload = draw_right && (cache_split_uploads ? split_texture_upload_cache_.needs_right_upload(start_right) : input_received_ || has_updated_right_frame || (subtraction_mode_ && has_updated_left_frame));
 
     const int start_left = cache_split_uploads ? split_texture_upload_cache_.left_valid_end() : 0;
     const int end_right = cache_split_uploads ? split_texture_upload_cache_.right_valid_start() : video_width_;
+
     // Finish the shared HDR upload before queuing either draw. Keep the
     // left draw between SDR uploads for steadier OpenGL frame times.
     if (hdr_analysis_ && (need_left_upload || need_right_upload)) {
       const SDL_Rect left_roi{start_left, 0, need_left_upload ? split_x - start_left : 0, video_height_};
       const SDL_Rect right_roi{start_right, 0, need_right_upload ? end_right - start_right : 0, video_height_};
+
       const SDL_Rect destination{tex_render_quad_right.x, tex_render_quad_right.y, right_roi.w, right_roi.h};
+
       if (hdr_preview_active()) {
         upload_hdr_preview(*left_frame, *right_frame, left_roi, right_roi, destination);
       } else {
         upload_native_hdr_video(*left_frame, *right_frame, left_roi, right_roi, destination);
       }
     }
+
     if (need_left_upload && !hdr_analysis_) {
       const SDL_Rect upload_left{start_left, 0, split_x - start_left, video_height_};
+
       if (use_10_bpc_) {
         convert_to_packed_10_bpc(planes_left, pitches_left, left_planes_, pitches_left, upload_left);
 
@@ -2829,15 +3045,17 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
         update_texture(&upload_left, planes_left[0] + start_left * 3, pitches_left[0], "left update (video mode)");
       }
     }
+
     if (draw_left) {
       const SDL_FRect screen_render_quad_left = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_left, zoom_rect));
-      const SDL_FRect tex_render_quad_left_f = {static_cast<float>(tex_render_quad_left.x), static_cast<float>(tex_render_quad_left.y), static_cast<float>(tex_render_quad_left.w),
-                                                static_cast<float>(tex_render_quad_left.h)};
+      const SDL_FRect tex_render_quad_left_f = {static_cast<float>(tex_render_quad_left.x), static_cast<float>(tex_render_quad_left.y), static_cast<float>(tex_render_quad_left.w), static_cast<float>(tex_render_quad_left.h)};
       check_sdl(SDL_RenderTexture(renderer_, video_texture_, &tex_render_quad_left_f, &screen_render_quad_left), "left video texture render copy");
     }
+
     if (need_right_upload && !hdr_analysis_) {
       const SDL_Rect roi{start_right, 0, end_right - start_right, video_height_};
       const SDL_Rect upload_right{tex_render_quad_right.x, tex_render_quad_right.y, roi.w, roi.h};
+
       if (subtraction_mode_) {
         update_difference(planes_left, pitches_left, planes_right, pitches_right, start_right);
 
@@ -2870,8 +3088,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
     if (draw_right) {
       const SDL_FRect screen_render_quad_right = video_rect_to_drawable_transform(video_to_zoom_space(tex_render_quad_right, zoom_rect));
-      const SDL_FRect tex_render_quad_right_f = {static_cast<float>(tex_render_quad_right.x), static_cast<float>(tex_render_quad_right.y), static_cast<float>(tex_render_quad_right.w),
-                                                 static_cast<float>(tex_render_quad_right.h)};
+      const SDL_FRect tex_render_quad_right_f = {static_cast<float>(tex_render_quad_right.x), static_cast<float>(tex_render_quad_right.y), static_cast<float>(tex_render_quad_right.w), static_cast<float>(tex_render_quad_right.h)};
       check_sdl(SDL_RenderTexture(renderer_, video_texture_, &tex_render_quad_right_f, &screen_render_quad_right), "right video texture render copy");
     }
   }
@@ -2885,12 +3102,14 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
   if (zoom_left_ || zoom_right_) {
     const int src_zoomed_size = 64;
+
     const int src_half_zoomed_size = src_zoomed_size / 2;
 
-    SDL_Rect src_zoomed_area = {clamp_range(mouse_drawable_x - src_half_zoomed_size, 0, drawable_width_ - src_zoomed_size - 1), clamp_range(mouse_drawable_y - src_half_zoomed_size, 0, drawable_height_ - src_zoomed_size - 1),
-                                src_zoomed_size, src_zoomed_size};
+    SDL_Rect src_zoomed_area = {
+        clamp_range(mouse_drawable_x - src_half_zoomed_size, 0, drawable_width_ - src_zoomed_size - 1), clamp_range(mouse_drawable_y - src_half_zoomed_size, 0, drawable_height_ - src_zoomed_size - 1), src_zoomed_size, src_zoomed_size};
 
     SDL_Surface* render_surface = SDL_RenderReadPixels(renderer_, &src_zoomed_area);
+
     if (render_surface) {
       SDL_Texture* render_texture = SDL_CreateTextureFromSurface(renderer_, render_surface);
 
@@ -2898,6 +3117,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
         const SDL_FRect dst_zoomed_area_f = {0.0f, static_cast<float>(drawable_height_ - dst_zoomed_size), static_cast<float>(dst_zoomed_size), static_cast<float>(dst_zoomed_size)};
         SDL_RenderTexture(renderer_, render_texture, nullptr, &dst_zoomed_area_f);
       }
+
       if (zoom_right_) {
         const SDL_FRect dst_zoomed_area_f = {static_cast<float>(drawable_width_ - dst_zoomed_size), static_cast<float>(drawable_height_ - dst_zoomed_size), static_cast<float>(dst_zoomed_size), static_cast<float>(dst_zoomed_size)};
         SDL_RenderTexture(renderer_, render_texture, nullptr, &dst_zoomed_area_f);
@@ -2922,6 +3142,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
     const double left_position = ffmpeg::pts_in_secs(left_frame);
     const double right_position = ffmpeg::pts_in_secs(right_frame);
+
     const float left_progress = left_position + ffmpeg::frame_duration_in_secs(left_frame);
     const float right_progress = right_position + ffmpeg::frame_duration_in_secs(right_frame);
 
@@ -2933,34 +3154,54 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       // file name and current position of left video
       const std::string left_picture_type(1, av_get_picture_type_char(left_frame->pict_type));
       const std::string left_pos_str = format_position(left_position, true) + " " + left_picture_type + format_position_difference(left_position, right_position);
+
       const HudTextCache& left_pos_text = cached_hud_text(HudLabel::LeftPosition, left_pos_str, POSITION_COLOR);
       SDL_Texture* left_position_text_texture = left_pos_text.texture();
+
       const int left_position_text_width = left_pos_text.width();
       const int left_position_text_height = left_pos_text.height();
 
       if (mode_ == Mode::VStack) {
         render_text(line1_y_, line1_y_, left_position_text_texture, left_position_text_width, left_position_text_height, border_extension_, true);
         const int left_file_row_y = line1_y_ + left_position_text_height + double_border_extension_ + HUD_SCANLINE_GAP;
-        render_text(line1_y_, left_file_row_y, side_ui_[displayed_left_side_.as_simple_index()].text_texture, side_ui_[displayed_left_side_.as_simple_index()].text_width, side_ui_[displayed_left_side_.as_simple_index()].text_height,
-                    border_extension_, true);
+
+        render_text(
+            line1_y_,
+            left_file_row_y,
+            side_ui_[displayed_left_side_.as_simple_index()].text_texture,
+            side_ui_[displayed_left_side_.as_simple_index()].text_width,
+            side_ui_[displayed_left_side_.as_simple_index()].text_height,
+            border_extension_,
+            true);
       } else {
-        render_text(line1_y_, line1_y_, side_ui_[displayed_left_side_.as_simple_index()].text_texture, side_ui_[displayed_left_side_.as_simple_index()].text_width, side_ui_[displayed_left_side_.as_simple_index()].text_height,
-                    border_extension_, true);
+        render_text(
+            line1_y_,
+            line1_y_,
+            side_ui_[displayed_left_side_.as_simple_index()].text_texture,
+            side_ui_[displayed_left_side_.as_simple_index()].text_width,
+            side_ui_[displayed_left_side_.as_simple_index()].text_height,
+            border_extension_,
+            true);
         const int left_position_row_y = line1_y_ + side_ui_[displayed_left_side_.as_simple_index()].text_height + double_border_extension_ + HUD_SCANLINE_GAP;
+
         render_text(line1_y_, left_position_row_y, left_position_text_texture, left_position_text_width, left_position_text_height, border_extension_, true);
       }
     }
+
     if (show_right_) {
       // file name and current position of right video
       const std::string right_picture_type(1, av_get_picture_type_char(right_frame->pict_type));
       const std::string right_pos_str = format_position(right_position, true) + " " + right_picture_type + format_position_difference(right_position, left_position);
+
       const HudTextCache& right_pos_text = cached_hud_text(HudLabel::RightPosition, right_pos_str, POSITION_COLOR);
       SDL_Texture* right_position_text_texture = right_pos_text.texture();
+
       int right_position_text_width = right_pos_text.width();
       int right_position_text_height = right_pos_text.height();
 
       int text1_x;
       int text1_y;
+
       int text2_x;
       int text2_y;
 
@@ -2968,6 +3209,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
         text1_x = line1_y_;
         text2_x = line1_y_;
         text2_y = drawable_height_ - line1_y_ - side_ui_[displayed_right_side_.as_simple_index()].text_height;
+
         text1_y = text2_y - side_ui_[displayed_right_side_.as_simple_index()].text_height - double_border_extension_ - HUD_SCANLINE_GAP;
       } else {
         text1_x = drawable_width_ - line1_y_ - side_ui_[displayed_right_side_.as_simple_index()].text_width;
@@ -2976,10 +3218,17 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
         text2_y = line1_y_ + side_ui_[displayed_right_side_.as_simple_index()].text_height + double_border_extension_ + HUD_SCANLINE_GAP;
       }
 
-      render_text(text1_x, text1_y, side_ui_[displayed_right_side_.as_simple_index()].text_texture, side_ui_[displayed_right_side_.as_simple_index()].text_width, side_ui_[displayed_right_side_.as_simple_index()].text_height,
-                  border_extension_, false);
+      render_text(
+          text1_x,
+          text1_y,
+          side_ui_[displayed_right_side_.as_simple_index()].text_texture,
+          side_ui_[displayed_right_side_.as_simple_index()].text_width,
+          side_ui_[displayed_right_side_.as_simple_index()].text_height,
+          border_extension_,
+          false);
       render_text(text2_x, text2_y, right_position_text_texture, right_position_text_width, right_position_text_height, border_extension_, false);
     }
+
     if (mouse_is_inside_window_ && duration_ > 0) {
       // target seek position
       float target_position = static_cast<float>(mouse_x_) / static_cast<float>(window_width_) * duration_;
@@ -2987,16 +3236,18 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       const std::string target_pos_str = format_position(target_position, true);
       const HudTextCache& target_pos_text = cached_hud_text(HudLabel::SeekTarget, target_pos_str, TARGET_COLOR);
       SDL_Texture* target_position_text_texture = target_pos_text.texture();
+
       const int target_position_text_width = target_pos_text.width();
       const int target_position_text_height = target_pos_text.height();
 
       set_overlay_background(renderer_, overlay_colors_.emphasis);
-      render_text(drawable_width_ - line1_y_ - target_position_text_width, drawable_height_ - line1_y_ - target_position_text_height, target_position_text_texture, target_position_text_width, target_position_text_height, border_extension_,
-                  false);
+      render_text(
+          drawable_width_ - line1_y_ - target_position_text_width, drawable_height_ - line1_y_ - target_position_text_height, target_position_text_texture, target_position_text_width, target_position_text_height, border_extension_, false);
     }
 
     // zoom factor
     std::string zoom_factor_str;
+
     const uint64_t global_zoom_factor_rounded = lrintf(global_zoom_factor_ * 1000);
     int global_zoom_factor_trailing_zeros = (global_zoom_factor_rounded % 10) > 0 ? 0 : 1;
     global_zoom_factor_trailing_zeros += (global_zoom_factor_rounded % 100) > 0 ? 0 : 1;
@@ -3014,6 +3265,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
     const HudTextCache& zoom_text = cached_hud_text(HudLabel::ZoomFactor, zoom_factor_str, ZOOM_COLOR);
     SDL_Texture* zoom_position_text_texture = zoom_text.texture();
+
     const int zoom_position_text_width = zoom_text.width();
     const int zoom_position_text_height = zoom_text.height();
 
@@ -3054,8 +3306,10 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     }
 
     const std::string united_playback_speed_str = string_sprintf("@%s%s", playback_speed_str.c_str(), playback_speed_factor_str.c_str());
+
     const HudTextCache& speed_text = cached_hud_text(HudLabel::PlaybackSpeed, united_playback_speed_str, PLAYBACK_SPEED_COLOR);
     SDL_Texture* playack_speed_text_texture = speed_text.texture();
+
     const int playack_speed_text_width = speed_text.width();
     const int playack_speed_text_height = speed_text.height();
 
@@ -3067,14 +3321,18 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     // current frame / number of frames in history buffer
     const HudTextCache& buffer_text = cached_hud_text(HudLabel::BufferCount, current_total_browsable, BUFFER_COLOR);
     SDL_Texture* current_total_browsable_text_texture = buffer_text.texture();
+
     const int current_total_browsable_text_width = buffer_text.width();
     const int current_total_browsable_text_height = buffer_text.height();
 
     text_y = (mode_ == Mode::VStack) ? line1_y_ : line2_y_;
 
     // blink label in loop mode
-    fill_rect = {drawable_width_ / 2 - current_total_browsable_text_width / 2 - border_extension_, text_y - border_extension_, current_total_browsable_text_width + double_border_extension_,
-                 current_total_browsable_text_height + double_border_extension_};
+    fill_rect = {
+        drawable_width_ / 2 - current_total_browsable_text_width / 2 - border_extension_,
+        text_y - border_extension_,
+        current_total_browsable_text_width + double_border_extension_,
+        current_total_browsable_text_height + double_border_extension_};
 
     SDL_Color label_color = overlay_colors_.background;
     Uint8 label_alpha = overlay_colors_.background.a;
@@ -3092,6 +3350,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       }
 
       const double pulse = sin(float(SDL_GetTicks()) / 180.0);
+
       if (hdr_analysis_) {
         // Pulse the tint so the background stays dark over bright highlights.
         const double tint = 0.7 + 0.3 * pulse;
@@ -3101,14 +3360,18 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
       } else {
         label_alpha *= 1.0 + 0.6 * pulse;
       }
+
       timer_based_update_performed_ = true;
     }
 
     SDL_SetRenderDrawColor(renderer_, label_color.r, label_color.g, label_color.b, label_alpha);
+
     SDL_FRect fill_rect_f = {static_cast<float>(fill_rect.x), static_cast<float>(fill_rect.y), static_cast<float>(fill_rect.w), static_cast<float>(fill_rect.h)};
     SDL_RenderFillRect(renderer_, &fill_rect_f);
 
-    SDL_FRect text_rect_f = {static_cast<float>(drawable_width_ / 2 - current_total_browsable_text_width / 2), static_cast<float>(text_y), static_cast<float>(current_total_browsable_text_width), static_cast<float>(current_total_browsable_text_height)};
+    SDL_FRect text_rect_f = {
+        static_cast<float>(drawable_width_ / 2 - current_total_browsable_text_width / 2), static_cast<float>(text_y), static_cast<float>(current_total_browsable_text_width), static_cast<float>(current_total_browsable_text_height)};
+
     overlay_colors_.draw_text(renderer_, current_total_browsable_text_texture, nullptr, &text_rect_f);
 
     // display progress as dot lines
@@ -3119,31 +3382,45 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   // render (optional) message
   if (!pending_message_.empty()) {
     SDL_Surface* surface = render_pending_message();
+
     if (surface) {
-      if (message_texture_) SDL_DestroyTexture(message_texture_);
+      if (message_texture_) {
+        SDL_DestroyTexture(message_texture_);
+      }
+
       message_texture_ = SDL_CreateTextureFromSurface(renderer_, surface);
       message_width_ = surface->w;
       message_height_ = surface->h;
+
       message_shown_at_ = SDL_GetTicks();
+
       SDL_DestroySurface(surface);
     }
+
     pending_message_.clear();
   }
+
   constexpr Uint32 message_duration_ms = 4000;
   const Uint64 elapsed_ms = SDL_GetTicks() - message_shown_at_;
+
   if (message_texture_ != nullptr && elapsed_ms >= message_duration_ms) {
     SDL_DestroyTexture(message_texture_);
     message_texture_ = nullptr;
   }
+
   if (message_texture_ != nullptr) {
     const float keep_alpha = sqrtf(1.0F - static_cast<float>(elapsed_ms) / message_duration_ms);
 
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
     set_overlay_background(renderer_, overlay_colors_.background, keep_alpha);
-    SDL_FRect fill_rect_f = {static_cast<float>(drawable_width_ / 2 - message_width_ / 2 - 2), static_cast<float>(drawable_height_ / 2 - message_height_ / 2 - 2), static_cast<float>(message_width_ + 4), static_cast<float>(message_height_ + 4)};
+
+    SDL_FRect fill_rect_f = {
+        static_cast<float>(drawable_width_ / 2 - message_width_ / 2 - 2), static_cast<float>(drawable_height_ / 2 - message_height_ / 2 - 2), static_cast<float>(message_width_ + 4), static_cast<float>(message_height_ + 4)};
+
     SDL_RenderFillRect(renderer_, &fill_rect_f);
 
     SDL_SetTextureAlphaMod(message_texture_, 255 * keep_alpha);
+
     SDL_FRect text_rect_f = {static_cast<float>(drawable_width_ / 2 - message_width_ / 2), static_cast<float>(drawable_height_ / 2 - message_height_ / 2), static_cast<float>(message_width_), static_cast<float>(message_height_)};
     overlay_colors_.draw_text(renderer_, message_texture_, nullptr, &text_rect_f);
 
@@ -3160,8 +3437,14 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
     if (zoom_left_) {
       SDL_RenderLine(renderer_, static_cast<float>(dst_half_zoomed_size), static_cast<float>(drawable_height_ - dst_zoomed_size), static_cast<float>(dst_half_zoomed_size), static_cast<float>(drawable_height_));
     }
+
     if (zoom_right_) {
-      SDL_RenderLine(renderer_, static_cast<float>(drawable_width_ - dst_half_zoomed_size - 1), static_cast<float>(drawable_height_ - dst_zoomed_size), static_cast<float>(drawable_width_ - dst_half_zoomed_size - 1), static_cast<float>(drawable_height_));
+      SDL_RenderLine(
+          renderer_,
+          static_cast<float>(drawable_width_ - dst_half_zoomed_size - 1),
+          static_cast<float>(drawable_height_ - dst_zoomed_size),
+          static_cast<float>(drawable_width_ - dst_half_zoomed_size - 1),
+          static_cast<float>(drawable_height_));
     }
   }
 
@@ -3183,6 +3466,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   if (save_selected_area_) {
     possibly_save_selected_area(left_frame, right_frame);
   }
+
   if (crop_mode_) {
     possibly_apply_crop();
   }
@@ -3192,9 +3476,11 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
   if (timer_based_update_performed_) {
     last_timer_update_ = SDL_GetTicks();
   }
+
   input_received_ = false;
   previous_left_frame_pts_ = left_frame->pts;
   previous_right_frame_pts_ = right_frame->pts;
+
   previous_left_frame_key_ = left_frame_key;
   previous_right_frame_key_ = right_frame_key;
 
@@ -3204,21 +3490,33 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 SDL_Surface* Display::render_pending_message() const {
   const auto* text = pending_message_.c_str();
   const auto length = pending_message_.size();
+
   const auto single_line = [&] { return TTF_RenderText_Blended(big_font_, text, length, overlay_colors_.text); };
 
   const int available = std::max(1, drawable_width_ - 16);
   int width = 0, height = 0;
+
   const bool large = TTF_GetStringSizeWrapped(big_font_, text, length, 0, &width, &height) && width <= available;
-  if (large && pending_message_.find('\n') == std::string::npos) return single_line();
+
+  if (large && pending_message_.find('\n') == std::string::npos) {
+    return single_line();
+  }
 
   auto* font = large ? big_font_ : small_font_;
-  if (!large) TTF_GetStringSizeWrapped(font, text, length, 0, &width, &height);
+
+  if (!large) {
+    TTF_GetStringSizeWrapped(font, text, length, 0, &width, &height);
+  }
+
   // When the lines fit, wrap only at explicit newlines.
   const int wrap = width > 0 && width <= available ? 0 : available;
   const auto alignment = TTF_GetFontWrapAlignment(font);
+
   TTF_SetFontWrapAlignment(font, TTF_HORIZONTAL_ALIGN_CENTER);
   auto* surface = TTF_RenderText_Blended_Wrapped(font, text, length, overlay_colors_.text, wrap);
+
   TTF_SetFontWrapAlignment(font, alignment);
+
   return surface;
 }
 
@@ -3230,22 +3528,30 @@ void Display::sync_native_hdr_display_output(const hdr_output::NativeHdrStatus& 
   if (!native_hdr_status_.output_hdr_capable) {
     return;
   }
+
   const bool was_native = native_output();
   const auto previous = native_hdr_status_;
+
   native_hdr_status_ = status;
+
   if (previous.display_hdr_enabled != status.display_hdr_enabled) {
     hud_text_caches_[static_cast<size_t>(HudLabel::NativeHdrDisplayWarning)].clear();
   }
+
   if (was_native != native_output()) {
     overlay_colors_ = hdr_preview_active() ? overlay::preview_colors(hdr_text_boost_) : overlay::colors(true, hdr_text_boost_);
     recreate_video_texture_for_current_mode();
+
     input_received_ = true;
+
     if (hdr_preview_active()) {
       sa_log_info(NONE, hdr_output::kPreviewMessage);
       return;
     }
   }
+
   const std::string message = hdr_output::format_native_hdr_output(status, &previous);
+
   if (!message.empty()) {
     sa_log(NONE, status.display_hdr_enabled ? AV_LOG_INFO : AV_LOG_WARNING, message);
   }
@@ -3255,19 +3561,25 @@ void Display::render_native_hdr_display_warning() {
   if (!native_output() || !native_hdr_status_.display_output_may_clip()) {
     return;
   }
+
   static constexpr int WARNING_HORIZONTAL_MARGIN = 16;
+
   const int wrap_width = std::max(64, drawable_width_ - WARNING_HORIZONTAL_MARGIN * 2);
   const HudTextCache& warning_text = cached_hud_text(HudLabel::NativeHdrDisplayWarning, hdr_output::kNativeHdrDisplayInactiveWarning, overlay_colors_.text, big_font_, wrap_width);
+
   if (warning_text.texture() == nullptr) {
     return;
   }
-  const hdr_output::NativeHdrInactiveWarningLayout layout =
-      hdr_output::layout_inactive_display_warning(drawable_width_, warning_text.width(), warning_text.height(), WARNING_HORIZONTAL_MARGIN);
+
+  const hdr_output::NativeHdrInactiveWarningLayout layout = hdr_output::layout_inactive_display_warning(drawable_width_, warning_text.width(), warning_text.height(), WARNING_HORIZONTAL_MARGIN);
+
   SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
   set_overlay_background(renderer_, overlay_colors_.background);
+
   const SDL_FRect fill_rect_f{layout.fill_x, layout.fill_y, layout.fill_w, layout.fill_h};
   SDL_RenderFillRect(renderer_, &fill_rect_f);
   SDL_SetTextureAlphaMod(warning_text.texture(), SDL_ALPHA_OPAQUE);
+
   const SDL_FRect text_rect_f{layout.text_x, layout.text_y, static_cast<float>(warning_text.width()), static_cast<float>(warning_text.height())};
   overlay_colors_.draw_text(renderer_, warning_text.texture(), nullptr, &text_rect_f);
 }
@@ -3296,6 +3608,7 @@ Vector2D Display::compute_relative_move_offset(const Vector2D& zoom_point, const
   // keys 4-9). The transform origin/pivot is the single-frame center; do not
   // include content_window_.x/y (zoom_point is already content-relative).
   const auto next = zoom_transform::compute_zoom_move_offset({move_offset_.x(), move_offset_.y()}, global_zoom_factor_, {zoom_point.x(), zoom_point.y()}, zoom_factor, static_cast<float>(video_width_), static_cast<float>(video_height_));
+
   return Vector2D(next.x, next.y);
 }
 
@@ -3308,18 +3621,22 @@ void Display::update_zoom_factor_and_move_offset(const float zoom_factor) {
 void Display::update_zoom_factor(const float zoom_factor) {
   global_zoom_factor_ = zoom_factor;
   global_zoom_level_ = log(zoom_factor) / log(ZOOM_STEP_SIZE);
+
   on_view_transform_changed();
 }
 
 void Display::update_move_offset(const Vector2D& move_offset) {
   move_offset_ = move_offset;
+
   const auto center = zoom_transform::zoom_global_center_from_move_offset({move_offset_.x(), move_offset_.y()}, static_cast<float>(video_width_), static_cast<float>(video_height_));
   global_center_ = Vector2D(center.x, center.y);
+
   on_view_transform_changed();
 }
 
 Display::ZoomRect Display::compute_zoom_rect() const {
   const auto state = zoom_transform::compute_zoom_rect_state({global_center_.x(), global_center_.y()}, global_zoom_factor_, static_cast<float>(video_width_), static_cast<float>(video_height_));
+
   return {Vector2D(state.start.x, state.start.y), Vector2D(state.end.x, state.end.y), Vector2D(state.size.x, state.size.y), state.zoom_factor};
 }
 
@@ -3329,11 +3646,13 @@ Vector2D Display::window_to_video_position(const int window_x_position, const in
     // (for example 20.0 as 19.999998). Bias by one representable float
     // toward the requested integer direction before floor/ceil.
     const float biased = std::nextafter(value, floor_result ? std::numeric_limits<float>::max() : std::numeric_limits<float>::lowest());
+
     return floor_result ? std::floor(biased) : std::ceil(biased);
   };
 
   const float window_x_in_content = static_cast<float>(window_x_position - content_window_.x);
   const float window_y_in_content = static_cast<float>(window_y_position - content_window_.y);
+
   const zoom_transform::ZoomRectState state{{zoom_rect.start.x(), zoom_rect.start.y()}, {zoom_rect.end.x(), zoom_rect.end.y()}, {zoom_rect.size.x(), zoom_rect.size.y()}, zoom_rect.zoom_factor};
   const auto video =
       zoom_transform::zoom_space_to_video_point({window_x_in_content * video_to_window_width_factor_, window_y_in_content * video_to_window_height_factor_}, state, static_cast<float>(video_width_), static_cast<float>(video_height_));
@@ -3343,7 +3662,9 @@ Vector2D Display::window_to_video_position(const int window_x_position, const in
 
 SDL_FRect Display::video_to_zoom_space(const SDL_Rect& video_rect, const Display::ZoomRect& zoom_rect) const {
   const zoom_transform::ZoomRectState state{{zoom_rect.start.x(), zoom_rect.start.y()}, {zoom_rect.end.x(), zoom_rect.end.y()}, {zoom_rect.size.x(), zoom_rect.size.y()}, zoom_rect.zoom_factor};
+
   const auto mapped = zoom_transform::video_point_to_zoom_space({static_cast<float>(video_rect.x), static_cast<float>(video_rect.y)}, state);
+
   return SDL_FRect({mapped.x, mapped.y, std::min(float(video_rect.w) * zoom_rect.zoom_factor, zoom_rect.size.x()), std::min(float(video_rect.h) * zoom_rect.zoom_factor, zoom_rect.size.y())});
 };
 
@@ -3365,6 +3686,7 @@ std::pair<SDL_Rect, SDL_Rect> Display::get_visible_rois_in_single_frame_coordina
   auto intersect_1d = [&](int a0, int a1, int b0, int b1) -> std::pair<int, int> {
     const int lo = std::max(a0, b0);
     const int hi = std::min(a1, b1);
+
     return (hi > lo) ? std::make_pair(lo, hi) : std::make_pair(0, 0);
   };
 
@@ -3374,7 +3696,9 @@ std::pair<SDL_Rect, SDL_Rect> Display::get_visible_rois_in_single_frame_coordina
     const int y0 = clamp_y(ly0);
     const int x1 = clamp_x(lx1);
     const int y1 = clamp_y(ly1);
+
     const SDL_Rect roi = {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
+
     return {roi, roi};
   }
 
@@ -3382,22 +3706,27 @@ std::pair<SDL_Rect, SDL_Rect> Display::get_visible_rois_in_single_frame_coordina
     const int w = video_width_;
     const auto left_x = intersect_1d(lx0, lx1, 0, w);
     const auto right_x_layout = intersect_1d(lx0, lx1, w, 2 * w);
+
     const std::pair<int, int> right_x = (right_x_layout.second > right_x_layout.first) ? std::make_pair(right_x_layout.first - w, right_x_layout.second - w) : std::make_pair(0, 0);
 
     const int y0 = clamp_y(ly0);
     const int y1 = clamp_y(ly1);
 
     SDL_Rect left{0, 0, 0, 0};
+
     if (left_x.second > left_x.first) {
       const int x0 = clamp_x(left_x.first);
       const int x1 = clamp_x(left_x.second);
+
       left = {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
     }
 
     SDL_Rect right{0, 0, 0, 0};
+
     if (right_x.second > right_x.first) {
       const int x0 = clamp_x(right_x.first);
       const int x1 = clamp_x(right_x.second);
+
       right = {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
     }
 
@@ -3408,22 +3737,27 @@ std::pair<SDL_Rect, SDL_Rect> Display::get_visible_rois_in_single_frame_coordina
   const int h = video_height_;
   const auto top_y = intersect_1d(ly0, ly1, 0, h);
   const auto bottom_y_layout = intersect_1d(ly0, ly1, h, 2 * h);
+
   const std::pair<int, int> bottom_y = (bottom_y_layout.second > bottom_y_layout.first) ? std::make_pair(bottom_y_layout.first - h, bottom_y_layout.second - h) : std::make_pair(0, 0);
 
   const int x0 = clamp_x(lx0);
   const int x1 = clamp_x(lx1);
 
   SDL_Rect left{0, 0, 0, 0};
+
   if (top_y.second > top_y.first) {
     const int y0 = clamp_y(top_y.first);
     const int y1 = clamp_y(top_y.second);
+
     left = {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
   }
 
   SDL_Rect right{0, 0, 0, 0};
+
   if (bottom_y.second > bottom_y.first) {
     const int y0 = clamp_y(bottom_y.first);
     const int y1 = clamp_y(bottom_y.second);
+
     right = {x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
   }
 
@@ -3432,6 +3766,7 @@ std::pair<SDL_Rect, SDL_Rect> Display::get_visible_rois_in_single_frame_coordina
 
 SDL_Rect Display::get_visible_roi_in_single_frame_coordinates() const {
   const auto rois = get_visible_rois_in_single_frame_coordinates();
+
   const SDL_Rect left_roi = rois.first;
   const SDL_Rect right_roi = rois.second;
 
@@ -3454,9 +3789,11 @@ SDL_Rect Display::get_visible_roi_in_single_frame_coordinates() const {
     if (!preferred_off) {
       return preferred;
     }
+
     if (!other_off) {
       return other;
     }
+
     return {0, 0, 0, 0};
   }
 
@@ -3477,12 +3814,15 @@ void Display::update_playback_speed(const float playback_speed_level_delta) {
 void Display::begin_input_frame() {
   seek_relative_ = 0.0F;
   seek_from_start_ = false;
+
   frame_buffer_offset_delta_ = 0;
   frame_navigation_delta_ = 0;
   keyframe_navigation_delta_ = 0;
   shift_right_frames_ = 0;
+
   tick_playback_ = false;
   possibly_tick_playback_ = false;
+
   toggle_scope_window_requested_.fill(false);
 }
 
@@ -3494,6 +3834,7 @@ void Display::reject_seek_requests() {
     frame_navigation_delta_ = std::max(0, frame_navigation_delta_);
     keyframe_navigation_delta_ = 0;
     shift_right_frames_ = 0;
+
     set_pending_message("Seeking requires seekable inputs");
   }
 
@@ -3501,6 +3842,7 @@ void Display::reject_seek_requests() {
     pending_crop_request_ = PendingCropRequest{};
     pending_crop_copy_ = PendingCropCopy{};
     pending_crop_clear_ = PendingCropClear{};
+
     set_pending_message("Interactive cropping requires seekable inputs");
   }
 }
@@ -3539,17 +3881,22 @@ void Display::handle_event(const SDL_Event& event) {
       // existing asset builders, including the persistent HUD text cache.
       clear_hud_text_caches();
       recreate_video_texture_for_current_mode();
+
       if (native_hdr_status_.output_hdr_capable) {
         sync_native_hdr_display_output(hdr_output::probe_native_hdr_after_renderer(renderer_, window_));
       }
+
       rebuild_side_ui_textures();
       rebuild_help_textures();
+
       for (SDL_Texture* texture : metadata_textures_) {
         SDL_DestroyTexture(texture);
       }
+
       metadata_textures_.clear();
       metadata_total_height_ = 0;
       metadata_dirty_ = true;
+
       if (message_texture_ != nullptr) {
         SDL_DestroyTexture(message_texture_);
         message_texture_ = nullptr;
@@ -3575,6 +3922,7 @@ void Display::handle_event(const SDL_Event& event) {
       if (native_hdr_status_.output_hdr_capable && event_.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) {
         sync_native_hdr_display_output(hdr_output::probe_native_hdr_after_renderer(renderer_, window_));
       }
+
       handle_window_resize();
 
       if (pending_verbose_print_) {
@@ -3590,9 +3938,11 @@ void Display::handle_event(const SDL_Event& event) {
     case SDL_EVENT_MOUSE_WHEEL:
       if (mouse_is_inside_window_ && event_.wheel.y != 0) {
         float delta_zoom = wheel_sensitivity_ * event_.wheel.y * (event_.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1);
+
         if (delta_zoom > 0) {
           delta_zoom /= 2.0F;
         }
+
         if (SDL_GetModState() & (SDL_KMOD_SHIFT | SDL_KMOD_CTRL)) {
           delta_zoom /= ZOOM_SLOWDOWN_RATIO;
         }
@@ -3630,6 +3980,7 @@ void Display::handle_event(const SDL_Event& event) {
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
       mouse_x_ = static_cast<int>(event_.button.x);
       mouse_y_ = static_cast<int>(event_.button.y);
+
       if (event_.button.button == SDL_BUTTON_LEFT && (save_selected_area_ || crop_mode_) && selection_state_ == SelectionState::None) {
         selection_state_ = SelectionState::Started;
         selection_start_ = window_to_video_position(mouse_x_, mouse_y_, compute_zoom_rect());
@@ -3646,15 +3997,18 @@ void Display::handle_event(const SDL_Event& event) {
         seek_relative_ = static_cast<float>(mouse_x_) / static_cast<float>(window_width_);
         seek_from_start_ = true;
       }
+
       update_cursor();
       break;
     case SDL_EVENT_MOUSE_BUTTON_UP:
       mouse_x_ = static_cast<int>(event_.button.x);
       mouse_y_ = static_cast<int>(event_.button.y);
+
       if (event_.button.button == SDL_BUTTON_LEFT && selection_state_ == SelectionState::Started) {
         refresh_selection_end_from_mouse();
         selection_state_ = SelectionState::Completed;
       }
+
       update_cursor();
       break;
     case SDL_EVENT_KEY_DOWN: {
@@ -3681,14 +4035,18 @@ void Display::handle_event(const SDL_Event& event) {
         crop_target_side_ = side;
         crop_mode_ = true;
         selection_state_ = SelectionState::None;
+
         update_cursor();
       };
+
       auto reset_crop_mode = [&]() {
         crop_mode_ = false;
         crop_target_side_ = CropTargetSide::Undefined;
         selection_state_ = SelectionState::None;
+
         update_cursor();
       };
+
       auto toggle_crop_mode_for_side = [&](const CropTargetSide side) {
         if (crop_mode_) {
           reset_crop_mode();
@@ -3696,9 +4054,11 @@ void Display::handle_event(const SDL_Event& event) {
           start_crop_mode_for_side(side);
         }
       };
+
       auto restore_window_size = [&](const std::array<int, 2>& size) {
         const int target_w = std::max(MIN_WINDOW_WIDTH, size[0]);
         const int target_h = std::max(MIN_WINDOW_HEIGHT, size[1]);
+
         // Route restore operations through the normal resize path so active
         // aspect-lock constraints (window/content) are always enforced.
         apply_window_size_and_relayout(target_w, target_h, false);
@@ -3735,6 +4095,7 @@ void Display::handle_event(const SDL_Event& event) {
         case SDLK_BACKSPACE:
           pending_crop_request_ = PendingCropRequest{};
           pending_crop_request_.clear_requested = true;
+
           reset_crop_mode();
           break;
         case SDLK_RETURN:
@@ -3759,10 +4120,12 @@ void Display::handle_event(const SDL_Event& event) {
               break;
             case window_fit::WindowSizeChord::RestoreStartup:
               restore_window_size(startup_window_size_);
+
               std::cout << string_sprintf("Restored startup window size (%dx%d)", startup_window_size_[0], startup_window_size_[1]) << std::endl;
               break;
             case window_fit::WindowSizeChord::RestoreSaved:
               restore_window_size(saved_window_size_);
+
               std::cout << string_sprintf("Restored saved window size (%dx%d)", saved_window_size_[0], saved_window_size_[1]) << std::endl;
               break;
             case window_fit::WindowSizeChord::FitToVideoView:
@@ -3789,6 +4152,7 @@ void Display::handle_event(const SDL_Event& event) {
           if (reject_native_hdr_scope(ScopeWindow::Type::Histogram)) {
             break;
           }
+
           toggle_scope_window_requested_[ScopeWindow::index(ScopeWindow::Type::Histogram)] = true;
           break;
         case SDLK_1:
@@ -3805,6 +4169,7 @@ void Display::handle_event(const SDL_Event& event) {
           if (reject_native_hdr_scope(ScopeWindow::Type::Vectorscope)) {
             break;
           }
+
           toggle_scope_window_requested_[ScopeWindow::index(ScopeWindow::Type::Vectorscope)] = true;
           break;
         case SDLK_2:
@@ -3821,6 +4186,7 @@ void Display::handle_event(const SDL_Event& event) {
           if (reject_native_hdr_scope(ScopeWindow::Type::Waveform)) {
             break;
           }
+
           toggle_scope_window_requested_[ScopeWindow::index(ScopeWindow::Type::Waveform)] = true;
           break;
         case SDLK_3:
@@ -3844,6 +4210,7 @@ void Display::handle_event(const SDL_Event& event) {
           } else if (hdr_preview_active() && !is_shift_down && !is_ctrl_down && !is_alt_down && !is_gui_down) {
             const float step = keycode == SDLK_B ? -0.5F : 0.5F;
             hdr_options_.exposure_ev = clamp_range(hdr_options_.exposure_ev + step, -hdr_output::kExposureLimit, hdr_output::kExposureLimit);
+
             // The frames and their analysis keys are unchanged, but every
             // cached column was rendered with the previous exposure.
             split_cache_active_ = false;
@@ -3876,6 +4243,7 @@ void Display::handle_event(const SDL_Event& event) {
             }
 
             std::string clipboard_str(clip_text);
+
             SDL_free(clip_text);
 
             static const std::regex timestamp_regex(R"((?:(\d+):)?(?:(\d+):)?(\d+(?:\.\d+)?))");
@@ -3885,13 +4253,16 @@ void Display::handle_event(const SDL_Event& event) {
               notify_user("Cannot seek to a timestamp when the video duration is unknown.");
             } else if (std::regex_search(clipboard_str, match, timestamp_regex)) {
               const std::string timestamp = match.str();
+
               try {
                 const double position = parse_timestamp_for_seek_seconds(timestamp);
+
                 if (position > duration_) {
                   notify_user("Timestamp is beyond the end of the video.");
                 } else {
                   seek_relative_ = static_cast<float>(position / duration_);
                   seek_from_start_ = true;
+
                   notify_user(string_sprintf("Timestamp pasted: %s", timestamp.c_str()));
                 }
               } catch (const std::logic_error&) {
@@ -3936,6 +4307,7 @@ void Display::handle_event(const SDL_Event& event) {
           if (is_shift_down) {
             const int kModeCount = static_cast<int>(AspectViewMode::Count);
             const int delta = is_ctrl_down ? -1 : 1;
+
             aspect_view_mode_ = static_cast<AspectViewMode>((static_cast<int>(aspect_view_mode_) + delta + kModeCount) % kModeCount);
 
             if (is_fullscreen_) {
@@ -3961,6 +4333,7 @@ void Display::handle_event(const SDL_Event& event) {
               save_selected_area_ = false;
               selection_state_ = SelectionState::None;
             }
+
             update_cursor();
           } else {
             save_image_frames_ = true;
@@ -3975,12 +4348,14 @@ void Display::handle_event(const SDL_Event& event) {
           } else {
             active_right_index_ = (active_right_index_ + 1) % num_right_videos_;
           }
+
           notify_user(string_sprintf("Active right video: %d/%d", active_right_index_ + 1, num_right_videos_));
           break;
         case SDLK_M:
           if (is_shift_down) {
             constexpr int kModeCount = 3;
             const int delta = is_ctrl_down ? -1 : 1;
+
             mode_ = static_cast<Mode>((static_cast<int>(mode_) + delta + kModeCount) % kModeCount);
 
             recreate_video_texture_for_current_mode();
@@ -4007,16 +4382,18 @@ void Display::handle_event(const SDL_Event& event) {
         case SDLK_9:
         case SDLK_KP_9: {
           const int preset_index = (keycode >= SDLK_KP_4 && keycode <= SDLK_KP_9) ? (keycode - SDLK_KP_4) : (keycode - SDLK_4);
+
           update_zoom_factor_and_move_offset(
               display_pixel_scale::zoom_preset_viewport_factor(preset_index, is_shift_down, video_to_window_width_factor_, drawable_to_window_width_factor_, video_to_window_height_factor_, drawable_to_window_height_factor_));
           break;
         }
         case SDLK_E: {
           float live_mouse_x = 0.0F;
-  float live_mouse_y = 0.0F;
-  SDL_GetMouseState(&live_mouse_x, &live_mouse_y);
-  mouse_x_ = static_cast<int>(live_mouse_x);
-  mouse_y_ = static_cast<int>(live_mouse_y);
+          float live_mouse_y = 0.0F;
+
+          SDL_GetMouseState(&live_mouse_x, &live_mouse_y);
+          mouse_x_ = static_cast<int>(live_mouse_x);
+          mouse_y_ = static_cast<int>(live_mouse_y);
 
           const auto zoom_rect = compute_zoom_rect();
           const Vector2D mouse_video = window_to_video_position(mouse_x_, mouse_y_, zoom_rect);
@@ -4037,10 +4414,12 @@ void Display::handle_event(const SDL_Event& event) {
             pending_crop_clear_.request = CropClearRequest::VisualRight;
             pending_crop_clear_.right_target_index = active_right_index_;
             pending_crop_clear_.swap_left_right = swap_left_right_;
+
             reset_crop_mode();
           } else {
             move_offset_ = Vector2D(0.0F, 0.0F);
             global_center_ = Vector2D(0.5F, 0.5F);
+
             update_zoom_factor(1.0F);
           }
           break;
@@ -4078,6 +4457,7 @@ void Display::handle_event(const SDL_Event& event) {
             pending_crop_clear_.request = CropClearRequest::VisualLeft;
             pending_crop_clear_.right_target_index = active_right_index_;
             pending_crop_clear_.swap_left_right = swap_left_right_;
+
             reset_crop_mode();
           } else {
             update_playback_speed(1.0F * playback_speed_scale);
@@ -4088,25 +4468,30 @@ void Display::handle_event(const SDL_Event& event) {
           if (is_shift_down) {
             // content= is the letterbox viewport in window coordinates. Dynamic
             // sizes it from the original left input; visual Swap must not retarget it.
-            std::string message = string_sprintf("Display state: window=%dx%d content=%d,%d,%dx%d aspect=%s", window_width_, window_height_, content_window_.x, content_window_.y, content_window_.w, content_window_.h,
-                                                 aspect_view_mode_to_string(aspect_view_mode_).c_str());
-            display_pixel_scale::append_display_state_viewport_and_pixel_scale(message, global_zoom_factor_, drawable_to_window_width_factor_, drawable_to_window_height_factor_, video_to_window_width_factor_,
-                                                                               video_to_window_height_factor_);
+            std::string message = string_sprintf(
+                "Display state: window=%dx%d content=%d,%d,%dx%d aspect=%s", window_width_, window_height_, content_window_.x, content_window_.y, content_window_.w, content_window_.h, aspect_view_mode_to_string(aspect_view_mode_).c_str());
+            display_pixel_scale::append_display_state_viewport_and_pixel_scale(
+                message, global_zoom_factor_, drawable_to_window_width_factor_, drawable_to_window_height_factor_, video_to_window_width_factor_, video_to_window_height_factor_);
             message += string_sprintf(" drawable=%dx%d hud_scale=%.3g", drawable_width_, drawable_height_, font_scale_);
+
             video_filter_state::append_display_state_mapping(message, swap_left_right_, active_right_index_);
+
             if (hdr_analysis_) {
               // Gains follow the input files, just like filters_left and filters_right.
               message += " " + hdr_output::format_display_state(native_hdr_status_, hdr_options_, hdr_inputs_.left, active_right_hdr_input());
             }
+
             if (visual_left_pre_canvas_size_.first > 0 && visual_left_pre_canvas_size_.second > 0) {
               message += string_sprintf(" visual_left=%dx%d", visual_left_pre_canvas_size_.first, visual_left_pre_canvas_size_.second);
             }
             if (visual_right_pre_canvas_size_.first > 0 && visual_right_pre_canvas_size_.second > 0) {
               message += string_sprintf(" visual_right=%dx%d", visual_right_pre_canvas_size_.first, visual_right_pre_canvas_size_.second);
             }
+
             if (has_reference_display_aspect_) {
               message += string_sprintf(" ref_dar=%d:%d", reference_display_aspect_.num, reference_display_aspect_.den);
             }
+
             video_filter_state::append_display_state_filters(message, left_metadata_.get(MetadataProperties::FILTERS, "copy"), right_metadata_.get(MetadataProperties::FILTERS, "copy"));
             notify_user(message);
           } else {
@@ -4138,6 +4523,7 @@ void Display::handle_event(const SDL_Event& event) {
           diff_mode_ = difference_view::cycle(diff_mode_, !is_shift_down);
 
           std::string diff_mode_name;
+
           switch (diff_mode_) {
             case DiffMode::LegacyAbs:
               diff_mode_name = "ABSOLUTE LINEAR (FIXED GAIN)";
@@ -4152,6 +4538,7 @@ void Display::handle_event(const SDL_Event& event) {
               diff_mode_name = "SIGNED DIVERGING";
               break;
           }
+
           notify_user(string_sprintf("Subtraction mode set to '%s'", diff_mode_name.c_str()));
           break;
         }
@@ -4270,18 +4657,21 @@ bool Display::get_toggle_scope_window_requested(const ScopeWindow::Type type) co
 PendingCropRequest Display::get_and_clear_pending_crop_request() {
   const PendingCropRequest request = pending_crop_request_;
   pending_crop_request_ = PendingCropRequest{};
+
   return request;
 }
 
 PendingCropCopy Display::get_and_clear_pending_crop_copy() {
   const PendingCropCopy pending = pending_crop_copy_;
   pending_crop_copy_ = PendingCropCopy{};
+
   return pending;
 }
 
 PendingCropClear Display::get_and_clear_pending_crop_clear() {
   const PendingCropClear pending = pending_crop_clear_;
   pending_crop_clear_ = PendingCropClear{};
+
   return pending;
 }
 
@@ -4291,12 +4681,14 @@ void Display::set_num_right_videos(const size_t num_right_videos) {
 
 const hdr_color::InputSettings& Display::active_right_hdr_input() const {
   static const hdr_color::InputSettings defaults{};
+
   return hdr_inputs_.right.empty() ? defaults : hdr_inputs_.right.at(active_right_index_);
 }
 
 hdr_color::ReferencePair Display::displayed_hdr_levels() const {
   const auto& left = hdr_inputs_.left.levels;
   const auto& right = active_right_hdr_input().levels;
+
   return swap_left_right_ ? hdr_color::ReferencePair{right, left} : hdr_color::ReferencePair{left, right};
 }
 

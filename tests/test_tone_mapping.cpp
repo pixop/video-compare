@@ -24,6 +24,7 @@ static void expect_true(const char* label, const bool condition) {
     failures++;
     return;
   }
+
   std::printf("PASS %s\n", label);
 }
 
@@ -33,6 +34,7 @@ static void expect_eq_str(const char* label, const std::string& got, const std::
     failures++;
     return;
   }
+
   std::printf("PASS %s\n", label);
 }
 
@@ -42,6 +44,7 @@ static void expect_gt(const char* label, const double got, const double min_expe
     failures++;
     return;
   }
+
   std::printf("PASS %s (%f > %f)\n", label, got, min_expected);
 }
 
@@ -49,6 +52,7 @@ static void expect_throws(const char* label, const std::function<void()>& fn) {
   try {
     fn();
     std::fprintf(stderr, "FAIL %s: expected exception\n", label);
+
     failures++;
   } catch (const std::exception&) {
     std::printf("PASS %s\n", label);
@@ -57,12 +61,15 @@ static void expect_throws(const char* label, const std::function<void()>& fn) {
 
 static std::string join_filters(const std::vector<std::string>& filters) {
   std::string joined;
+
   for (size_t i = 0; i < filters.size(); ++i) {
     if (i > 0) {
       joined += ',';
     }
+
     joined += filters[i];
   }
+
   return joined;
 }
 
@@ -70,6 +77,7 @@ static double measure_highlight_luma(const std::string& filter_suffix, const flo
   AVFilterGraph* graph = avfilter_graph_alloc();
   AVFilterInOut* outputs = avfilter_inout_alloc();
   AVFilterInOut* inputs = avfilter_inout_alloc();
+
   if (graph == nullptr || outputs == nullptr || inputs == nullptr) {
     throw std::runtime_error("filter alloc failed");
   }
@@ -80,13 +88,17 @@ static double measure_highlight_luma(const std::string& filter_suffix, const flo
 
   AVFilterContext* src = nullptr;
   AVFilterContext* sink = nullptr;
+
   int ret = avfilter_graph_create_filter(&src, avfilter_get_by_name("buffer"), "in", args.c_str(), nullptr, graph);
+
   if (ret >= 0) {
     ret = avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", nullptr, nullptr, graph);
   }
+
   if (ret < 0) {
     avfilter_inout_free(&inputs);
     avfilter_inout_free(&outputs);
+
     avfilter_graph_free(&graph);
     throw std::runtime_error("filter create failed");
   }
@@ -103,6 +115,7 @@ static double measure_highlight_luma(const std::string& filter_suffix, const flo
 
   const std::string filters = filter_suffix;
   ret = avfilter_graph_parse_ptr(graph, filters.c_str(), &inputs, &outputs, nullptr);
+
   if (ret >= 0) {
     ret = avfilter_graph_config(graph, nullptr);
   }
@@ -119,16 +132,20 @@ static double measure_highlight_luma(const std::string& filter_suffix, const flo
   in_frame->width = width;
   in_frame->height = height;
   in_frame->format = AV_PIX_FMT_GBRPF32LE;
+
   in_frame->color_primaries = AVCOL_PRI_BT709;
   in_frame->color_trc = AVCOL_TRC_LINEAR;
   in_frame->colorspace = AVCOL_SPC_RGB;
   in_frame->color_range = AVCOL_RANGE_JPEG;
+
   av_frame_get_buffer(in_frame, 32);
 
   const float shadow = 0.05F;
+
   for (int y = 0; y < height; ++y) {
     for (int x = 0; x < width; ++x) {
       const float level = (x < width / 2) ? shadow : highlight_linear;
+
       for (int c = 0; c < 3; ++c) {
         auto* plane = reinterpret_cast<float*>(in_frame->data[c] + y * in_frame->linesize[c]);
         plane[x] = level;
@@ -137,7 +154,9 @@ static double measure_highlight_luma(const std::string& filter_suffix, const flo
   }
 
   ret = av_buffersrc_add_frame_flags(src, in_frame, AV_BUFFERSRC_FLAG_KEEP_REF);
+
   av_frame_free(&in_frame);
+
   if (ret < 0) {
     avfilter_graph_free(&graph);
     throw std::runtime_error("buffersrc failed");
@@ -145,6 +164,7 @@ static double measure_highlight_luma(const std::string& filter_suffix, const flo
 
   AVFrame* out_frame = av_frame_alloc();
   ret = av_buffersink_get_frame_flags(sink, out_frame, 0);
+
   avfilter_graph_free(&graph);
 
   if (ret < 0) {
@@ -154,14 +174,17 @@ static double measure_highlight_luma(const std::string& filter_suffix, const flo
 
   double highlight_max = 0.0;
   double shadow_max = 0.0;
+
   const int out_width = out_frame->width;
   const int out_height = out_frame->height;
 
   if (out_frame->format == AV_PIX_FMT_RGB48LE) {
     for (int y = 0; y < out_height; ++y) {
       const uint16_t* row = reinterpret_cast<const uint16_t*>(out_frame->data[0] + y * out_frame->linesize[0]);
+
       for (int x = 0; x < out_width; ++x) {
         const double sample = static_cast<double>(row[x * 3]) / 65535.0;
+
         if (x < out_width / 2) {
           shadow_max = std::max(shadow_max, sample);
         } else {
@@ -173,10 +196,12 @@ static double measure_highlight_luma(const std::string& filter_suffix, const flo
     for (int y = 0; y < out_height; ++y) {
       for (int x = 0; x < out_width; ++x) {
         double sample = 0.0;
+
         for (int c = 0; c < 3; ++c) {
           const float* row = reinterpret_cast<const float*>(out_frame->data[c] + y * out_frame->linesize[c]);
           sample = std::max(sample, static_cast<double>(row[x]));
         }
+
         if (x < out_width / 2) {
           shadow_max = std::max(shadow_max, sample);
         } else {
@@ -187,6 +212,7 @@ static double measure_highlight_luma(const std::string& filter_suffix, const flo
   }
 
   av_frame_free(&out_frame);
+
   return highlight_max - shadow_max;
 }
 
@@ -194,6 +220,7 @@ static double measure_saturated_red_chroma(const std::string& filter_suffix, con
   AVFilterGraph* graph = avfilter_graph_alloc();
   AVFilterInOut* outputs = avfilter_inout_alloc();
   AVFilterInOut* inputs = avfilter_inout_alloc();
+
   if (graph == nullptr || outputs == nullptr || inputs == nullptr) {
     throw std::runtime_error("filter alloc failed");
   }
@@ -204,13 +231,17 @@ static double measure_saturated_red_chroma(const std::string& filter_suffix, con
 
   AVFilterContext* src = nullptr;
   AVFilterContext* sink = nullptr;
+
   int ret = avfilter_graph_create_filter(&src, avfilter_get_by_name("buffer"), "in", args.c_str(), nullptr, graph);
+
   if (ret >= 0) {
     ret = avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", nullptr, nullptr, graph);
   }
+
   if (ret < 0) {
     avfilter_inout_free(&inputs);
     avfilter_inout_free(&outputs);
+
     avfilter_graph_free(&graph);
     throw std::runtime_error("filter create failed");
   }
@@ -226,6 +257,7 @@ static double measure_saturated_red_chroma(const std::string& filter_suffix, con
   inputs->next = nullptr;
 
   ret = avfilter_graph_parse_ptr(graph, filter_suffix.c_str(), &inputs, &outputs, nullptr);
+
   if (ret >= 0) {
     ret = avfilter_graph_config(graph, nullptr);
   }
@@ -242,20 +274,24 @@ static double measure_saturated_red_chroma(const std::string& filter_suffix, con
   in_frame->width = width;
   in_frame->height = height;
   in_frame->format = AV_PIX_FMT_GBRPF32LE;
+
   in_frame->color_primaries = AVCOL_PRI_BT709;
   in_frame->color_trc = AVCOL_TRC_LINEAR;
   in_frame->colorspace = AVCOL_SPC_RGB;
   in_frame->color_range = AVCOL_RANGE_JPEG;
+
   av_frame_get_buffer(in_frame, 32);
 
   const float shadow = 0.05F;
   const float chroma_floor = shadow * 0.4F;
+
   for (int y = 0; y < height; ++y) {
     for (int x = 0; x < width; ++x) {
       const bool highlight = x >= width / 2;
       auto* g_plane = reinterpret_cast<float*>(in_frame->data[0] + y * in_frame->linesize[0]);
       auto* b_plane = reinterpret_cast<float*>(in_frame->data[1] + y * in_frame->linesize[1]);
       auto* r_plane = reinterpret_cast<float*>(in_frame->data[2] + y * in_frame->linesize[2]);
+
       if (highlight) {
         g_plane[x] = chroma_floor;
         b_plane[x] = chroma_floor;
@@ -269,7 +305,9 @@ static double measure_saturated_red_chroma(const std::string& filter_suffix, con
   }
 
   ret = av_buffersrc_add_frame_flags(src, in_frame, AV_BUFFERSRC_FLAG_KEEP_REF);
+
   av_frame_free(&in_frame);
+
   if (ret < 0) {
     avfilter_graph_free(&graph);
     throw std::runtime_error("buffersrc failed");
@@ -277,6 +315,7 @@ static double measure_saturated_red_chroma(const std::string& filter_suffix, con
 
   AVFrame* out_frame = av_frame_alloc();
   ret = av_buffersink_get_frame_flags(sink, out_frame, 0);
+
   avfilter_graph_free(&graph);
 
   if (ret < 0) {
@@ -286,12 +325,14 @@ static double measure_saturated_red_chroma(const std::string& filter_suffix, con
 
   double highlight_r = 0.0;
   double highlight_g = 0.0;
+
   const int out_width = out_frame->width;
   const int out_height = out_frame->height;
 
   if (out_frame->format == AV_PIX_FMT_RGB48LE) {
     for (int y = 0; y < out_height; ++y) {
       const uint16_t* row = reinterpret_cast<const uint16_t*>(out_frame->data[0] + y * out_frame->linesize[0]);
+
       for (int x = out_width / 2; x < out_width; ++x) {
         highlight_r = std::max(highlight_r, static_cast<double>(row[x * 3]) / 65535.0);
         highlight_g = std::max(highlight_g, static_cast<double>(row[x * 3 + 1]) / 65535.0);
@@ -303,6 +344,7 @@ static double measure_saturated_red_chroma(const std::string& filter_suffix, con
         const float* g_row = reinterpret_cast<const float*>(out_frame->data[0] + y * out_frame->linesize[0]);
         const float* b_row = reinterpret_cast<const float*>(out_frame->data[1] + y * out_frame->linesize[1]);
         const float* r_row = reinterpret_cast<const float*>(out_frame->data[2] + y * out_frame->linesize[2]);
+
         highlight_r = std::max(highlight_r, static_cast<double>(r_row[x]));
         highlight_g = std::max(highlight_g, static_cast<double>(std::max(g_row[x], b_row[x])));
       }
@@ -310,14 +352,17 @@ static double measure_saturated_red_chroma(const std::string& filter_suffix, con
   }
 
   av_frame_free(&out_frame);
+
   return highlight_r - highlight_g;
 }
 
 static double max_rgb_sample(const AVFrame* frame) {
   double highlight_max = 0.0;
+
   if (frame->format == AV_PIX_FMT_RGB48LE) {
     for (int y = 0; y < frame->height; ++y) {
       const uint16_t* row = reinterpret_cast<const uint16_t*>(frame->data[0] + y * frame->linesize[0]);
+
       for (int x = 0; x < frame->width; ++x) {
         highlight_max = std::max(highlight_max, static_cast<double>(row[x * 3]) / 65535.0);
       }
@@ -341,6 +386,7 @@ static double max_rgb_sample(const AVFrame* frame) {
       }
     }
   }
+
   return highlight_max;
 }
 
@@ -348,6 +394,7 @@ static double measure_pq_white_highlight(const std::string& filters) {
   AVFilterGraph* graph = avfilter_graph_alloc();
   AVFilterInOut* outputs = avfilter_inout_alloc();
   AVFilterInOut* inputs = avfilter_inout_alloc();
+
   if (graph == nullptr || outputs == nullptr || inputs == nullptr) {
     throw std::runtime_error("filter alloc failed");
   }
@@ -358,13 +405,17 @@ static double measure_pq_white_highlight(const std::string& filters) {
 
   AVFilterContext* src = nullptr;
   AVFilterContext* sink = nullptr;
+
   int ret = avfilter_graph_create_filter(&src, avfilter_get_by_name("buffer"), "in", args.c_str(), nullptr, graph);
+
   if (ret >= 0) {
     ret = avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", nullptr, nullptr, graph);
   }
+
   if (ret < 0) {
     avfilter_inout_free(&inputs);
     avfilter_inout_free(&outputs);
+
     avfilter_graph_free(&graph);
     throw std::runtime_error("filter create failed");
   }
@@ -380,12 +431,14 @@ static double measure_pq_white_highlight(const std::string& filters) {
   inputs->next = nullptr;
 
   ret = avfilter_graph_parse_ptr(graph, filters.c_str(), &inputs, &outputs, nullptr);
+
   if (ret >= 0) {
     ret = avfilter_graph_config(graph, nullptr);
   }
 
   avfilter_inout_free(&inputs);
   avfilter_inout_free(&outputs);
+
   if (ret < 0) {
     avfilter_graph_free(&graph);
     throw std::runtime_error("filter graph failed");
@@ -395,22 +448,27 @@ static double measure_pq_white_highlight(const std::string& filters) {
   in_frame->width = width;
   in_frame->height = height;
   in_frame->format = AV_PIX_FMT_YUV420P;
+
   in_frame->color_primaries = AVCOL_PRI_BT2020;
   in_frame->color_trc = AVCOL_TRC_SMPTE2084;
   in_frame->colorspace = AVCOL_SPC_BT2020_NCL;
   in_frame->color_range = AVCOL_RANGE_MPEG;
+
   av_frame_get_buffer(in_frame, 32);
 
   for (int y = 0; y < height; ++y) {
     std::memset(in_frame->data[0] + y * in_frame->linesize[0], 255, width);
   }
+
   for (int y = 0; y < height / 2; ++y) {
     std::memset(in_frame->data[1] + y * in_frame->linesize[1], 128, width / 2);
     std::memset(in_frame->data[2] + y * in_frame->linesize[2], 128, width / 2);
   }
 
   ret = av_buffersrc_add_frame_flags(src, in_frame, AV_BUFFERSRC_FLAG_KEEP_REF);
+
   av_frame_free(&in_frame);
+
   if (ret < 0) {
     avfilter_graph_free(&graph);
     throw std::runtime_error("buffersrc failed");
@@ -418,14 +476,18 @@ static double measure_pq_white_highlight(const std::string& filters) {
 
   AVFrame* out_frame = av_frame_alloc();
   ret = av_buffersink_get_frame_flags(sink, out_frame, 0);
+
   avfilter_graph_free(&graph);
+
   if (ret < 0) {
     av_frame_free(&out_frame);
     throw std::runtime_error("buffersink failed");
   }
 
   const double peak = max_rgb_sample(out_frame);
+
   av_frame_free(&out_frame);
+
   return peak;
 }
 
@@ -433,6 +495,7 @@ static double measure_highlight_max(const std::string& filter_suffix, const floa
   AVFilterGraph* graph = avfilter_graph_alloc();
   AVFilterInOut* outputs = avfilter_inout_alloc();
   AVFilterInOut* inputs = avfilter_inout_alloc();
+
   if (graph == nullptr || outputs == nullptr || inputs == nullptr) {
     throw std::runtime_error("filter alloc failed");
   }
@@ -443,13 +506,17 @@ static double measure_highlight_max(const std::string& filter_suffix, const floa
 
   AVFilterContext* src = nullptr;
   AVFilterContext* sink = nullptr;
+
   int ret = avfilter_graph_create_filter(&src, avfilter_get_by_name("buffer"), "in", args.c_str(), nullptr, graph);
+
   if (ret >= 0) {
     ret = avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", nullptr, nullptr, graph);
   }
+
   if (ret < 0) {
     avfilter_inout_free(&inputs);
     avfilter_inout_free(&outputs);
+
     avfilter_graph_free(&graph);
     throw std::runtime_error("filter create failed");
   }
@@ -465,6 +532,7 @@ static double measure_highlight_max(const std::string& filter_suffix, const floa
   inputs->next = nullptr;
 
   ret = avfilter_graph_parse_ptr(graph, filter_suffix.c_str(), &inputs, &outputs, nullptr);
+
   if (ret >= 0) {
     ret = avfilter_graph_config(graph, nullptr);
   }
@@ -481,15 +549,18 @@ static double measure_highlight_max(const std::string& filter_suffix, const floa
   in_frame->width = width;
   in_frame->height = height;
   in_frame->format = AV_PIX_FMT_GBRPF32LE;
+
   in_frame->color_primaries = AVCOL_PRI_BT709;
   in_frame->color_trc = AVCOL_TRC_LINEAR;
   in_frame->colorspace = AVCOL_SPC_RGB;
   in_frame->color_range = AVCOL_RANGE_JPEG;
+
   av_frame_get_buffer(in_frame, 32);
 
   for (int y = 0; y < height; ++y) {
     for (int x = 0; x < width; ++x) {
       const float level = (x < width / 2) ? 0.05F : highlight_linear;
+
       for (int c = 0; c < 3; ++c) {
         auto* plane = reinterpret_cast<float*>(in_frame->data[c] + y * in_frame->linesize[c]);
         plane[x] = level;
@@ -498,7 +569,9 @@ static double measure_highlight_max(const std::string& filter_suffix, const floa
   }
 
   ret = av_buffersrc_add_frame_flags(src, in_frame, AV_BUFFERSRC_FLAG_KEEP_REF);
+
   av_frame_free(&in_frame);
+
   if (ret < 0) {
     avfilter_graph_free(&graph);
     throw std::runtime_error("buffersrc failed");
@@ -506,16 +579,20 @@ static double measure_highlight_max(const std::string& filter_suffix, const floa
 
   AVFrame* out_frame = av_frame_alloc();
   ret = av_buffersink_get_frame_flags(sink, out_frame, 0);
+
   avfilter_graph_free(&graph);
+
   if (ret < 0) {
     av_frame_free(&out_frame);
     throw std::runtime_error("buffersink failed");
   }
 
   double highlight_max = 0.0;
+
   if (out_frame->format == AV_PIX_FMT_RGB48LE) {
     for (int y = 0; y < out_frame->height; ++y) {
       const uint16_t* row = reinterpret_cast<const uint16_t*>(out_frame->data[0] + y * out_frame->linesize[0]);
+
       for (int x = out_frame->width / 2; x < out_frame->width; ++x) {
         highlight_max = std::max(highlight_max, static_cast<double>(row[x * 3]) / 65535.0);
       }
@@ -530,7 +607,9 @@ static double measure_highlight_max(const std::string& filter_suffix, const floa
       }
     }
   }
+
   av_frame_free(&out_frame);
+
   return highlight_max;
 }
 
@@ -540,6 +619,7 @@ int main() {
 
   expect_throws("invalid algorithm", [] { parse_tone_map_algorithm("linear"); });
   expect_throws("rel rejects mobius", [] { validate_tone_mapping_for_side("Left", ToneMapping::Relative, ToneMapAlgorithm::Mobius); });
+
   validate_tone_mapping_for_side("Left", ToneMapping::Off, ToneMapAlgorithm::Hable);
 
   expect_eq_str("normalized 1000 nits", format_normalized_tonemap_peak(1000, 1.0F), "10.000000");
@@ -599,6 +679,7 @@ int main() {
 
   if (have_zscale && have_tonemap && have_exposure) {
     const std::string correct = join_filters(mobius.post_filters);
+
     try {
       const double correct_sep = measure_highlight_luma(correct, 5.0F);
       expect_gt("correct tonemap keeps highlight separation", correct_sep, 0.03);
@@ -606,11 +687,14 @@ int main() {
       const std::string pq_correct =
           "format=yuv420p,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,"
           "zscale=t=linear:npl=100,format=gbrpf32,tonemap=mobius:peak=10:desat=0,zscale=p=bt709:t=iec61966-2-1";
+
       const std::string pq_wrong =
           "format=yuv420p,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc,"
           "zscale=t=linear:npl=1000,format=gbrpf32,tonemap=mobius:peak=1000:desat=0,zscale=p=bt709:t=iec61966-2-1";
+
       const double pq_correct_h = measure_pq_white_highlight(pq_correct);
       const double pq_wrong_h = measure_pq_white_highlight(pq_wrong);
+
       expect_gt("PQ path normalized peak brighter than nits peak bug", pq_correct_h, pq_wrong_h);
       expect_gt("PQ correct path produces bright output", pq_correct_h, 0.5);
     } catch (const std::exception& e) {
@@ -621,15 +705,19 @@ int main() {
     try {
       const ToneMapFilterPlan boosted = build_hdr_tone_map_filters(ToneMapping::FullRange, ToneMapAlgorithm::Mobius, 2.0F, 1000, 500, true, true);
       const std::string boosted_graph = join_filters(boosted.post_filters);
+
       expect_true("boost graph contains exposure and scaled peak", boosted_graph.find("exposure=") != std::string::npos && boosted_graph.find("peak=20.000000") != std::string::npos);
       expect_true("boost graph pins tonemap desat=0", boosted_graph.find(":desat=0") != std::string::npos);
 
       const std::string hable_graph = join_filters(hable.post_filters);
       const std::string hable_desat0 = "format=gbrpf32,zscale=t=linear:npl=100,tonemap=hable:peak=10.000000:desat=0,zscale=p=bt709:t=iec61966-2-1";
       const std::string hable_default_desat = "format=gbrpf32,zscale=t=linear:npl=100,tonemap=hable:peak=10.000000,zscale=p=bt709:t=iec61966-2-1";
+
       expect_eq_str("hable graph matches explicit desat=0 chain", hable_graph, hable_desat0);
+
       const double chroma_preserved = measure_saturated_red_chroma(hable_desat0, 8.0F);
       const double chroma_washed = measure_saturated_red_chroma(hable_default_desat, 8.0F);
+
       expect_gt("hable desat=0 preserves saturated highlight chroma", chroma_preserved, chroma_washed);
       expect_gt("hable desat=0 red highlight separation", chroma_preserved, 0.02);
     } catch (const std::exception& e) {
@@ -650,41 +738,56 @@ int main() {
       if (graph == nullptr) {
         return false;
       }
+
       const std::string chain = join_filters(clip_rel.post_filters);
       AVFilterInOut* outputs = avfilter_inout_alloc();
       AVFilterInOut* inputs = avfilter_inout_alloc();
+
       if (outputs == nullptr || inputs == nullptr) {
         avfilter_graph_free(&graph);
         return false;
       }
+
       const std::string args = "video_size=64x64:pix_fmt=" + std::to_string(static_cast<int>(AV_PIX_FMT_YUV420P)) + ":time_base=1/25:pixel_aspect=1/1";
       AVFilterContext* src = nullptr;
       AVFilterContext* sink = nullptr;
+
       int ret = avfilter_graph_create_filter(&src, avfilter_get_by_name("buffer"), "in", args.c_str(), nullptr, graph);
+
       if (ret >= 0) {
         ret = avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", nullptr, nullptr, graph);
       }
+
       if (ret < 0) {
         avfilter_inout_free(&inputs);
         avfilter_inout_free(&outputs);
+
         avfilter_graph_free(&graph);
+
         return false;
       }
+
       outputs->name = av_strdup("in");
       outputs->filter_ctx = src;
       outputs->pad_idx = 0;
       outputs->next = nullptr;
+
       inputs->name = av_strdup("out");
       inputs->filter_ctx = sink;
       inputs->pad_idx = 0;
       inputs->next = nullptr;
+
       ret = avfilter_graph_parse_ptr(graph, chain.c_str(), &inputs, &outputs, nullptr);
+
       if (ret >= 0) {
         ret = avfilter_graph_config(graph, nullptr);
       }
+
       avfilter_inout_free(&inputs);
       avfilter_inout_free(&outputs);
+
       avfilter_graph_free(&graph);
+
       return ret >= 0;
     }());
   } else {
@@ -697,5 +800,6 @@ int main() {
   }
 
   std::printf("All tone mapping tests passed\n");
+
   return EXIT_SUCCESS;
 }

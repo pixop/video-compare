@@ -17,6 +17,7 @@ bool get_and_remove_bool_avdict_option(AVDictionary*& options, const char* key) 
 
   if (entry != nullptr) {
     auto value = is_one_or_true(entry->value);
+
     av_dict_set(&options, key, nullptr, 0);
 
     return value;
@@ -31,6 +32,7 @@ DynamicRange dynamic_range_from_trc_name(const std::string& trc_name) {
   } else if (trc_name == "arib-std-b67") {
     return DynamicRange::HLG;
   }
+
   return DynamicRange::Standard;
 }
 
@@ -45,13 +47,14 @@ DynamicRange dynamic_range_from_av_enum(const AVColorTransferCharacteristic colo
   }
 }
 
-VideoDecoder::VideoDecoder(const Side& side,
-                           const std::string& decoder_name,
-                           const std::string& hw_accel_spec,
-                           const AVCodecParameters* codec_parameters,
-                           const unsigned peak_luminance_nits,
-                           AVDictionary* hwaccel_options,
-                           AVDictionary* decoder_options)
+VideoDecoder::VideoDecoder(
+    const Side& side,
+    const std::string& decoder_name,
+    const std::string& hw_accel_spec,
+    const AVCodecParameters* codec_parameters,
+    const unsigned peak_luminance_nits,
+    AVDictionary* hwaccel_options,
+    AVDictionary* decoder_options)
     : SideAware(side),
       hw_pixel_format_(AV_PIX_FMT_NONE),
       first_pts_(AV_NOPTS_VALUE),
@@ -73,10 +76,12 @@ VideoDecoder::VideoDecoder(const Side& side,
   if (codec_ == nullptr) {
     throw ffmpeg::Error{"Unsupported video codec"};
   }
+
   codec_context_ = avcodec_alloc_context3(codec_);
   if (codec_context_ == nullptr) {
     throw ffmpeg::Error{"Couldn't allocate video codec context"};
   }
+
   ffmpeg::check(avcodec_parameters_to_context(codec_context_, codec_parameters));
 
   // optionally set up hardware acceleration
@@ -129,6 +134,7 @@ VideoDecoder::VideoDecoder(const Side& side,
   if (trust_decoded_pts_) {
     log_info("Trusting decoded PTS; extrapolation logic disabled.");
   }
+
   if (rewrite_duration_) {
     log_info("Rewriting frame duration from inferred timing layers (history -> PTS delta -> metadata).");
   }
@@ -148,8 +154,10 @@ int64_t VideoDecoder::metadata_duration(const Demuxer* demuxer) {
   }
 
   const AVRational guessed_frame_rate = demuxer->guess_frame_rate();
+
   if (guessed_frame_rate.num > 0 && guessed_frame_rate.den > 0) {
     const int64_t guessed_duration = av_rescale_q(1, av_inv_q(guessed_frame_rate), demuxer->time_base());
+
     if (guessed_duration > 0) {
       metadata_duration_ = guessed_duration;
     }
@@ -179,6 +187,7 @@ bool VideoDecoder::send(AVPacket* packet) {
   if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
     return false;
   }
+
   ffmpeg::check(ret);
   return true;
 }
@@ -188,6 +197,7 @@ bool VideoDecoder::receive(AVFrame* frame, Demuxer* demuxer) {
   if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
     return false;
   }
+
   ffmpeg::check(ret);
 
 #if defined(AV_FRAME_FLAG_KEY)
@@ -198,6 +208,7 @@ bool VideoDecoder::receive(AVFrame* frame, Demuxer* demuxer) {
 
   const bool use_avframe_state = trust_decoded_pts_ || next_pts_ == AV_NOPTS_VALUE || is_key || frame->pts == first_pts_;
   int64_t avframe_pts = frame->pts != AV_NOPTS_VALUE ? frame->pts : frame->best_effort_timestamp;
+
   if (avframe_pts == AV_NOPTS_VALUE) {
     // Raw streams can have no timestamps even on keyframes. Only start
     // at zero when there is no preceding frame to extrapolate from.
@@ -206,26 +217,35 @@ bool VideoDecoder::receive(AVFrame* frame, Demuxer* demuxer) {
 
   // A millisecond clock can round 24 fps durations up to 42 ms. Accept
   // the occasional 41 ms step too, or the prediction drifts until the next keyframe.
-  const bool rounded_up = !use_avframe_state && avframe_pts == next_pts_ - 1 && avframe_pts > previous_pts_ &&
-                          ffmpeg::frame_duration(frame) > 1 && av_cmp_q(demuxer->time_base(), AVRational{1, 1000}) == 0;
+  const bool rounded_up = !use_avframe_state && avframe_pts == next_pts_ - 1 && avframe_pts > previous_pts_ && ffmpeg::frame_duration(frame) > 1 && av_cmp_q(demuxer->time_base(), AVRational{1, 1000}) == 0;
   frame->pts = (use_avframe_state || rounded_up || (next_pts_ + 1) == avframe_pts) ? avframe_pts : next_pts_;
 
   if (rewrite_duration_) {
     const auto derive_input = DurationDeriver::Input{ffmpeg::frame_duration(frame), metadata_duration(demuxer), avframe_pts, previous_pts_, previous_pts_ != AV_NOPTS_VALUE};
     const auto derive_result = duration_deriver_.derive(derive_input);
+
     ffmpeg::frame_duration(frame) = derive_result.resolved_duration;
 
     if (!derive_result.has_previous_source) {
-      log_info(string_sprintf("rewrite_duration source=%s resolved=%lld pts_delta=%lld predicted=%lld metadata=%lld", DurationDeriver::source_name(derive_result.source), static_cast<long long>(derive_result.resolved_duration),
-                              static_cast<long long>(derive_result.pts_delta), static_cast<long long>(derive_result.predicted_duration), static_cast<long long>(derive_result.metadata_duration)));
+      log_info(string_sprintf(
+          "rewrite_duration source=%s resolved=%lld pts_delta=%lld predicted=%lld metadata=%lld",
+          DurationDeriver::source_name(derive_result.source),
+          static_cast<long long>(derive_result.resolved_duration),
+          static_cast<long long>(derive_result.pts_delta),
+          static_cast<long long>(derive_result.predicted_duration),
+          static_cast<long long>(derive_result.metadata_duration)));
     }
 
     // Keep logging focused on degraded transitions and suppress noisy
     // prediction<->pts_delta flips, which can happen even when duration is stable.
     const bool fallback_source = derive_result.source == DurationDeriver::Source::Metadata || derive_result.source == DurationDeriver::Source::Fallback;
+
     if (derive_result.source_changed && derive_result.has_previous_source && fallback_source) {
-      log_info(string_sprintf("rewrite_duration source transition: %s -> %s (resolved=%lld)", DurationDeriver::source_name(derive_result.previous_source), DurationDeriver::source_name(derive_result.source),
-                              static_cast<long long>(derive_result.resolved_duration)));
+      log_info(string_sprintf(
+          "rewrite_duration source transition: %s -> %s (resolved=%lld)",
+          DurationDeriver::source_name(derive_result.previous_source),
+          DurationDeriver::source_name(derive_result.source),
+          static_cast<long long>(derive_result.resolved_duration)));
     }
   } else if (ffmpeg::frame_duration(frame) <= 0) {
     // A missing frame rate cannot be inverted. Keep at least one tick.
@@ -252,6 +272,7 @@ bool VideoDecoder::receive(AVFrame* frame, Demuxer* demuxer) {
 void VideoDecoder::flush() {
   avcodec_flush_buffers(codec_context_);
   duration_deriver_.reset();
+
   previous_pts_ = AV_NOPTS_VALUE;
   next_pts_ = AV_NOPTS_VALUE;
 }
@@ -329,6 +350,7 @@ DynamicRange VideoDecoder::infer_dynamic_range(const std::string& trc_name) cons
   if (!trc_name.empty()) {
     return dynamic_range_from_trc_name(trc_name);
   }
+
   return dynamic_range_from_av_enum(color_trc());
 }
 

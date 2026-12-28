@@ -1,8 +1,8 @@
 #pragma once
 
-#include "hdr_scope_waveform_result.h"  // NativeHdrWaveformResult, NativeHdrHistogramResult
 #include <cstdint>
 #include <string>
+#include "hdr_scope_waveform_result.h"  // NativeHdrWaveformResult, NativeHdrHistogramResult
 
 namespace hdr_scope_job {
 
@@ -23,6 +23,7 @@ struct NativeHdrResultAcceptance {
   const std::string* expected_left_key{nullptr};
   const std::string* expected_right_key{nullptr};
   int64_t now_us{0};
+
   // During play only; 0 disables age gate (do not expire below worker latency).
   int64_t playing_max_result_age_us{0};
 };

@@ -17,9 +17,11 @@ AVRational VideoFilterContext::get_max_frame_rate_excluding(const Side& side) co
 
   for (const auto& pair : videos_) {
     const Side& other_side = pair.first;
+
     if (other_side != side) {
       const VideoInfo& info = pair.second;
       AVRational frame_rate = info.demuxer->guess_frame_rate();
+
       if (frame_rate.num <= 0 || frame_rate.den <= 0) {
         continue;
       }
@@ -43,9 +45,11 @@ unsigned VideoFilterContext::get_max_peak_luminance_excluding(const Side& side) 
 
   for (const auto& pair : videos_) {
     const Side& other_side = pair.first;
+
     if (other_side != side) {
       const VideoInfo& info = pair.second;
       const DynamicRange dynamic_range = info.decoder->infer_dynamic_range(info.custom_color_trc);
+
       const unsigned peak_luminance = info.decoder->safe_peak_luminance_nits(dynamic_range);
 
       max_peak_luminance = std::max(max_peak_luminance, peak_luminance);

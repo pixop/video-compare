@@ -14,12 +14,14 @@ inline uint64_t suggested_frame_count(const uint64_t bytes_per_frame_set, const 
 
   const uint64_t system_bytes = static_cast<uint64_t>(system_ram_mib) * 1024 * 1024;
   const uint64_t threshold = system_bytes / 4;
+
   // Compare without multiplying by the requested frame count (which could overflow).
   if (bytes_per_frame_set <= (threshold - 1) / frames_per_input) {
     return 0;
   }
 
   const uint64_t target = (system_bytes * 24 / 100) / bytes_per_frame_set;
+
   return target == 0 ? 1 : target;
 }
 

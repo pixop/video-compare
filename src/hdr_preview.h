@@ -1,7 +1,7 @@
 #pragma once
 
-#include "hdr_difference.h"
 #include <SDL3/SDL.h>
+#include "hdr_difference.h"
 
 class RowWorkers;
 

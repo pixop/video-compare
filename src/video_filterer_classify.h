@@ -19,14 +19,17 @@ inline bool post_crop_filter_is_supported(AVFilterContext* ctx) {
   }
 
   const char* name = ctx->filter->name;
+
   if (std::strcmp(name, "crop") == 0 || std::strcmp(name, "pad") == 0 || std::strcmp(name, "transpose") == 0 || std::strcmp(name, "rotate") == 0 || std::strcmp(name, "hflip") == 0 || std::strcmp(name, "vflip") == 0 ||
       std::strcmp(name, "perspective") == 0) {
     return false;
   }
+
   if (std::strcmp(name, "scale") == 0 || std::strcmp(name, "zscale") == 0 || std::strcmp(name, "copy") == 0 || std::strcmp(name, "null") == 0 || std::strcmp(name, "format") == 0 || std::strcmp(name, "colorspace") == 0 ||
       std::strcmp(name, "tonemap") == 0 || std::strcmp(name, "setparams") == 0 || std::strcmp(name, "setsar") == 0 || std::strcmp(name, "setdar") == 0) {
     return true;
   }
+
   return ctx->inputs[0]->w == ctx->outputs[0]->w && ctx->inputs[0]->h == ctx->outputs[0]->h;
 }
 
@@ -40,15 +43,19 @@ inline bool interactive_crop_supported_from_configured_chain(AVFilterContext* bu
   }
 
   AVFilterLink* link = buffersrc->outputs[0];
+
   for (int i = 0; i < pre_filter_count; ++i) {
     AVFilterContext* ctx = link->dst;
+
     if (ctx == nullptr || ctx == buffersink || ctx->nb_outputs != 1 || ctx->outputs[0] == nullptr) {
       return false;
     }
+
     link = ctx->outputs[0];
   }
 
   AVFilterContext* ctx = link->dst;
+
   if (app_crop_enabled) {
     if (ctx == nullptr || ctx == buffersink || ctx->filter == nullptr || ctx->filter->name == nullptr || std::strcmp(ctx->filter->name, "crop") != 0) {
       return false;
@@ -56,6 +63,7 @@ inline bool interactive_crop_supported_from_configured_chain(AVFilterContext* bu
     if (ctx->nb_outputs != 1 || ctx->outputs[0] == nullptr) {
       return false;
     }
+
     ctx = ctx->outputs[0]->dst;
   }
 
@@ -63,8 +71,10 @@ inline bool interactive_crop_supported_from_configured_chain(AVFilterContext* bu
     if (!post_crop_filter_is_supported(ctx)) {
       return false;
     }
+
     ctx = ctx->outputs[0]->dst;
   }
+
   return ctx == buffersink;
 }
 

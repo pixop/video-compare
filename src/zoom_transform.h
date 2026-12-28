@@ -42,6 +42,7 @@ inline ZoomVec2 zoom_transform_origin(const float frame_width, const float frame
 inline ZoomVec2 compute_zoom_move_offset(const ZoomVec2 move_offset, const float current_zoom_factor, const ZoomVec2 zoom_point, const float new_zoom_factor, const float frame_width, const float frame_height) {
   const float zoom_factor_change = new_zoom_factor / current_zoom_factor;
   const ZoomVec2 transform_origin = zoom_transform_origin(frame_width, frame_height);
+
   return {move_offset.x - (transform_origin.x + move_offset.x - zoom_point.x) * (1.0F - zoom_factor_change), move_offset.y - (transform_origin.y + move_offset.y - zoom_point.y) * (1.0F - zoom_factor_change)};
 }
 
@@ -55,6 +56,7 @@ inline ZoomRectState compute_zoom_rect_state(const ZoomVec2 global_center, const
   const ZoomVec2 video_extent{frame_width, frame_height};
   const ZoomVec2 start{(global_center.x - zoom_factor * 0.5F) * video_extent.x, (global_center.y - zoom_factor * 0.5F) * video_extent.y};
   const ZoomVec2 end{(global_center.x + zoom_factor * 0.5F) * video_extent.x, (global_center.y + zoom_factor * 0.5F) * video_extent.y};
+
   return {start, end, {end.x - start.x, end.y - start.y}, zoom_factor};
 }
 

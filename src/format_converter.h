@@ -13,20 +13,21 @@ class RowWorkers;
 
 class FormatConverter : public SideAware {
  public:
-  FormatConverter(const size_t src_width,
-                  const size_t src_height,
-                  const size_t dest_width,
-                  const size_t dest_height,
-                  const AVPixelFormat src_pixel_format,
-                  const AVPixelFormat dest_pixel_format,
-                  const AVColorSpace src_color_space,
-                  const AVColorRange src_color_range,
-                  const ConversionFit conversion_fit = ConversionFit::Stretch,
-                  const Side& side = NONE,
-                  const int flags = SWS_FAST_BILINEAR,
-                  const bool hdr_force_full_range_rgb_output = false,
-                  const float hdr_gain = 1.0F,
-                  hdr_color::HlgReference hlg = {});
+  FormatConverter(
+      const size_t src_width,
+      const size_t src_height,
+      const size_t dest_width,
+      const size_t dest_height,
+      const AVPixelFormat src_pixel_format,
+      const AVPixelFormat dest_pixel_format,
+      const AVColorSpace src_color_space,
+      const AVColorRange src_color_range,
+      const ConversionFit conversion_fit = ConversionFit::Stretch,
+      const Side& side = NONE,
+      const int flags = SWS_FAST_BILINEAR,
+      const bool hdr_force_full_range_rgb_output = false,
+      const float hdr_gain = 1.0F,
+      hdr_color::HlgReference hlg = {});
   ~FormatConverter();
 
   void init();
@@ -41,6 +42,7 @@ class FormatConverter : public SideAware {
   AVPixelFormat dest_pixel_format() const;
 
   void set_pending_flags(const int flags);
+
   int active_flags() const { return active_flags_; }
 
   void operator()(AVFrame* src, AVFrame* dst);
@@ -59,8 +61,10 @@ class FormatConverter : public SideAware {
   const size_t dest_height_;
   const AVPixelFormat dest_pixel_format_;
   const ConversionFit conversion_fit_;
+
   const bool hdr_force_full_range_rgb_output_;
   bool expand_limited_rgb_{false};
+
   const float hdr_gain_;
   const hdr_color::HlgReference hlg_;
   AVColorTransferCharacteristic gain_transfer_{AVCOL_TRC_UNSPECIFIED};

@@ -51,6 +51,7 @@ inline KeyframeIndexSnapshot capture_keyframe_index_snapshot(AVFormatContext* fo
   }
 
   snapshot.time_base = stream->time_base;
+
   if (snapshot.time_base.num <= 0 || snapshot.time_base.den <= 0) {
     return snapshot;
   }
@@ -64,11 +65,13 @@ inline KeyframeIndexSnapshot capture_keyframe_index_snapshot(AVFormatContext* fo
   }
 
   snapshot.entries.reserve(static_cast<size_t>(count));
+
   for (int i = 0; i < count; ++i) {
     const AVIndexEntry* entry = avformat_index_get_entry(stream, i);
     if (entry == nullptr) {
       continue;
     }
+
     snapshot.entries.push_back(IndexEntry{entry->timestamp, entry->flags});
   }
 

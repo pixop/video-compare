@@ -44,8 +44,10 @@ inline bool display_aspect_ratio(int width, int height, AVRational sar, AVRation
 
   const AVRational sanitized_sar = (sar.num <= 0 || sar.den <= 0) ? AVRational{1, 1} : sar;
   *dar = av_mul_q(AVRational{width, height}, sanitized_sar);
+
   return dar->num > 0 && dar->den > 0;
 }
+
 // Same, from a converted frame's original_width/height metadata + sample_aspect_ratio.
 // Never uses converted frame->width/height (shared canvas). Missing original dims => false.
 bool try_display_aspect_ratio(const AVFrame* frame, AVRational* dar);

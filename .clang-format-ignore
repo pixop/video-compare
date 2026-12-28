@@ -1,0 +1,2 @@
+# Kept byte-for-byte identical to PixVQA by check-pixvqa-contract.
+tests/hlg_validation.hpp

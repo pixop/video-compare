@@ -1,12 +1,12 @@
 #include "scope_window.h"
-#include "hdr_histogram_presentation.h"
-#include "hdr_vectorscope_presentation.h"
-#include "hdr_waveform_presentation.h"
 #include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "hdr_histogram_presentation.h"
+#include "hdr_vectorscope_presentation.h"
+#include "hdr_waveform_presentation.h"
 #include "sdl_event_info.h"
 #include "string_utils.h"
 extern "C" {
@@ -43,6 +43,7 @@ inline const ScopeInfoEntry* find_scope_info(const ScopeWindow::Type type) {
       return &entry;
     }
   }
+
   return nullptr;
 }
 
@@ -50,6 +51,7 @@ inline const ScopeInfoEntry& get_scope_info(const ScopeWindow::Type type) {
   if (const auto* info = find_scope_info(type)) {
     return *info;
   }
+
   return kScopeInfos[0];
 }
 
@@ -57,11 +59,13 @@ inline ScopeWindow::Roi clamp_roi_to_frame(const ScopeWindow::Roi& roi, const in
   if (frame_w <= 0 || frame_h <= 0) {
     return {0, 0, 0, 0};
   }
+
   // Make sure crop width/height are positive and within bounds.
   const int x = std::max(0, std::min(roi.x, frame_w - 1));
   const int y = std::max(0, std::min(roi.y, frame_h - 1));
   const int w = std::max(1, std::min(roi.w, frame_w - x));
   const int h = std::max(1, std::min(roi.h, frame_h - y));
+
   return {x, y, w, h};
 }
 
@@ -69,14 +73,18 @@ static void draw_rect_thickness(SDL_Renderer* renderer, const SDL_Rect& rect, co
   if (!renderer || thickness <= 0) {
     return;
   }
+
   SDL_Rect r = rect;
+
   for (int i = 0; i < thickness; ++i) {
     SDL_FRect fr{static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.w), static_cast<float>(r.h)};
     SDL_RenderRect(renderer, &fr);
+
     r.x += 1;
     r.y += 1;
     r.w = std::max(0, r.w - 2);
     r.h = std::max(0, r.h - 2);
+
     if (r.w <= 0 || r.h <= 0) {
       break;
     }
@@ -102,15 +110,20 @@ static void draw_left_right_overlay(SDL_Renderer* renderer, const int w, const i
   draw_rect_thickness(renderer, right_rect, kFrameThickness);
 
   SDL_SetRenderDrawColor(renderer, 0, 0, 0, 140);
+
   for (int dx = -kHalfOuterPad; dx <= kHalfOuterPad; ++dx) {
     const int xi = x + dx;
+
     if (xi >= 0 && xi < w) {
       SDL_RenderLine(renderer, static_cast<float>(xi), 0.f, static_cast<float>(xi), static_cast<float>(h - 1));
     }
   }
+
   SDL_SetRenderDrawColor(renderer, 255, 255, 255, 220);
+
   for (int dx = -kHalfDividerThickness; dx <= kHalfDividerThickness; ++dx) {
     const int xi = x + dx;
+
     if (xi >= 0 && xi < w) {
       SDL_RenderLine(renderer, static_cast<float>(xi), 0.f, static_cast<float>(xi), static_cast<float>(h - 1));
     }
@@ -128,6 +141,7 @@ static void* sdl_check_ptr(void* ptr, const char* what) {
   if (!ptr) {
     throw std::runtime_error(std::string("SDL error in ") + what + ": " + SDL_GetError());
   }
+
   return ptr;
 }
 
@@ -137,8 +151,17 @@ static void ffmpeg_check(const int error_code, const char* what) {
   }
 }
 
-ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_height, const bool always_on_top, const int display_number, const bool use_10_bpc, const ScopeColorMode color_mode, const std::string& filter_options,
-                         const bool native_hdr_mode, const hdr_scope::Options& hdr_options)
+ScopeWindow::ScopeWindow(
+    const Type type,
+    const int pane_width,
+    const int pane_height,
+    const bool always_on_top,
+    const int display_number,
+    const bool use_10_bpc,
+    const ScopeColorMode color_mode,
+    const std::string& filter_options,
+    const bool native_hdr_mode,
+    const hdr_scope::Options& hdr_options)
     : type_(type),
       pane_width_(pane_width),
       pane_height_(pane_height),
@@ -166,18 +189,25 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
 
   // Determine initial position based on display usable bounds and tool type index to avoid overlap.
   const SDL_DisplayID scope_display_id = sdl_display_id_from_index(display_number_);
+
   int initial_position_x = SDL_WINDOWPOS_UNDEFINED_DISPLAY(scope_display_id);
   int initial_position_y = SDL_WINDOWPOS_UNDEFINED_DISPLAY(scope_display_id);
+
   SDL_Rect usable_bounds;
+
   if (SDL_GetDisplayUsableBounds(scope_display_id, &usable_bounds)) {
     const int margin_pixels = 32;
     const int offset_step_pixels = 64;
+
     const int tool_type_index = static_cast<int>(ScopeWindow::index(type_));
+
     int proposed_x = usable_bounds.x + margin_pixels + tool_type_index * offset_step_pixels;
     int proposed_y = usable_bounds.y + margin_pixels + tool_type_index * offset_step_pixels;
+
     // Clamp to ensure the window is entirely within the usable bounds
     const int max_x = usable_bounds.x + std::max(0, usable_bounds.w - window_width - margin_pixels);
     const int max_y = usable_bounds.y + std::max(0, usable_bounds.h - window_height - margin_pixels);
+
     initial_position_x = std::min(std::max(proposed_x, usable_bounds.x + margin_pixels), max_x);
     initial_position_y = std::min(std::max(proposed_y, usable_bounds.y + margin_pixels), max_y);
   }
@@ -189,7 +219,9 @@ ScopeWindow::ScopeWindow(const Type type, const int pane_width, const int pane_h
   SDL_SetPointerProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window_);
   SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
   SDL_SetNumberProperty(renderer_properties, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, hdr_presentation() ? 0 : 1);
+
   renderer_ = static_cast<SDL_Renderer*>(sdl_check_ptr(SDL_CreateRendererWithProperties(renderer_properties), "SDL_CreateRenderer"));
+
   SDL_DestroyProperties(renderer_properties);
 
   present_frame(nullptr, false);
@@ -204,14 +236,17 @@ ScopeWindow::~ScopeWindow() {
   hdr_histogram_.reset();
   hdr_waveform_.reset();  // Destroy HDR textures before the SDL renderer.
   destroy_graph();
+
   if (texture_ != nullptr) {
     SDL_DestroyTexture(texture_);
     texture_ = nullptr;
   }
+
   if (renderer_ != nullptr) {
     SDL_DestroyRenderer(renderer_);
     renderer_ = nullptr;
   }
+
   if (window_ != nullptr) {
     SDL_DestroyWindow(window_);
     window_ = nullptr;
@@ -222,6 +257,7 @@ const char* ScopeWindow::type_to_string(const Type t) {
   if (const auto* info = find_scope_info(t)) {
     return info->type_string;
   }
+
   return "scope";
 }
 
@@ -231,6 +267,7 @@ size_t ScopeWindow::index(const Type t) {
       return i;
     }
   }
+
   return 0;
 }
 
@@ -238,14 +275,17 @@ ScopeWindow::Type ScopeWindow::type_for_index(const size_t idx) {
   if (idx < kNumScopes) {
     return kScopeInfos[idx].type;
   }
+
   return Type::Histogram;
 }
 
 std::array<ScopeWindow::Type, ScopeWindow::kNumScopes> ScopeWindow::all_types() {
   std::array<Type, kNumScopes> result{};
+
   for (size_t i = 0; i < kNumScopes; ++i) {
     result[i] = kScopeInfos[i].type;
   }
+
   return result;
 }
 
@@ -268,6 +308,7 @@ std::string ScopeWindow::build_filter_description(const int pane_width, const in
 
   const std::string left_scale = string_sprintf("scale=%d:%d", content_w, content_h);
   const std::string right_scale = string_sprintf("scale=%d:%d", content_w, content_h);
+
   const std::string left_pad = string_sprintf("pad=%d:%d:%d:%d:color=black", pane_width, pane_height, kOuterPad, kOuterPad);
   const std::string right_pad = string_sprintf("pad=%d:%d:%d:%d:color=black", pane_width, pane_height, kOuterPad, kOuterPad);
 
@@ -276,14 +317,26 @@ std::string ScopeWindow::build_filter_description(const int pane_width, const in
 
   const std::string pre_format_filter = std::string("format=") + scope_analysis_pix_fmt(color_mode_, use_10_bpc_);
   const char* tool_name = get_scope_info(type_).filter_name;
+
   const std::string tool_spec = scope_filter_spec(tool_name, color_mode_, filter_options_);
 
   std::string filter_description = string_sprintf(
       "[in_left]%s,%s%s,%s,%s,%s[left_scope];"
       "[in_right]%s,%s%s,%s,%s,%s[right_scope];"
       "[left_scope][right_scope]hstack=inputs=2,%s[out]",
-      setparams_left.c_str(), crop_left.c_str(), pre_format_filter.c_str(), tool_spec.c_str(), left_scale.c_str(), left_pad.c_str(), setparams_right.c_str(), crop_right.c_str(), pre_format_filter.c_str(), tool_spec.c_str(),
-      right_scale.c_str(), right_pad.c_str(), "format=rgb24");
+      setparams_left.c_str(),
+      crop_left.c_str(),
+      pre_format_filter.c_str(),
+      tool_spec.c_str(),
+      left_scale.c_str(),
+      left_pad.c_str(),
+      setparams_right.c_str(),
+      crop_right.c_str(),
+      pre_format_filter.c_str(),
+      tool_spec.c_str(),
+      right_scale.c_str(),
+      right_pad.c_str(),
+      "format=rgb24");
 
   return filter_description;
 }
@@ -291,9 +344,11 @@ std::string ScopeWindow::build_filter_description(const int pane_width, const in
 void ScopeWindow::destroy_graph() {
   if (filter_graph_ != nullptr) {
     avfilter_graph_free(&filter_graph_);
+
     filter_graph_ = nullptr;
     buffersrc_left_ctx_ = nullptr;
     buffersrc_right_ctx_ = nullptr;
+
     buffersink_ctx_ = nullptr;
   }
 }
@@ -301,13 +356,16 @@ void ScopeWindow::destroy_graph() {
 void ScopeWindow::ensure_graph(const AVFrame* left_frame, const AVFrame* right_frame) {
   Roi roi_local;
   bool roi_enabled_local = false;
+
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
+
     roi_local = roi_;
     roi_enabled_local = roi_enabled_;
   }
 
   Roi roi_effective{0, 0, 0, 0};
+
   if (roi_enabled_local) {
     roi_effective = clamp_roi_to_frame(roi_local, left_frame->width, left_frame->height);
     roi_enabled_local = roi_effective.w > 0 && roi_effective.h > 0;
@@ -331,17 +389,21 @@ void ScopeWindow::ensure_graph(const AVFrame* left_frame, const AVFrame* right_f
   left_input_.width = left_frame->width;
   left_input_.height = left_frame->height;
   left_input_.format = left_frame->format;
+
   right_input_.width = right_frame->width;
   right_input_.height = right_frame->height;
   right_input_.format = right_frame->format;
+
   left_input_.colorspace = left_frame->colorspace;
   left_input_.range = left_frame->color_range;
+
   right_input_.colorspace = right_frame->colorspace;
   right_input_.range = right_frame->color_range;
   prev_roi_ = roi_enabled_local ? roi_effective : Roi{-1, -1, -1, -1};
 
   const AVFilter* buffersrc = avfilter_get_by_name("buffer");
   const AVFilter* buffersink = avfilter_get_by_name("buffersink");
+
   filter_graph_ = avfilter_graph_alloc();
   if (!filter_graph_) {
     throw std::runtime_error("avfilter_graph_alloc failed");
@@ -356,6 +418,7 @@ void ScopeWindow::ensure_graph(const AVFrame* left_frame, const AVFrame* right_f
   AVFilterInOut* inputs = avfilter_inout_alloc();
   AVFilterInOut* outputs_left = avfilter_inout_alloc();
   AVFilterInOut* outputs_right = avfilter_inout_alloc();
+
   if (!inputs || !outputs_left || !outputs_right) {
     throw std::runtime_error("avfilter_inout_alloc failed");
   }
@@ -380,6 +443,7 @@ void ScopeWindow::ensure_graph(const AVFrame* left_frame, const AVFrame* right_f
 
   avfilter_inout_free(&inputs);
   avfilter_inout_free(&outputs_left);
+
   // outputs_right is freed via the chained free of outputs_left->next
 }
 
@@ -391,7 +455,9 @@ void ScopeWindow::ensure_texture() {
     SDL_SetNumberProperty(texture_properties, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, pane_height_);
     SDL_SetNumberProperty(texture_properties, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
     SDL_SetNumberProperty(texture_properties, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB);
+
     texture_ = static_cast<SDL_Texture*>(sdl_check_ptr(SDL_CreateTextureWithProperties(renderer_, texture_properties), "SDL_CreateTexture"));
+
     SDL_DestroyProperties(texture_properties);
   }
 }
@@ -408,22 +474,28 @@ void ScopeWindow::present_frame(const AVFrame* filtered_frame, const bool allow_
 void ScopeWindow::present_texture(SDL_Texture* texture) {
   int drawable_w = 0;
   int drawable_h = 0;
+
   const bool sized = SDL_GetCurrentRenderOutputSize(renderer_, &drawable_w, &drawable_h) && drawable_w > 0 && drawable_h > 0;
+
   if (auto* hdr = hdr_presentation()) {
     if (!sized || drawable_w < 2) {
       return;
     }
+
     hdr->present(renderer_, drawable_w, drawable_h);
   } else {
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 100);
     sdl_check_bool(SDL_RenderClear(renderer_), "SDL_RenderClear");
+
     if (texture) {
       sdl_check_bool(SDL_RenderTexture(renderer_, texture, nullptr, nullptr), "SDL_RenderTexture");
     }
+
     if (sized) {
       draw_left_right_overlay(renderer_, drawable_w, drawable_h, drawable_w / 2);
     }
   }
+
   SDL_RenderPresent(renderer_);
 }
 
@@ -449,9 +521,11 @@ hdr_scope::Presentation* ScopeWindow::hdr_presentation() const {
   if (hdr_waveform_) {
     return hdr_waveform_.get();
   }
+
   if (hdr_histogram_) {
     return hdr_histogram_.get();
   }
+
   return hdr_vectorscope_.get();
 }
 
@@ -477,8 +551,10 @@ bool ScopeWindow::prepare(const AVFrame* left_frame, const AVFrame* right_frame)
   }
 
   bool roi_enabled_local = false;
+
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
+
     roi_enabled_local = roi_enabled_;
 
     if (graph_reset_pending_) {
@@ -490,10 +566,12 @@ bool ScopeWindow::prepare(const AVFrame* left_frame, const AVFrame* right_frame)
   // If ROI is disabled, we still want to blank in render, but skip compute here.
   if (!roi_enabled_local) {
     std::lock_guard<std::mutex> lock(state_mutex_);
+
     if (pending_frame_ != nullptr) {
       av_frame_free(&pending_frame_);
       pending_frame_ = nullptr;
     }
+
     return true;
   }
 
@@ -505,8 +583,11 @@ bool ScopeWindow::prepare(const AVFrame* left_frame, const AVFrame* right_frame)
     if (!pending) {
       throw std::runtime_error("av_frame_alloc failed (pending)");
     }
+
     const int pending_result = av_buffersink_get_frame(buffersink_ctx_, pending);
+
     av_frame_free(&pending);
+
     if (pending_result != 0) {
       break;
     }
@@ -515,13 +596,16 @@ bool ScopeWindow::prepare(const AVFrame* left_frame, const AVFrame* right_frame)
   // Use synthetic, matched PTS for framesync to pair both inputs
   AVFrame* left_clone = av_frame_clone(const_cast<AVFrame*>(left_frame));
   AVFrame* right_clone = av_frame_clone(const_cast<AVFrame*>(right_frame));
+
   if (!left_clone || !right_clone) {
     if (left_clone) {
       av_frame_free(&left_clone);
     }
+
     if (right_clone) {
       av_frame_free(&right_clone);
     }
+
     throw std::runtime_error("av_frame_clone failed");
   }
 
@@ -536,32 +620,39 @@ bool ScopeWindow::prepare(const AVFrame* left_frame, const AVFrame* right_frame)
 
   // Retrieve the freshest available frame, if any
   AVFrame* latest_frame = nullptr;
+
   for (;;) {
     AVFrame* candidate = av_frame_alloc();
     if (!candidate) {
       throw std::runtime_error("av_frame_alloc failed");
     }
+
     const int receive_result = av_buffersink_get_frame(buffersink_ctx_, candidate);
     if (receive_result != 0) {
       av_frame_free(&candidate);
       break;
     }
+
     if (latest_frame != nullptr) {
       av_frame_free(&latest_frame);
     }
+
     latest_frame = candidate;
   }
 
   if (latest_frame != nullptr) {
     std::lock_guard<std::mutex> lock(state_mutex_);
+
     if (pending_frame_ != nullptr) {
       av_frame_free(&pending_frame_);
       pending_frame_ = nullptr;
     }
+
     pending_frame_ = latest_frame;
     frame_counter_++;
     last_pts_left_ = left_frame->pts;
     last_pts_right_ = right_frame->pts;
+
     return true;
   }
 
@@ -570,20 +661,25 @@ bool ScopeWindow::prepare(const AVFrame* left_frame, const AVFrame* right_frame)
 
 void ScopeWindow::update_title(const Roi& roi, const int canvas_width, const int canvas_height) {
   Roi region{};
+
   if (roi.w > 0 && roi.h > 0) {
     region = clamp_roi_to_frame(roi, canvas_width, canvas_height);
+
     if (region.w == canvas_width && region.h == canvas_height) {
       region = {};
     }
   }
+
   if (region == title_roi_) {
     return;
   }
 
   std::string title = base_title_;
+
   if (region.w > 0 && region.h > 0) {
     title += string_sprintf("   (%d,%d)-(%d,%d)", region.x, region.y, region.x + region.w - 1, region.y + region.h - 1);
   }
+
   if (SDL_SetWindowTitle(window_, title.c_str())) {
     title_roi_ = region;
   }
@@ -596,6 +692,7 @@ void ScopeWindow::render() {
   }
 
   bool roi_enabled_local = false;
+
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     roi_enabled_local = roi_enabled_;
@@ -604,20 +701,24 @@ void ScopeWindow::render() {
   // Always clear/present to keep the window responsive.
   if (!roi_enabled_local) {
     ensure_texture();
+
     // Blank the scope when ROI is disabled.
     has_valid_texture_ = false;
     refresh_requested_.store(false, std::memory_order_relaxed);
     present_frame(nullptr, false);
+
     return;
   }
 
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
+
     if (texture_reset_pending_) {
       if (texture_ != nullptr) {
         SDL_DestroyTexture(texture_);
         texture_ = nullptr;
       }
+
       texture_reset_pending_ = false;
     }
   }
@@ -625,8 +726,10 @@ void ScopeWindow::render() {
   ensure_texture();
 
   AVFrame* to_present = nullptr;
+
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
+
     to_present = pending_frame_;
     pending_frame_ = nullptr;
   }
@@ -640,7 +743,9 @@ void ScopeWindow::render() {
 
 bool ScopeWindow::update(const AVFrame* left_frame, const AVFrame* right_frame) {
   const bool prepared = prepare(left_frame, right_frame);
+
   render();
+
   return prepared;
 }
 
@@ -655,6 +760,7 @@ bool ScopeWindow::handle_event(const SDL_Event& event) {
   switch (event.type) {
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
       close_requested_ = true;
+
       return true;
     case SDL_EVENT_WINDOW_EXPOSED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
@@ -670,6 +776,7 @@ bool ScopeWindow::handle_event(const SDL_Event& event) {
         hdr->request_repaint();
         return true;
       }
+
       const int new_width = event.window.data1;
       const int new_height = event.window.data2;
 
@@ -682,11 +789,14 @@ bool ScopeWindow::handle_event(const SDL_Event& event) {
 
         {
           std::lock_guard<std::mutex> lock(state_mutex_);
+
           texture_reset_pending_ = true;
           graph_reset_pending_ = true;
         }
+
         refresh_requested_.store(true, std::memory_order_relaxed);
       }
+
       return true;
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -708,11 +818,14 @@ bool ScopeWindow::consume_refresh_request() {
 
 void ScopeWindow::set_roi(const Roi& roi, const int canvas_width, const int canvas_height) {
   update_title(roi, canvas_width, canvas_height);
+
   if (auto* hdr = hdr_presentation()) {
     hdr->set_visible(roi.w > 0 && roi.h > 0);
     return;
   }
+
   std::lock_guard<std::mutex> lock(state_mutex_);
+
   roi_ = roi;
   roi_enabled_ = roi.w > 0 && roi.h > 0;
   graph_reset_pending_ = true;

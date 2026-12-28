@@ -1,12 +1,12 @@
 #pragma once
 
-#include "hdr_luminance_histogram.h"
-#include "hdr_vectorscope.h"
-#include "hdr_scope_job.h"
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
+#include "hdr_luminance_histogram.h"
+#include "hdr_scope_job.h"
+#include "hdr_vectorscope.h"
 
 namespace hdr_scope_job {
 
@@ -15,6 +15,7 @@ struct ChannelLayout {
   int component{hdr_scope::kAllComponents};
 
   int count() const { return mode == ScopeColorMode::Luminance || component != hdr_scope::kAllComponents ? 1 : 3; }
+
   int index(int plot) const { return component == hdr_scope::kAllComponents ? plot : component; }
 };
 
@@ -25,6 +26,7 @@ struct NativeHdrWaveformResult {
   int64_t completed_at_us{0};
   std::string left_key;
   std::string right_key;
+
   ChannelLayout channels;
   std::vector<uint8_t> rgb;
   int width{0};
@@ -40,9 +42,11 @@ struct NativeHdrHistogramResult {
   int64_t completed_at_us{0};
   std::string left_key;
   std::string right_key;
+
   int width{0};
   int height{0};
   float percent_axis_ceiling{100.0F};
+
   ChannelLayout channels;
   std::vector<hdr_luminance_histogram::HistogramData> histograms;
   AVColorTransferCharacteristic left_trc{AVCOL_TRC_UNSPECIFIED};
@@ -56,6 +60,7 @@ struct NativeHdrVectorscopeResult {
   int64_t completed_at_us{0};
   std::string left_key;
   std::string right_key;
+
   std::unique_ptr<hdr_vectorscope::VectorscopeData> vectorscope_data;
 };
 

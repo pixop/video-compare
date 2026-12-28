@@ -10,11 +10,13 @@ DurationDeriver::Result DurationDeriver::derive(const Input& input) {
   Result result;
   result.predicted_duration = predict_duration();
   result.metadata_duration = input.metadata_duration;
+
   bool metadata_plausible = false;
 
   if (input.has_previous_pts) {
     if (input.current_pts > input.previous_pts) {
       const bool subtraction_overflow = input.previous_pts < 0 && input.current_pts > (std::numeric_limits<int64_t>::max() + input.previous_pts);
+
       if (!subtraction_overflow) {
         result.pts_delta = input.current_pts - input.previous_pts;
       }
@@ -24,6 +26,7 @@ DurationDeriver::Result DurationDeriver::derive(const Input& input) {
   // Layer 1: prefer current PTS delta when it is plausible (best for VFR).
   if (result.pts_delta > 0) {
     const int64_t plausibility_anchor = result.predicted_duration > 0 ? result.predicted_duration : result.metadata_duration;
+
     if (is_plausible_duration_delta(result.pts_delta, plausibility_anchor)) {
       result.resolved_duration = result.pts_delta;
       result.source = Source::PtsDelta;
@@ -39,6 +42,7 @@ DurationDeriver::Result DurationDeriver::derive(const Input& input) {
   // Layer 3: use metadata baseline if no dynamic value exists yet.
   if (result.resolved_duration <= 0 && result.metadata_duration > 0) {
     const int64_t metadata_anchor = result.predicted_duration > 0 ? result.predicted_duration : input.frame_field_duration;
+
     if (metadata_anchor > 0) {
       metadata_plausible = is_plausible_duration_delta(result.metadata_duration, metadata_anchor);
     }
@@ -54,12 +58,14 @@ DurationDeriver::Result DurationDeriver::derive(const Input& input) {
     result.resolved_duration = input.frame_field_duration;
     result.source = Source::Fallback;
   }
+
   if (result.resolved_duration <= 0) {
     result.resolved_duration = 1;
     result.source = Source::Fallback;
   }
 
   const bool remember_resolved_duration = result.source == Source::PtsDelta || result.source == Source::Prediction || (result.source == Source::Metadata && metadata_plausible);
+
   if (remember_resolved_duration) {
     remember_duration(result.resolved_duration);
   }
@@ -102,6 +108,7 @@ int64_t DurationDeriver::predict_duration() const {
   }
 
   std::array<int64_t, HISTORY_WINDOW> sorted_durations{};
+
   for (size_t i = 0; i < history_size_; ++i) {
     sorted_durations[i] = duration_history_[i];
   }
@@ -110,17 +117,21 @@ int64_t DurationDeriver::predict_duration() const {
   for (size_t i = 1; i < history_size_; ++i) {
     const int64_t key = sorted_durations[i];
     size_t j = i;
+
     while (j > 0 && sorted_durations[j - 1] > key) {
       sorted_durations[j] = sorted_durations[j - 1];
       --j;
     }
+
     sorted_durations[j] = key;
   }
 
   const size_t mid = history_size_ / 2;
+
   if ((history_size_ % 2) == 0) {
     const int64_t left = sorted_durations[mid - 1];
     const int64_t right = sorted_durations[mid];
+
     return left / 2 + right / 2 + ((left % 2 + right % 2) / 2);
   }
 
@@ -131,12 +142,14 @@ bool DurationDeriver::is_plausible_duration_delta(const int64_t duration, const 
   if (duration <= 0) {
     return false;
   }
+
   if (anchor <= 0) {
     return true;
   }
 
   const int64_t lower_bound = std::max<int64_t>(1, anchor / 4);
   const int64_t max_int64 = std::numeric_limits<int64_t>::max();
+
   const int64_t scaled_upper = anchor > (max_int64 / 4) ? max_int64 : anchor * 4;
   const int64_t upper_bound = std::max<int64_t>(lower_bound, scaled_upper);
 
@@ -149,8 +162,10 @@ void DurationDeriver::remember_duration(const int64_t duration) {
   }
 
   duration_history_[next_index_] = duration;
+
   if (history_size_ < HISTORY_WINDOW) {
     ++history_size_;
   }
+
   next_index_ = (next_index_ + 1) % HISTORY_WINDOW;
 }

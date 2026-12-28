@@ -77,6 +77,7 @@ Demuxer::Demuxer(const Side& side, const std::string& demuxer_name, const std::s
   frame_rate_ = av_guess_frame_rate(format_context_, stream, nullptr);
   stream_duration_ = stream->duration;
   stream_start_ = stream->start_time;
+
   video_start_time_ = stream_start_ != AV_NOPTS_VALUE ? av_rescale_q(stream_start_, time_base_, AV_R_MICROSECONDS) : container_start_time();
   duration_ = stream_duration_ != AV_NOPTS_VALUE ? av_rescale_q(stream_duration_, time_base_, AV_R_MICROSECONDS) : (format_context_->duration != AV_NOPTS_VALUE ? format_context_->duration : 0);
 
@@ -84,6 +85,7 @@ Demuxer::Demuxer(const Side& side, const std::string& demuxer_name, const std::s
   // (e.g. image sequences) can implement their own seeking.
   const AVIOContext* io = format_context_->pb;
   unseekable_ = (format_context_->ctx_flags & AVFMTCTX_UNSEEKABLE) != 0 || (io && io->seekable == 0);
+
   keyframe_navigation_seekable_ = !unseekable_ && io && (io->seekable & AVIO_SEEKABLE_NORMAL) != 0;
 }
 
@@ -124,6 +126,7 @@ int64_t Demuxer::video_start_time() const {
 
 int Demuxer::rotation() const {
   double theta = 0;
+
   AVStream* stream = format_context_->streams[video_stream_index_];
 
 #if LIBAVFORMAT_VERSION_MAJOR >= 62
@@ -165,6 +168,7 @@ bool Demuxer::operator()(AVPacket& packet) {
     av_packet_move_ref(&packet, &seek_packet_);
     return true;
   }
+
   return av_read_frame(format_context_, &packet) >= 0;
 }
 
@@ -201,21 +205,28 @@ bool Demuxer::seek(const float position, const bool backward) {
 
   for (;;) {
     int result = av_seek_frame(format_context_, -1, candidate, flags);
+
     if (result < 0 && candidate == earliest) {
       result = av_seek_frame(format_context_, -1, 0, AVSEEK_FLAG_BYTE);
     }
+
     if (result >= 0) {
       while (av_read_frame(format_context_, &seek_packet_) >= 0) {
         if (seek_packet_.stream_index == video_stream_index_) {
           const bool keyframe = (seek_packet_.flags & AV_PKT_FLAG_KEY) != 0;
+
           if (keyframe) {
             const int64_t pts = seek_packet_.pts != AV_NOPTS_VALUE ? seek_packet_.pts : seek_packet_.dts;
+
             const int64_t pts_us = pts == AV_NOPTS_VALUE ? AV_NOPTS_VALUE : av_rescale_q(pts, time_base(), AV_R_MICROSECONDS);
+
             if (pts_us == AV_NOPTS_VALUE || (backward ? (candidate == earliest || pts_us <= seek_target + tolerance) : pts_us >= seek_target - tolerance)) {
               return true;
             }
           }
+
           av_packet_unref(&seek_packet_);
+
           if ((backward && keyframe) || (!backward && !retry)) {
             break;
           }
@@ -224,6 +235,7 @@ bool Demuxer::seek(const float position, const bool backward) {
         }
       }
     }
+
     if (candidate == earliest || (!backward && retry)) {
       return false;
     }
@@ -238,6 +250,7 @@ bool Demuxer::seek(const float position, const bool backward) {
 
 bool Demuxer::seek_keyframe_owner(const float key_demuxer_seconds) {
   constexpr float kOwnerSeekBias = 1e-3F;
+
   return seek(key_demuxer_seconds + kOwnerSeekBias, true);
 }
 
@@ -248,11 +261,14 @@ bool Demuxer::seek_keyframe_preroll(const float target_presentation_seconds) {
 
   constexpr float kReferenceEpsilon = 1e-4F;
   const playback_keyframe::AdjacentKeyframe prior = adjacent_keyframe(-1, target_presentation_seconds + kReferenceEpsilon);
+
   constexpr float kPrerollBias = 1e-3F;
+
   if (prior.status == playback_keyframe::AdjacentKeyframeStatus::AtBoundary) {
     // At the first keyframe there is no earlier index entry to preroll from.
     return seek(target_presentation_seconds + kPrerollBias, true);
   }
+
   if (prior.status != playback_keyframe::AdjacentKeyframeStatus::Ok) {
     return false;
   }
@@ -283,15 +299,19 @@ bool Demuxer::ensure_keyframe_index_initialized() {
   }
 
   keyframe_index_init_attempted_ = true;
+
   // Some demuxers populate their keyframe index only after the first seek.
   const AVStream* stream = probe_format_context_->streams[probe_video_stream_index_];
   const int64_t start = stream->start_time != AV_NOPTS_VALUE ? stream->start_time : 0;
+
   (void)av_seek_frame(probe_format_context_, probe_video_stream_index_, start, AVSEEK_FLAG_BACKWARD);
   keyframe_index_snapshot_ = playback_keyframe::capture_keyframe_index_snapshot(probe_format_context_, probe_video_stream_index_);
+
   return playback_keyframe::raw_index_has_keyframes(keyframe_index_snapshot_);
 #else
   keyframe_index_init_attempted_ = true;
   keyframe_index_snapshot_ = {};
+
   return false;
 #endif
 }
@@ -306,6 +326,7 @@ bool Demuxer::probe_context_matches_live() const {
   }
 
   const AVStream* probe = probe_format_context_->streams[probe_video_stream_index_];
+
   if (probe == nullptr || probe->codecpar == nullptr) {
     return false;
   }
@@ -337,11 +358,13 @@ bool Demuxer::ensure_probe_format_context() {
   close_probe_format_context();
 
   const AVInputFormat* input_format = nullptr;
+
   if (!demuxer_name_.empty()) {
     input_format = av_find_input_format(demuxer_name_.c_str());
   }
 
   AVDictionary* probe_options = nullptr;
+
   if (demuxer_options_copy_ != nullptr) {
     av_dict_copy(&probe_options, demuxer_options_copy_, 0);
   }
@@ -350,6 +373,7 @@ bool Demuxer::ensure_probe_format_context() {
     av_dict_free(&probe_options);
     return false;
   }
+
   av_dict_free(&probe_options);
 
   if (avformat_find_stream_info(probe_format_context_, nullptr) < 0) {
@@ -361,9 +385,11 @@ bool Demuxer::ensure_probe_format_context() {
     close_probe_format_context();
     return false;
   }
+
   probe_video_stream_index_ = video_stream_index_;
 
   probe_context_open_ = probe_context_matches_live();
+
   if (!probe_context_open_) {
     close_probe_format_context();
   }
@@ -375,6 +401,7 @@ void Demuxer::close_probe_format_context() {
   if (probe_format_context_ != nullptr) {
     avformat_close_input(&probe_format_context_);
   }
+
   probe_video_stream_index_ = -1;
   probe_context_open_ = false;
 }
@@ -399,6 +426,7 @@ playback_keyframe::AdjacentKeyframe Demuxer::adjacent_keyframe(const int directi
 #else
   (void)direction;
   (void)reference_demuxer_seconds;
+
   return result;
 #endif
 }

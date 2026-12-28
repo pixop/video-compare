@@ -5,7 +5,7 @@
 namespace pixvqa_ipc {
 enum class ErrorCode;
 struct Result;
-}
+}  // namespace pixvqa_ipc
 
 namespace metrics {
 struct Options;

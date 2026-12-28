@@ -52,7 +52,9 @@ bool FilteredLogger::log_callback(int level, const char* fmt, va_list vl) {
 std::string FilteredLogger::format_message(const char* fmt, va_list vl) {
   va_list vl_copy;
   va_copy(vl_copy, vl);
+
   int needed_size = vsnprintf(nullptr, 0, fmt, vl_copy) + 1;
+
   va_end(vl_copy);
 
   if (needed_size <= 0) {

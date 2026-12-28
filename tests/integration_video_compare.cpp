@@ -46,6 +46,7 @@ static bool saw_mos_comparison = false;
 // Read the actual right-hand image immediately before SDL presents the HStack.
 static bool capture_pictures = false;
 static std::vector<int> pictures;
+
 // Optional timing for the qualification harness on the SDL dummy renderer.
 static std::atomic<bool> time_presentations{false};
 static std::vector<Uint64> presentations;
@@ -55,26 +56,35 @@ extern "C" bool __wrap_SDL_RenderPresent(SDL_Renderer* renderer) {
     SDL_Rect row{320, 90, 320, 1};
     SDL_Surface* pixels = SDL_RenderReadPixels(renderer, &row);
     int number = 0;
+
     if (!pixels) {
       number = -1;
     } else {
       for (int bit = 0; bit < 8; ++bit) {
         Uint8 red = 0;
+
         if (!SDL_ReadSurfacePixel(pixels, bit * 40 + 20, 0, &red, nullptr, nullptr, nullptr)) {
           number = -1;
           break;
         }
+
         if (red > 128) {
           number |= 1 << bit;
         }
       }
     }
+
     SDL_DestroySurface(pixels);
+
     if (pictures.empty() || pictures.back() != number) {
       pictures.push_back(number);
     }
   }
-  if (time_presentations.load()) presentations.push_back(SDL_GetTicksNS());
+
+  if (time_presentations.load()) {
+    presentations.push_back(SDL_GetTicksNS());
+  }
+
   return __real_SDL_RenderPresent(renderer);
 }
 
@@ -84,23 +94,27 @@ static std::string first_fps_label;
 extern "C" bool __real_SDL_PollEvent(SDL_Event*);
 extern "C" bool __wrap_SDL_PollEvent(SDL_Event* event) {
   const bool result = __real_SDL_PollEvent(event);
+
   if (slow_fps_test && !result) {
     SDL_Delay(10);
   }
+
   return result;
 }
 
 static std::string hud_speed;
 static double max_clock_error_30fps = 0.0;
+
 static void observe_hud_text(const char* text, const SDL_Surface* surface) {
   if (std::strcmp(text, "Seeking requires seekable inputs") == 0) {
     int window_width = 0;
-    saw_seek_warning = surface && SDL_GetWindowSizeInPixels(SDL_GetWindowFromID(first_sdl_window_id()), &window_width, nullptr) &&
-                       surface->w <= window_width - 16;
+    saw_seek_warning = surface && SDL_GetWindowSizeInPixels(SDL_GetWindowFromID(first_sdl_window_id()), &window_width, nullptr) && surface->w <= window_width - 16;
   }
+
   if (first_fps_label.empty() && std::strncmp(text, "Video/UI FPS:", 13) == 0) {
     first_fps_label = text;
   }
+
   if (text[0] == '@') {
     hud_speed = text;
     max_clock_error_30fps = std::max(max_clock_error_30fps, std::fabs(std::atof(text + 1) - 30.0));
@@ -111,6 +125,7 @@ extern "C" SDL_Surface* __real_TTF_RenderText_Blended(TTF_Font*, const char*, si
 extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended(TTF_Font* font, const char* text, size_t length, SDL_Color color) {
   auto* surface = __real_TTF_RenderText_Blended(font, text, length, color);
   observe_hud_text(text, surface);
+
   return surface;
 }
 
@@ -118,18 +133,25 @@ extern "C" SDL_Surface* __real_TTF_RenderText_Blended_Wrapped(TTF_Font*, const c
 extern "C" SDL_Surface* __wrap_TTF_RenderText_Blended_Wrapped(TTF_Font* font, const char* text, size_t length, SDL_Color color, int width) {
   auto* surface = __real_TTF_RenderText_Blended_Wrapped(font, text, length, color, width);
   observe_hud_text(text, surface);
+
   const bool hint = std::strstr(text, "Space to play") && std::strstr(text, "Alt+M to cancel");
-  const bool comparison = std::strstr(text, "Left  CVQA est. MOS ") && std::strstr(text, "Right  CVQA est. MOS ") &&
-                          std::strstr(text, "  |  SimpleVQA ");
+  const bool comparison = std::strstr(text, "Left  CVQA est. MOS ") && std::strstr(text, "Right  CVQA est. MOS ") && std::strstr(text, "  |  SimpleVQA ");
+
   if (surface && (hint || comparison)) {
     int window_width = 0, natural_width = 0, natural_height = 0;
-    if (SDL_GetWindowSizeInPixels(SDL_GetWindowFromID(first_sdl_window_id()), &window_width, nullptr) &&
-        TTF_GetStringSizeWrapped(font, text, length, 0, &natural_width, &natural_height) &&
-        surface->w <= window_width - 16 && (natural_width > window_width - 16 || surface->h == natural_height)) {
-      if (hint) saw_capture_hint = true;
-      if (comparison) saw_mos_comparison = true;
+
+    if (SDL_GetWindowSizeInPixels(SDL_GetWindowFromID(first_sdl_window_id()), &window_width, nullptr) && TTF_GetStringSizeWrapped(font, text, length, 0, &natural_width, &natural_height) && surface->w <= window_width - 16 &&
+        (natural_width > window_width - 16 || surface->h == natural_height)) {
+      if (hint) {
+        saw_capture_hint = true;
+      }
+
+      if (comparison) {
+        saw_mos_comparison = true;
+      }
     }
   }
+
   return surface;
 }
 
@@ -139,12 +161,15 @@ static bool fail_restore = false;
 extern "C" int __real_av_seek_frame(AVFormatContext*, int, int64_t, int);
 extern "C" int __wrap_av_seek_frame(AVFormatContext* context, int stream, int64_t target, int flags) {
   ++seek_calls;
+
   if (fail_seek.load()) {
     if (!fail_restore && (flags & AVSEEK_FLAG_BYTE)) {
       fail_seek.store(false);
     }
+
     return AVERROR(EIO);
   }
+
   return __real_av_seek_frame(context, stream, target, flags);
 }
 #endif
@@ -221,7 +246,9 @@ struct IntegrationStdoutCapture {
       if (character == EOF) {
         return EOF;
       }
+
       append_character(static_cast<char>(character));
+
       return character;
     }
 
@@ -230,6 +257,7 @@ struct IntegrationStdoutCapture {
         std::lock_guard<std::mutex> lock(owner_->mutex);
         owner_->data.append(characters, static_cast<size_t>(count));
       }
+
       return count;
     }
 
@@ -248,6 +276,7 @@ struct IntegrationStdoutCapture {
 
   std::string snapshot() const {
     std::lock_guard<std::mutex> lock(mutex);
+
     return data;
   }
 };
@@ -381,11 +410,13 @@ const char* scenario_name(const Scenario scenario) {
     case Scenario::DynamicSwap:
       return "dynamic-swap";
   }
+
   return "unknown";
 }
 
 const char* stress_iteration_label() {
   const char* value = std::getenv("STRESS_ITERATION");
+
   return (value != nullptr && value[0] != '\0') ? value : "?";
 }
 
@@ -398,16 +429,31 @@ bool vmaf_uhd() {
 int metric_window_size() {
   const char* text = std::getenv("PIXVQA_TEST_BUFFER");
   const int count = text ? std::stoi(text) : 50;
-  if (count < 2 || count > 300) throw std::runtime_error("Invalid qualification buffer size");
+
+  if (count < 2 || count > 300) {
+    throw std::runtime_error("Invalid qualification buffer size");
+  }
+
   return count;
 }
 
 int watchdog_ticks_for(const Scenario scenario) {
-  if (scenario == Scenario::MetricWindow) return 12000;
-  if (scenario == Scenario::HdrSequenceMetrics) return std::getenv("PIXVQA_TEST_CVQA") ? 1550 : 160;
-  if (scenario == Scenario::SimpleVqa || scenario == Scenario::HdrPerceptual) return 2100;
-  if (scenario == Scenario::HdrVmaf) return std::getenv("PIXVQA_TEST_CVQA") ? 1900 : 600;
-  if (scenario == Scenario::HdrFrameMetrics && std::getenv("PIXVQA_TEST_CVQA")) return 1250;
+  if (scenario == Scenario::MetricWindow) {
+    return 12000;
+  }
+  if (scenario == Scenario::HdrSequenceMetrics) {
+    return std::getenv("PIXVQA_TEST_CVQA") ? 1550 : 160;
+  }
+  if (scenario == Scenario::SimpleVqa || scenario == Scenario::HdrPerceptual) {
+    return 2100;
+  }
+  if (scenario == Scenario::HdrVmaf) {
+    return std::getenv("PIXVQA_TEST_CVQA") ? 1900 : 600;
+  }
+  if (scenario == Scenario::HdrFrameMetrics && std::getenv("PIXVQA_TEST_CVQA")) {
+    return 1250;
+  }
+
   // 100 ms per tick. Stress seeks serialize on drain/restart; 12 s is too tight.
   // crop-copy walks several crop/copy/undo/Shift+X rounds after the shared settle.
   if (scenario == Scenario::CropCopy) {
@@ -416,13 +462,16 @@ int watchdog_ticks_for(const Scenario scenario) {
   if (scenario == Scenario::InteractiveCrop || scenario == Scenario::SeekSync) {
     return 250;
   }
+
   if (scenario == Scenario::KeyframeNavigationUnionTimeShift) {
     const char* steps_env = std::getenv("KEYFRAME_NAV_STEPS");
     const char* warmup_env = std::getenv("KEYFRAME_NAV_WARMUP_D");
     const int steps = (steps_env != nullptr && steps_env[0] != '\0') ? std::max(1, std::atoi(steps_env)) : 3;
     const int warmup = (warmup_env != nullptr && warmup_env[0] != '\0') ? std::max(0, std::atoi(warmup_env)) : 0;
+
     return 120 + (warmup + steps + 1) * 28;
   }
+
   return is_stress_scenario(scenario) ? 250 : 120;
 }
 
@@ -435,18 +484,18 @@ struct SyncPlaybackTiming {
   Clock::time_point started;
   Clock::time_point pause_requested;
 
-  static bool applies_to(Scenario scenario) {
-    return scenario == Scenario::MultiRightSync || scenario == Scenario::QuantizedSync;
-  }
+  static bool applies_to(Scenario scenario) { return scenario == Scenario::MultiRightSync || scenario == Scenario::QuantizedSync; }
 
   bool check(double pts) const {
     // The event thread can wake late on a busy runner. Keep the existing
     // allowances for startup lag and playback lead relative to elapsed time.
     const double elapsed = std::chrono::duration<double>(pause_requested - started).count();
+
     if (pts < elapsed - 0.50 || pts > elapsed + 0.35) {
       std::fprintf(stderr, "FAIL sync playback PTS %.3f after %.3f s (expected %.3f to %.3f)\n", pts, elapsed, elapsed - 0.50, elapsed + 0.35);
       return false;
     }
+
     std::printf("Sync playback PTS %.3f after %.3f s\n", pts, elapsed);
     return true;
   }
@@ -457,6 +506,7 @@ void require_readable_file(const char* path) {
   if (file == nullptr) {
     throw std::runtime_error(std::string("fixture is not readable: ") + path);
   }
+
   std::fclose(file);
 }
 
@@ -471,6 +521,7 @@ Uint32 first_sdl_window_id() {
       return id;
     }
   }
+
   return 0;
 }
 
@@ -479,8 +530,10 @@ void push_quit() {
   if (!SDL_WasInit(SDL_INIT_EVENTS)) {
     return;
   }
+
   SDL_Event event{};
   event.type = SDL_EVENT_QUIT;
+
   if (!SDL_PushEvent(&event)) {
     std::fprintf(stderr, "SDL_PushEvent(SDL_QUIT) failed: %s\n", SDL_GetError());
   } else {
@@ -498,6 +551,7 @@ void push_keydown(const SDL_Keycode key, const SDL_Scancode scancode, const Uint
   event.key.scancode = scancode;
   event.key.key = key;
   event.key.mod = mod;
+
   if (!SDL_PushEvent(&event)) {
     std::fprintf(stderr, "SDL_PushEvent(KEYDOWN) failed: %s\n", SDL_GetError());
   } else {
@@ -519,6 +573,7 @@ void push_copy_timestamp() {
 
 void push_crop_gesture(const SDL_Keycode side_key, const SDL_Scancode side_scancode, const int x0, const int y0, const int x1, const int y1) {
   SDL_Event events[5]{};
+
   const Uint64 timestamp = SDL_GetTicksNS();
 
   events[0].type = SDL_EVENT_KEY_DOWN;
@@ -568,6 +623,7 @@ void push_crop_gesture(const SDL_Keycode side_key, const SDL_Scancode side_scanc
   }
 
   events_pushed.fetch_add(added);
+
   if (added != kEventCount) {
     std::fprintf(stderr, "SDL_PeepEvents(crop gesture) added %d/%d events\n", added, kEventCount);
   }
@@ -583,10 +639,12 @@ size_t count_display_state_messages(const std::string& output) {
   size_t count = 0;
   size_t pos = 0;
   const std::string needle = "Display state:";
+
   while ((pos = output.find(needle, pos)) != std::string::npos) {
     ++count;
     pos += needle.size();
   }
+
   return count;
 }
 
@@ -596,24 +654,31 @@ size_t display_state_count_locked() {
   if (g_integration_stdout_capture == nullptr) {
     return 0;
   }
+
   std::lock_guard<std::mutex> lock(g_integration_stdout_capture->mutex);
+
   return count_display_state_messages(g_integration_stdout_capture->data);
 }
 
 // Emit Shift+X and return the 0-based index of a newly appended Display state line.
 bool emit_shift_x_and_wait_for_new_display_state(size_t* new_line_index, const int response_wait_ms) {
   const size_t before_count = display_state_count_locked();
+
   push_keydown(SDLK_X, SDL_SCANCODE_X, 0, SDL_KMOD_SHIFT);
 
   constexpr int kPollStepMs = 25;
+
   for (int waited = 0; waited < response_wait_ms; waited += kPollStepMs) {
     sleep_ms(kPollStepMs);
+
     const size_t after_count = display_state_count_locked();
+
     if (after_count > before_count) {
       *new_line_index = before_count;
       return true;
     }
   }
+
   return false;
 }
 
@@ -626,6 +691,7 @@ void dump_display_filters() {
 
   size_t new_line_index = 0;
   constexpr int kOfficialDumpResponseWaitMs = 2500;
+
   if (emit_shift_x_and_wait_for_new_display_state(&new_line_index, kOfficialDumpResponseWaitMs)) {
     g_official_display_dump_indices->push_back(new_line_index);
   } else {
@@ -685,18 +751,23 @@ std::string extract_quoted_field(const std::string& line, const std::string& key
   if (start == std::string::npos) {
     return std::string();
   }
+
   std::string value;
+
   for (size_t i = start + prefix.size(); i < line.size(); ++i) {
     if (line[i] == '\\' && i + 1 < line.size()) {
       value.push_back(line[i + 1]);
       ++i;
       continue;
     }
+
     if (line[i] == '"') {
       break;
     }
+
     value.push_back(line[i]);
   }
+
   return value;
 }
 
@@ -706,8 +777,10 @@ std::string extract_unquoted_field(const std::string& line, const std::string& k
   if (start == std::string::npos) {
     return std::string();
   }
+
   const size_t value_start = start + token.size();
   const size_t value_end = line.find(' ', value_start);
+
   return line.substr(value_start, value_end == std::string::npos ? std::string::npos : value_end - value_start);
 }
 
@@ -716,8 +789,10 @@ struct FilterDump {
   std::string right;
   std::string swapped;
   std::string right_id;
+
   std::string visual_left;
   std::string visual_right;
+
   std::string aspect;
   std::string window;
   std::string content;
@@ -728,41 +803,51 @@ std::vector<FilterDump> parse_display_filters(const std::string& output) {
   std::vector<FilterDump> dumps;
   std::istringstream in(output);
   std::string line;
+
   while (std::getline(in, line)) {
     if (line.find("Display state:") == std::string::npos) {
       continue;
     }
+
     FilterDump dump;
     dump.left = extract_quoted_field(line, "filters_left");
     dump.right = extract_quoted_field(line, "filters_right");
     dump.swapped = extract_unquoted_field(line, "swapped");
     dump.right_id = extract_unquoted_field(line, "right");
+
     dump.visual_left = extract_unquoted_field(line, "visual_left");
     dump.visual_right = extract_unquoted_field(line, "visual_right");
+
     dump.aspect = extract_unquoted_field(line, "aspect");
     dump.window = extract_unquoted_field(line, "window");
     dump.content = extract_unquoted_field(line, "content");
     dump.ref_dar = extract_unquoted_field(line, "ref_dar");
+
     dumps.push_back(dump);
   }
+
   return dumps;
 }
 
 CropState crop_state_from_token(const std::string& token) {
   CropState state;
+
   int width = 0;
   int height = 0;
   int x = 0;
   int y = 0;
+
   if (std::sscanf(token.c_str(), "crop=%d:%d:%d:%d", &width, &height, &x, &y) == 4) {
     state.enabled = true;
     state.rect = {x, y, width, height};
   }
+
   return state;
 }
 
 std::string mapped_crop_token(const std::string& source_token, const int source_w, const int source_h, const int dest_w, const int dest_h) {
   const CropState mapped = video_filter_state::map_crop_state(crop_state_from_token(source_token), source_w, source_h, dest_w, dest_h);
+
   return mapped.enabled ? video_filter_state::crop_filter(mapped.rect) : std::string();
 }
 
@@ -801,18 +886,23 @@ bool dar_equals(const int num, const int den, const int want_num, const int want
 // Same rounding as Display::update_content_window_layout() for one frame aspect.
 ContentViewport viewport_for_aspect(const WindowSize& window, const float content_aspect) {
   ContentViewport viewport;
+
   const float window_aspect = static_cast<float>(window.w) / static_cast<float>(window.h);
+
   if (window_aspect > content_aspect) {
     viewport.h = window.h;
+
     const int rounded = static_cast<int>(std::round(static_cast<float>(viewport.h) * content_aspect));
     viewport.w = rounded < 1 ? 1 : rounded;
     viewport.x = (window.w - viewport.w) / 2;
   } else {
     viewport.w = window.w;
+
     const int rounded = static_cast<int>(std::round(static_cast<float>(viewport.w) / content_aspect));
     viewport.h = rounded < 1 ? 1 : rounded;
     viewport.y = (window.h - viewport.h) / 2;
   }
+
   return viewport;
 }
 
@@ -821,17 +911,29 @@ std::string crop_token(const std::string& filters) {
   if (start == std::string::npos) {
     return std::string();
   }
+
   size_t end = start;
+
   while (end < filters.size() && filters[end] != ',' && filters[end] != '"') {
     ++end;
   }
+
   return filters.substr(start, end - start);
 }
 
 void print_filter_dumps(const std::vector<FilterDump>& dumps) {
   for (size_t i = 0; i < dumps.size(); ++i) {
-    std::printf("crop-copy dump %zu: swapped=%s right=%s visual_left=%s visual_right=%s left=\"%s\" right_filters=\"%s\" crop_left=%s crop_right=%s\n", i, dumps[i].swapped.c_str(), dumps[i].right_id.c_str(), dumps[i].visual_left.c_str(),
-                dumps[i].visual_right.c_str(), dumps[i].left.c_str(), dumps[i].right.c_str(), crop_token(dumps[i].left).c_str(), crop_token(dumps[i].right).empty() ? "(none)" : crop_token(dumps[i].right).c_str());
+    std::printf(
+        "crop-copy dump %zu: swapped=%s right=%s visual_left=%s visual_right=%s left=\"%s\" right_filters=\"%s\" crop_left=%s crop_right=%s\n",
+        i,
+        dumps[i].swapped.c_str(),
+        dumps[i].right_id.c_str(),
+        dumps[i].visual_left.c_str(),
+        dumps[i].visual_right.c_str(),
+        dumps[i].left.c_str(),
+        dumps[i].right.c_str(),
+        crop_token(dumps[i].left).c_str(),
+        crop_token(dumps[i].right).empty() ? "(none)" : crop_token(dumps[i].right).c_str());
   }
 }
 
@@ -842,7 +944,9 @@ bool crop_copy_checkpoint_display_state(const FilterDump& dump, const std::strin
 bool wait_for_crop_copy_post_ctrl_r_clear_state() {
   if (g_integration_stdout_capture == nullptr || g_official_display_dump_indices == nullptr || g_official_display_dump_indices->empty()) {
     g_crop_copy_checkpoint.failed.store(true);
+
     std::lock_guard<std::mutex> lock(g_crop_copy_checkpoint.message_mutex);
+
     g_crop_copy_checkpoint.message = "undo+Ctrl+R checkpoint missing stdout capture or crop A reference dump";
     return false;
   }
@@ -850,16 +954,23 @@ bool wait_for_crop_copy_post_ctrl_r_clear_state() {
   const std::string output = g_integration_stdout_capture->snapshot();
   const std::vector<FilterDump> all_dumps = parse_display_filters(output);
   const size_t crop_a_dump_index = g_official_display_dump_indices->front();
+
   if (crop_a_dump_index >= all_dumps.size()) {
     g_crop_copy_checkpoint.failed.store(true);
+
     std::lock_guard<std::mutex> lock(g_crop_copy_checkpoint.message_mutex);
+
     g_crop_copy_checkpoint.message = "undo+Ctrl+R checkpoint could not read crop A from official dump 0";
     return false;
   }
+
   const std::string crop_a_token = crop_token(all_dumps[crop_a_dump_index].left);
+
   if (crop_a_token.empty()) {
     g_crop_copy_checkpoint.failed.store(true);
+
     std::lock_guard<std::mutex> lock(g_crop_copy_checkpoint.message_mutex);
+
     g_crop_copy_checkpoint.message = "undo+Ctrl+R checkpoint crop A token missing from official dump 0";
     return false;
   }
@@ -884,6 +995,7 @@ bool wait_for_crop_copy_post_ctrl_r_clear_state() {
     const FilterDump& probe_dump = dumps[new_line_index];
     last_new_line_dump = probe_dump;
     saw_new_line = true;
+
     if (crop_copy_checkpoint_display_state(probe_dump, crop_a_token)) {
       return true;
     }
@@ -891,14 +1003,18 @@ bool wait_for_crop_copy_post_ctrl_r_clear_state() {
 
   std::ostringstream message;
   message << "timed out waiting for observable Shift+X state after undo+Ctrl+R (expected swapped=false right=2 left=" << crop_a_token << " right cleared)";
+
   if (saw_new_line) {
     message << "; last probe left crop=" << (crop_token(last_new_line_dump.left).empty() ? "(none)" : crop_token(last_new_line_dump.left))
             << " right crop=" << (crop_token(last_new_line_dump.right).empty() ? "(none)" : crop_token(last_new_line_dump.right)) << " swapped=" << last_new_line_dump.swapped << " right=" << last_new_line_dump.right_id;
   } else {
     message << "; Shift+X probes did not produce any new Display state lines";
   }
+
   g_crop_copy_checkpoint.failed.store(true);
+
   std::lock_guard<std::mutex> lock(g_crop_copy_checkpoint.message_mutex);
+
   g_crop_copy_checkpoint.message = message.str();
   return false;
 }
@@ -908,9 +1024,11 @@ bool parse_hhmmss(const std::string& text, double* seconds) {
   int minutes = 0;
   int secs = 0;
   int millis = 0;
+
   if (std::sscanf(text.c_str(), "%d:%d:%d.%d", &hours, &minutes, &secs, &millis) != 4) {
     return false;
   }
+
   *seconds = static_cast<double>(hours * 3600 + minutes * 60 + secs) + static_cast<double>(millis) / 1000.0;
   return true;
 }
@@ -932,6 +1050,7 @@ std::string resolve_path(const std::string& path) {
     throw std::runtime_error("cannot resolve path: " + path);
   }
 #endif
+
   return resolved;
 }
 
@@ -946,9 +1065,11 @@ struct DumpDirectory {
     if (getcwd(cwd, sizeof(cwd)) == nullptr) {
       throw std::runtime_error("getcwd failed");
     }
+
     previous = cwd;
 
     const char* tmp = std::getenv("TMPDIR");
+
     if (tmp == nullptr || tmp[0] == '\0') {
       tmp = std::getenv("TEMP");
     }
@@ -959,10 +1080,13 @@ struct DumpDirectory {
     std::string tmpl = std::string(tmp) + "/" + prefix + "XXXXXX";
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
+
     if (mkdtemp(buf.data()) == nullptr) {
       throw std::runtime_error("mkdtemp failed");
     }
+
     path = buf.data();
+
     if (::chdir(path.c_str()) != 0) {
       throw std::runtime_error("chdir to dump directory failed");
     }
@@ -972,9 +1096,11 @@ struct DumpDirectory {
     for (const std::string& name : filenames) {
       unlink((path + "/" + name).c_str());
     }
+
     if (::chdir(previous.c_str()) != 0) {
       std::fprintf(stderr, "warning: failed to restore working directory to %s\n", previous.c_str());
     }
+
     rmdir(path.c_str());
   }
 };
@@ -989,31 +1115,44 @@ struct SeekSyncAction {
 };
 
 const SeekSyncAction seek_sync_actions[] = {
-    {"00:00:06.680", 6.68, 1}, {"00:00:02.440", 2.44, -1}, {"00:00:07.520", 7.52, 1}, {"00:00:01.120", 1.12, -1},
-    {nullptr, 0, 1, SDLK_RIGHT, SDL_SCANCODE_RIGHT}, {nullptr, 0, 1, SDLK_RIGHT, SDL_SCANCODE_RIGHT}, {nullptr, 0, -1, SDLK_LEFT, SDL_SCANCODE_LEFT},
+    {"00:00:06.680", 6.68, 1},
+    {"00:00:02.440", 2.44, -1},
+    {"00:00:07.520", 7.52, 1},
+    {"00:00:01.120", 1.12, -1},
+    {nullptr, 0, 1, SDLK_RIGHT, SDL_SCANCODE_RIGHT},
+    {nullptr, 0, 1, SDLK_RIGHT, SDL_SCANCODE_RIGHT},
+    {nullptr, 0, -1, SDLK_LEFT, SDL_SCANCODE_LEFT},
     // Step off the keyframe. A failed seek must preserve both this picture
     // and the position of the next one, even across different GOP lengths.
-    {nullptr, 0, 1, SDLK_D, SDL_SCANCODE_D}, {nullptr, 0, 0, SDLK_PAGEUP, SDL_SCANCODE_PAGEUP}, {nullptr, 0, 1, SDLK_D, SDL_SCANCODE_D}};
+    {nullptr, 0, 1, SDLK_D, SDL_SCANCODE_D},
+    {nullptr, 0, 0, SDLK_PAGEUP, SDL_SCANCODE_PAGEUP},
+    {nullptr, 0, 1, SDLK_D, SDL_SCANCODE_D},
+};
 constexpr size_t seek_sync_count = sizeof(seek_sync_actions) / sizeof(seek_sync_actions[0]);
 
 std::string fixture_stem(const std::string& path) {
   const std::string name = path.substr(path.find_last_of("/\\") + 1);
+
   return name.substr(0, name.find_last_of('.'));
 }
 
 std::vector<std::string> seek_sync_dump_files(const std::vector<std::string>& files) {
   const std::string left = fixture_stem(files.at(0));
   const std::string right = fixture_stem(files.at(1));
+
   if (left == right) {
     throw std::runtime_error("seek-sync requires distinct fixture basenames");
   }
+
   std::vector<std::string> names;
+
   for (size_t i = 1; i <= seek_sync_count; ++i) {
     const std::string suffix = string_sprintf("_%04d.png", static_cast<int>(i));
     names.push_back(left + suffix);
     names.push_back(right + suffix);
     names.push_back(left + "_" + right + "_osd" + suffix);
   }
+
   return names;
 }
 
@@ -1022,38 +1161,48 @@ std::vector<std::string> seek_sync_dump_files(const std::vector<std::string>& fi
 int read_seek_sync_marker(const std::string& filename) {
   Demuxer demuxer(Side::Left(), "", filename, nullptr, nullptr);
   VideoDecoder decoder(Side::Left(), "", "", demuxer.video_codec_parameters(), UNSET_PEAK_LUMINANCE, nullptr, nullptr);
+
   AVPacketUniquePtr packet(av_packet_alloc(), [](AVPacket* p) { av_packet_free(&p); });
   AVFrameUniquePtr frame(av_frame_alloc(), [](AVFrame* f) { av_frame_free(&f); });
+
   if (!packet || !frame || !demuxer(*packet) || !decoder.send(packet.get()) || !decoder.receive(frame.get(), &demuxer)) {
     throw std::runtime_error("cannot decode seek-sync snapshot " + filename);
   }
+
   if (frame->format != AV_PIX_FMT_RGB24 || frame->width != 128 || frame->height != 96) {
     throw std::runtime_error("unexpected seek-sync snapshot format " + filename);
   }
+
   int number = 0;
+
   for (int bit = 0; bit < 8; ++bit) {
     if (frame->data[0][frame->height / 2 * frame->linesize[0] + 3 * (bit * 16 + 8)] > 128) {
       number |= 1 << bit;
     }
   }
+
   return number;
 }
 
 void print_pts_sequence(const char* label, const std::vector<double>& times) {
   std::fprintf(stderr, "%s", label);
+
   for (size_t i = 0; i < times.size(); ++i) {
     std::fprintf(stderr, "%s%.3f", i == 0 ? "" : " ", times[i]);
   }
+
   std::fprintf(stderr, "\n");
 }
 
 std::vector<double> unique_pts(const std::vector<double>& times) {
   std::vector<double> out;
+
   for (const double t : times) {
     if (out.empty() || std::fabs(t - out.back()) > 0.015) {
       out.push_back(t);
     }
   }
+
   return out;
 }
 
@@ -1077,31 +1226,39 @@ bool path_contains_basename(const std::string& path, const char* basename) {
 std::vector<double> dedupe_sorted_union_lattice(std::vector<double> keys) {
   std::sort(keys.begin(), keys.end());
   std::vector<double> out;
+
   for (const double key : keys) {
     if (key < -0.001) {
       continue;
     }
+
     if (out.empty() || key - out.back() > kUnionLatticeDedupS) {
       out.push_back(key);
     }
   }
+
   return out;
 }
 
 std::vector<double> synthetic_union_lattice_dense_left_sparse_right(const double shift_s) {
   std::vector<double> keys;
+
   for (int n = 0; n <= 10; ++n) {
     keys.push_back(static_cast<double>(n) * kUnion48DenseKeyframeStep);
   }
+
   keys.push_back(kUnion48SparseKeyframe - shift_s);
+
   return dedupe_sorted_union_lattice(std::move(keys));
 }
 
 std::vector<double> synthetic_union_lattice_sparse_left_dense_right(const double shift_s) {
   std::vector<double> keys = {0.0, kUnion48SparseKeyframe};
+
   for (int n = 0; n <= 10; ++n) {
     keys.push_back(static_cast<double>(n) * kUnion48DenseKeyframeStep - shift_s);
   }
+
   return dedupe_sorted_union_lattice(std::move(keys));
 }
 
@@ -1112,6 +1269,7 @@ bool union_lattice_forward_successor(const std::vector<double>& lattice, const d
       return true;
     }
   }
+
   return false;
 }
 
@@ -1121,9 +1279,11 @@ bool near_union_lattice(const double observed, const double expected) {
 
 void print_pts_stdout(const char* label, const std::vector<double>& times) {
   std::printf("%s", label);
+
   for (size_t i = 0; i < times.size(); ++i) {
     std::printf("%s%.3f", i == 0 ? "" : " ", times[i]);
   }
+
   std::printf("\n");
 }
 
@@ -1131,15 +1291,19 @@ std::vector<double> parse_timestamp_prefixes(const std::string& output, const ch
   std::vector<double> times;
   const std::string needle(prefix);
   size_t pos = 0;
+
   while ((pos = output.find(needle, pos)) != std::string::npos) {
     pos += needle.size();
+
     const size_t end = output.find_first_of("\r\n", pos);
     const std::string token = output.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
     double seconds = 0.0;
+
     if (parse_hhmmss(token, &seconds)) {
       times.push_back(seconds);
     }
   }
+
   return times;
 }
 
@@ -1152,15 +1316,29 @@ std::vector<double> copied_positions(const std::string& output) {
 bool append_verified_union_landings(std::vector<double>& times, const std::vector<playback_keyframe::KeyframeNavigationLandingObservation>& landings) {
   for (size_t i = 0; i < landings.size(); ++i) {
     const auto& landing = landings[i];
+
     if (landing.verification_status != playback_keyframe::KeyframeNavigationStatus::None || !landing.actual_owner_demuxer_valid || !landing.actual_comparison_timeline_valid ||
         std::fabs(landing.actual_comparison_timeline_seconds - landing.requested_comparison_timeline_seconds) > kUnionTol) {
-      std::fprintf(stderr, "FAIL union-time-shift landing %zu owner=%s right=%zu status=%d owner_demuxer=%.3f expected=%.3f comparison=%.3f expected=%.3f valid=%d/%d\n", i, landing.candidate_owner == SideType::Left ? "left" : "right",
-                   landing.active_right_index, static_cast<int>(landing.verification_status), landing.actual_owner_demuxer_seconds, landing.requested_owner_demuxer_seconds, landing.actual_comparison_timeline_seconds,
-                   landing.requested_comparison_timeline_seconds, landing.actual_owner_demuxer_valid, landing.actual_comparison_timeline_valid);
+      std::fprintf(
+          stderr,
+          "FAIL union-time-shift landing %zu owner=%s right=%zu status=%d owner_demuxer=%.3f expected=%.3f comparison=%.3f expected=%.3f valid=%d/%d\n",
+          i,
+          landing.candidate_owner == SideType::Left ? "left" : "right",
+          landing.active_right_index,
+          static_cast<int>(landing.verification_status),
+          landing.actual_owner_demuxer_seconds,
+          landing.requested_owner_demuxer_seconds,
+          landing.actual_comparison_timeline_seconds,
+          landing.requested_comparison_timeline_seconds,
+          landing.actual_owner_demuxer_valid,
+          landing.actual_comparison_timeline_valid);
+
       return false;
     }
+
     times.push_back(landing.actual_comparison_timeline_seconds);
   }
+
   return true;
 }
 
@@ -1174,18 +1352,23 @@ void push_relative_seek(const int direction) {
 
 void print_stress_failure(const Scenario scenario, const char* message, const std::vector<double>& times, const double expected_storm) {
   std::fprintf(stderr, "FAIL %s iteration=%s events_pushed=%d watchdog=%s", scenario_name(scenario), stress_iteration_label(), events_pushed.load(), watchdog_fired.load() ? "fired" : "idle");
+
   if (times.size() > 0) {
     std::fprintf(stderr, " T0=%.3f", times[0]);
   }
+
   if (times.size() > 1) {
     std::fprintf(stderr, " T1=%.3f storm=%.3f expected_storm=%.3f", times[1], times[1] - times[0], expected_storm);
   }
+
   if (times.size() > 2) {
     std::fprintf(stderr, " T2=%.3f T2-T1=%.3f", times[2], times[2] - times[1]);
   }
+
   if (!times.empty()) {
     std::fprintf(stderr, " last_pts=%.3f", times.back());
   }
+
   std::fprintf(stderr, " %s\n", message);
 }
 
@@ -1196,22 +1379,25 @@ bool set_test_clipboard(const char* text) {
     const char* text;
     bool success;
   } request{text, false};
+
   const auto write = [](void* data) {
     auto& request = *static_cast<Request*>(data);
     request.success = SDL_SetClipboardText(request.text);
+
     if (!request.success) {
       std::fprintf(stderr, "FAIL setting clipboard text: %s\n", SDL_GetError());
     }
   };
+
   if (!SDL_RunOnMainThread(write, &request, true)) {
     std::fprintf(stderr, "FAIL scheduling clipboard write: %s\n", SDL_GetError());
     return false;
   }
+
   return request.success;
 }
 
-void run_event_script(const Scenario scenario, const Uint32 existing_window_id, std::atomic<bool>& finished, const IntegrationStdoutCapture& capture, const std::vector<std::string>& seek_sync_files,
-                      SyncPlaybackTiming& timing) {
+void run_event_script(const Scenario scenario, const Uint32 existing_window_id, std::atomic<bool>& finished, const IntegrationStdoutCapture& capture, const std::vector<std::string>& seek_sync_files, SyncPlaybackTiming& timing) {
   // The main thread writes the clipboard before logging the copied position.
   // Observe that write before the helper replaces the clipboard for a paste.
   const auto wait_for_copy = [&](size_t count) {
@@ -1219,15 +1405,20 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       if (copied_positions(capture.snapshot()).size() >= count) {
         return true;
       }
+
       sleep_ms(50);
     }
+
     return false;
   };
+
   const int watchdog_ticks = watchdog_ticks_for(scenario);
+
   std::thread watchdog([scenario, watchdog_ticks, &finished]() {
     for (int i = 0; i < watchdog_ticks && !finished.load(); ++i) {
       sleep_ms(100);
     }
+
     if (!finished.load()) {
       watchdog_fired.store(true);
       std::fprintf(stderr, "watchdog: pushing SDL_QUIT after %ds deadline (%s iteration=%s)\n", watchdog_ticks / 10, scenario_name(scenario), stress_iteration_label());
@@ -1240,78 +1431,114 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   sleep_ms(1000);
 
   const bool qualify = scenario == Scenario::MetricWindow;
+
   if (qualify || scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual || scenario == Scenario::SimpleVqa) {
     auto browse = [](int offset) {
       for (int i = 0; i < std::abs(offset); ++i) {
-        if (offset > 0) push_keydown(SDLK_A, SDL_SCANCODE_A, 0);
-        else push_keydown(SDLK_D, SDL_SCANCODE_D, 0);
+        if (offset > 0) {
+          push_keydown(SDLK_A, SDL_SCANCODE_A, 0);
+        } else {
+          push_keydown(SDLK_D, SDL_SCANCODE_D, 0);
+        }
       }
+
       sleep_ms(150);
     };
+
     const bool live = std::getenv("PIXVQA_TEST_LIVE") != nullptr;
+
     const auto wait_for = [&](const char* text, size_t since = 0) {
       for (int i = 0; i < watchdog_ticks * 5 && !finished.load() && !watchdog_fired.load(); ++i) {
         const auto output = capture.snapshot();
-        if (output.find(text, since) != std::string::npos) return;
+        if (output.find(text, since) != std::string::npos) {
+          return;
+        }
+
         if (qualify && !live && output.find("Capture paused") != std::string::npos) {
           std::fprintf(stderr, "FAIL capture needs frames outside the test buffer\n");
           push_quit();
           return;
         }
+
         sleep_ms(20);
       }
     };
+
     if (qualify || scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual || scenario == Scenario::SimpleVqa) {
       // Freeze the loop on its oldest frame. Both requests must see
       // the same window and M must use a separate flush for VMAF.
       const bool simple = scenario == Scenario::SimpleVqa;
       const int frames = qualify ? metric_window_size() : simple ? 64 : 6;
+
       sleep_ms(qualify ? 2500 + 45 * frames : simple ? 4500 : vmaf_uhd() ? 4000 : 1500);
       push_keydown(SDLK_COMMA, SDL_SCANCODE_COMMA, 0);
       sleep_ms(120);
+
       push_keydown(SDLK_COMMA, SDL_SCANCODE_COMMA, 0);
       sleep_ms(120);
       browse(frames + 2);
+
       auto start = SDL_GetTicks();
+
       const auto elapsed = [&](const char* mode) {
         const auto now = SDL_GetTicks();
-        if (qualify) std::fprintf(stderr, "metrics-window %s %" PRIu64 " ms\n", mode, static_cast<uint64_t>(now - start));
+
+        if (qualify) {
+          std::fprintf(stderr, "metrics-window %s %" PRIu64 " ms\n", mode, static_cast<uint64_t>(now - start));
+        }
+
         start = now;
       };
+
       if (!simple) {
         push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
         wait_for("PixVQA #1 ");
+
         elapsed("frame");
       }
+
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_CTRL);
       wait_for(simple ? "PixVQA #1 " : "PixVQA #2 ");
+
       elapsed("buffer");
+
       const bool restart = qualify && std::getenv("PIXVQA_TEST_RESTART");
+
       if (restart) {
         // Interrupt a partial capture by swapping sides, then restore them.
         // The next capture must contain only the new request's samples.
         push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
         wait_for("Capture paused");
+
         push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
         wait_for("Capture cancelled. The comparison changed.");
         sleep_ms(500);
+
         push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
         sleep_ms(300);
+
         start = SDL_GetTicks();
       }
+
       const auto since = capture.snapshot().size();
+
 #ifdef TEST_WRAP_SEEK
       time_presentations.store(qualify);
 #endif
+
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
+
       if ((qualify || scenario == Scenario::HdrPerceptual) && live) {
         wait_for("Capture paused", since);
         push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
       }
+
       wait_for(simple ? "PixVQA #2 " : restart ? "PixVQA #4 " : "PixVQA #3 ");
+
 #ifdef TEST_WRAP_SEEK
       time_presentations.store(false);
 #endif
+
       elapsed("capture");
     } else {
       // Stream from the oldest displayed position. Already buffered
@@ -1319,22 +1546,28 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
       sleep_ms(100);
       browse(60);
+
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
       wait_for("Capture paused");
+
       push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
       wait_for("PixVQA #1 ");
       sleep_ms(350);
+
       push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
       sleep_ms(100);
+
       // Ctrl+M must include frames newer than this cursor and preserve
       // order even if we swap immediately afterwards.
       browse(60);
       browse(-16);
+
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_CTRL);
       sleep_ms(100);
       push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
       wait_for("PixVQA #2 ");
       sleep_ms(120);
+
       // The remaining 34 pairs can only yield partial coverage.
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0, SDL_KMOD_ALT);
       wait_for("PixVQA #3 ");
@@ -1342,21 +1575,32 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   } else if (scenario == Scenario::FrameMetrics || scenario == Scenario::HdrFrameMetrics) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(100);
+
     const auto wait_for = [&](const char* text) {
       const int polls = scenario == Scenario::HdrFrameMetrics && std::getenv("PIXVQA_TEST_CVQA") ? 5250 : 150;
+
       for (int i = 0; i < polls && !finished.load(); ++i) {
-        if (capture.snapshot().find(text) != std::string::npos) break;
+        if (capture.snapshot().find(text) != std::string::npos) {
+          break;
+        }
+
         sleep_ms(20);
       }
     };
+
     push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
     wait_for(scenario == Scenario::FrameMetrics ? "Metrics: [" : "PixVQA #1 ");
+
     if (std::getenv("PIXVQA_BIN")) {
-      if (scenario == Scenario::HdrFrameMetrics) push_keydown(SDLK_N, SDL_SCANCODE_N, 0);
+      if (scenario == Scenario::HdrFrameMetrics) {
+        push_keydown(SDLK_N, SDL_SCANCODE_N, 0);
+      }
+
       // Change sides before the delayed worker answers. A result always
       // describes the original request, including while playback is paused.
       push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
       wait_for(scenario == Scenario::FrameMetrics ? "PixVQA: [" : "PixVQA #1 ");
+
       push_keydown(SDLK_M, SDL_SCANCODE_M, 0);
       wait_for(scenario == Scenario::FrameMetrics ? "[swapped] PSNR(" : "PixVQA #2 ");
     }
@@ -1365,17 +1609,21 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     // only consumes events with a non-zero id that matches an open scope.
     // windowID 0 is the case we need to prove is accepted.
     std::fprintf(stderr, "event-injection: first SDL window id=%u; injecting renderer reset followed by Tab with windowID=0\n", existing_window_id);
+
     // Change sampling on both sides of a reset to exercise the recreated texture.
     push_keydown(SDLK_T, SDL_SCANCODE_T, 0);
+
     // Simulate SDL notifying us that GPU textures have been lost. The next
     // input event must still be handled after rebuilding display resources.
     SDL_Event reset_event{};
     reset_event.type = SDL_EVENT_RENDER_DEVICE_RESET;
+
     if (SDL_PushEvent(&reset_event)) {
       events_pushed.fetch_add(1);
     } else {
       std::fprintf(stderr, "FAIL injecting SDL_EVENT_RENDER_DEVICE_RESET: %s\n", SDL_GetError());
     }
+
     sleep_ms(200);
     push_keydown(SDLK_T, SDL_SCANCODE_T, 0);
     push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
@@ -1386,30 +1634,37 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     sleep_ms(150);
     push_copy_timestamp();
     wait_for_copy(1);
+
     push_keydown(SDLK_LEFT, SDL_SCANCODE_LEFT, 0);
     sleep_ms(100);
     push_keydown(SDLK_RIGHT, SDL_SCANCODE_RIGHT, 0);
     sleep_ms(100);
+
     push_keydown(SDLK_A, SDL_SCANCODE_A, 0, SDL_KMOD_SHIFT);
     sleep_ms(100);
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(100);
+
     push_keydown(SDLK_EQUALS, SDL_SCANCODE_EQUALS, 0);
     sleep_ms(100);
+
     interactive_crop(SDLK_B, SDL_SCANCODE_B, 40, 25, 240, 125);
     dump_display_filters();
     push_copy_timestamp();
     wait_for_copy(2);
+
     push_keydown(SDLK_A, SDL_SCANCODE_A, 0);
     sleep_ms(150);
     push_copy_timestamp();
     wait_for_copy(3);
+
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0);
     sleep_ms(150);
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, SDL_KMOD_SHIFT);
     sleep_ms(200);
     push_copy_timestamp();
     wait_for_copy(4);
+
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(450);
     push_copy_timestamp();
@@ -1421,22 +1676,26 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     sleep_ms(400);
     push_copy_timestamp();
     sleep_ms(300);
+
     // RIGHT/LEFT are relative ±1.0s (SDL_KMOD_NONE). begin_input_frame clears
     // seek_from_start, so these are not timeline-from-start seeks.
     push_keydown(SDLK_RIGHT, SDL_SCANCODE_RIGHT, 0);
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(300);
+
     push_keydown(SDLK_LEFT, SDL_SCANCODE_LEFT, 0);
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(300);
+
     // Ordinary forward seeks past EOF: advance near clip end, then one more +1s
     // should fail; demuxers restore and the displayed left PTS stays stable.
     for (int i = 0; i < 3; ++i) {
       push_keydown(SDLK_RIGHT, SDL_SCANCODE_RIGHT, 0);
       sleep_ms(450);
     }
+
     push_copy_timestamp();
     sleep_ms(300);
     push_keydown(SDLK_RIGHT, SDL_SCANCODE_RIGHT, 0);
@@ -1446,16 +1705,20 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   } else if (scenario == Scenario::SeekSync) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(300);
+
     for (size_t i = 0; i < seek_sync_count && !finished.load(); ++i) {
       const auto& action = seek_sync_actions[i];
+
       if (action.timestamp != nullptr) {
         if (!set_test_clipboard(action.timestamp)) {
           break;
         }
+
         push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
       } else {
         push_keydown(action.key, action.scancode, 0, action.key == SDLK_D ? SDL_KMOD_SHIFT : SDL_KMOD_NONE);
       }
+
       // Allow the paused comparison to finish draining and resynchronizing
       // independently encoded GOPs on slower CI runners before sampling.
       sleep_ms(action.key == SDLK_D || action.key == SDLK_PAGEUP ? 750 : 2000);
@@ -1466,13 +1729,16 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       // can sample a different frame during post-seek synchronization.
       const std::string saved = "Saved " + seek_sync_files[3 * i] + ", " + seek_sync_files[3 * i + 1] + " and " + seek_sync_files[3 * i + 2];
       bool observed = false;
+
       for (int tries = 0; tries < 60 && !finished.load(); ++tries) {
         if (capture.snapshot().find(saved) != std::string::npos) {
           observed = true;
           break;
         }
+
         sleep_ms(50);
       }
+
       if (!observed) {
         std::fprintf(stderr, "FAIL seek-sync checkpoint %zu did not export frames\n", i + 1);
         break;
@@ -1481,6 +1747,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       // Wait for the export's refresh, then request and observe the copied
       // timestamp before issuing the next seek or overwriting the clipboard.
       push_copy_timestamp();
+
       if (!wait_for_copy(i + 1)) {
         std::fprintf(stderr, "FAIL seek-sync checkpoint %zu did not copy timestamp\n", i + 1);
         break;
@@ -1489,14 +1756,18 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   } else if (scenario == Scenario::ClipboardSeek) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(300);
+
     size_t copies = 0;
+
     for (const char* timestamp : {"00:00:05.208", "00:00:05.208333", "0"}) {
       if (!set_test_clipboard(timestamp)) {
         break;
       }
+
       push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
       sleep_ms(1200);
       push_copy_timestamp();
+
       if (!wait_for_copy(++copies)) {
         std::fprintf(stderr, "FAIL clipboard seek did not copy timestamp %zu\n", copies);
         break;
@@ -1508,6 +1779,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       push_relative_seek(1);
       sleep_ms(600);
     }
+
     // The startup case already sought past EOF before either still was displayed.
     push_keydown(SDLK_F, SDL_SCANCODE_F, 0);
     sleep_ms(500);
@@ -1520,14 +1792,18 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   } else if (scenario == Scenario::MixedRateKeyframes || scenario == Scenario::ShiftAcrossTab) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(200);
+
     const auto paste = [](const char* timestamp) {
       if (set_test_clipboard(timestamp)) {
         push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
       }
+
       sleep_ms(500);
     };
+
     if (scenario == Scenario::MixedRateKeyframes) {
       paste("0.96");
+
       for (int i = 0; i < 3; ++i) {
         push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
         sleep_ms(500);
@@ -1536,12 +1812,14 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       paste("1.0");
       push_keydown(SDLK_EQUALS, SDL_SCANCODE_EQUALS, 0);
       sleep_ms(500);
+
       push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
       sleep_ms(200);
       paste("1.0");
       toggle_swap();
       push_copy_timestamp();
       wait_for_copy(1);
+
       push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
       sleep_ms(200);
       push_copy_timestamp();
@@ -1556,17 +1834,21 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
     std::this_thread::sleep_until(timing.started + std::chrono::seconds(2));
     timing.pause_requested = SyncPlaybackTiming::Clock::now();
+
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     push_copy_timestamp();
     sleep_ms(200);
+
     SDL_Event click{};
     click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     click.button.button = SDL_BUTTON_LEFT;
     click.button.x = 0;
+
     SDL_PushEvent(&click);
     sleep_ms(600);
     push_copy_timestamp();
     sleep_ms(100);
+
     const auto copy_both_rights = []() {
       toggle_swap();
       push_copy_timestamp();
@@ -1575,31 +1857,39 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       push_copy_timestamp();
       sleep_ms(200);
     };
+
     if (scenario == Scenario::QuantizedSync) {
       // Check the landing before stepping can hide a one-frame mismatch.
       copy_both_rights();
       toggle_swap();
     }
+
     for (int i = 0; i < 5; ++i) {
       push_keydown(SDLK_D, SDL_SCANCODE_D, 0, SDL_KMOD_SHIFT);
     }
+
     sleep_ms(500);
     push_copy_timestamp();
     copy_both_rights();
   } else if (scenario == Scenario::TimeShiftSync) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(200);
+
     if (set_test_clipboard("1.2")) {
       push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
     }
+
     sleep_ms(600);
     push_copy_timestamp();
+
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, SDL_KMOD_SHIFT);
     sleep_ms(400);
     push_copy_timestamp();
+
     push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
     sleep_ms(200);
     push_copy_timestamp();
+
     push_keydown(SDLK_S, SDL_SCANCODE_S, 0);
     push_keydown(SDLK_PAGEUP, SDL_SCANCODE_PAGEUP, 0);
     sleep_ms(600);
@@ -1612,6 +1902,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   } else if (scenario == Scenario::UnequalDurationLoop) {
     // The short clip is already over and the 50-picture buffer never fills.
     sleep_ms(400);
+
     for (int i = 0; i < 4; ++i) {
       push_copy_timestamp();
       sleep_ms(150);
@@ -1624,11 +1915,13 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     sleep_ms(300);
     push_copy_timestamp();
     sleep_ms(200);
+
     // Shift only — do not combine with the clipboard modifier.
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, SDL_KMOD_SHIFT);
     sleep_ms(500);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_A, SDL_SCANCODE_A, 0, SDL_KMOD_SHIFT);
     sleep_ms(700);
     push_copy_timestamp();
@@ -1636,6 +1929,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   } else if (scenario == Scenario::StartupForwardSeek) {
     push_copy_timestamp();
     wait_for_copy(1);
+
     toggle_swap();
     push_copy_timestamp();
     wait_for_copy(2);
@@ -1643,10 +1937,12 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     // The initial seek was queued before playback started.
     push_copy_timestamp();
     wait_for_copy(1);
+
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, SDL_KMOD_SHIFT);
     sleep_ms(300);
     push_copy_timestamp();
     wait_for_copy(2);
+
     push_keydown(SDLK_A, SDL_SCANCODE_A, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(600);
     push_copy_timestamp();
@@ -1658,34 +1954,42 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(900);
     push_copy_timestamp();
     sleep_ms(200);
+
     // No next keyframe at the end of the two-keyframe fixture.
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(900);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_A, SDL_SCANCODE_A, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(900);
     push_copy_timestamp();
     sleep_ms(200);
+
     // No previous keyframe at the beginning either.
     push_keydown(SDLK_A, SDL_SCANCODE_A, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(900);
     push_copy_timestamp();
     sleep_ms(200);
+
     // Seek to the final keyframe, play into its GOP, then request a next
     // keyframe that does not exist. Rejected navigation must not rewind.
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(900);
+
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(1000);
+
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(300);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(900);
     push_copy_timestamp();
@@ -1697,10 +2001,12 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     sleep_ms(300);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_A, SDL_SCANCODE_A, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(700);
     push_copy_timestamp();
@@ -1712,14 +2018,17 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_A, SDL_SCANCODE_A, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(700);
     push_copy_timestamp();
@@ -1731,14 +2040,17 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(200);
+
     push_keydown(SDLK_A, SDL_SCANCODE_A, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
     sleep_ms(700);
     push_copy_timestamp();
@@ -1746,30 +2058,40 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   } else if (scenario == Scenario::KeyframeNavigationUnionTimeShift) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(300);
+
     const char* frame_shift = std::getenv("KEYFRAME_NAV_FRAME_SHIFT");
+
     if (frame_shift != nullptr && frame_shift[0] != '\0') {
       const int presses = std::max(1, std::atoi(frame_shift));
+
       for (int i = 0; i < presses; ++i) {
         push_keydown(SDLK_EQUALS, SDL_SCANCODE_EQUALS, 0, SDL_KMOD_CTRL);
         sleep_ms(500);
       }
+
       sleep_ms(400);
     }
+
     const char* warmup_env = std::getenv("KEYFRAME_NAV_WARMUP_D");
     const int warmup_d = (warmup_env != nullptr && warmup_env[0] != '\0') ? std::max(0, std::atoi(warmup_env)) : 0;
+
     for (int i = 0; i < warmup_d; ++i) {
       push_keydown(SDLK_D, SDL_SCANCODE_D, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
       sleep_ms(900);
     }
+
     sleep_ms(300);
     push_copy_timestamp();
     sleep_ms(200);
+
     const char* steps_env = std::getenv("KEYFRAME_NAV_STEPS");
     const int step_count = (steps_env != nullptr && steps_env[0] != '\0') ? std::max(1, std::atoi(steps_env)) : 3;
     const char* backward_env = std::getenv("KEYFRAME_NAV_BACKWARD");
+
     const bool backward = backward_env != nullptr && backward_env[0] == '1';
     const SDL_Keycode key = backward ? SDLK_A : SDLK_D;
     const SDL_Scancode scan = backward ? SDL_SCANCODE_A : SDL_SCANCODE_D;
+
     for (int i = 0; i < step_count; ++i) {
       push_keydown(key, scan, 0, static_cast<SDL_Keymod>(SDL_KMOD_CTRL | SDL_KMOD_SHIFT));
       sleep_ms(2000);
@@ -1782,17 +2104,21 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     // ordinary playback-speed control (6 presses per octave).
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(300);
+
     for (int i = 0; i < 24; ++i) {
       push_keydown(SDLK_J, SDL_SCANCODE_J, 0);
     }
+
     sleep_ms(200);
     push_copy_timestamp();
     sleep_ms(200);
+
     if (scenario == Scenario::BufferForwardOnly) {
       push_keydown(SDLK_PERIOD, SDL_SCANCODE_PERIOD, 0);
     } else {
       push_keydown(SDLK_COMMA, SDL_SCANCODE_COMMA, 0);
     }
+
     // Period/comma pauses decode and starts timer-driven offset updates.
     // The first step is armed on that same iteration after refresh.
     // 1/16x makes each step ~640 ms; copy every 200 ms and collapse
@@ -1801,6 +2127,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       sleep_ms(200);
       push_copy_timestamp();
     }
+
     sleep_ms(200);
   } else if (scenario == Scenario::SeekBurstForward || scenario == Scenario::SeekBurstMixed) {
     // Pause so clipboard copies are a stable playhead and the post-storm
@@ -1815,24 +2142,30 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
       for (int i = 0; i < 5; ++i) {
         push_relative_seek(1);
       }
+
       // Faster-than-service burst. Drain/seek is tens of ms; 10 ms spacing
       // lets later events queue while the first transaction is still running.
       for (int i = 0; i < 5; ++i) {
         push_relative_seek(1);
         sleep_ms(10);
       }
+
       sleep_ms(1200);
     } else {
       // Move well into the 20 s clip before LEFT events so we stay off 0.
       for (int i = 0; i < 5; ++i) {
         push_relative_seek(1);
       }
+
       sleep_ms(800);
+
       const int mixed[] = {1, 1, 1, 1, 1, -1, -1, -1, 1, 1, 1, 1, -1, -1};
+
       for (const int direction : mixed) {
         push_relative_seek(direction);
         sleep_ms(10);
       }
+
       sleep_ms(2000);
     }
 
@@ -1891,6 +2224,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     toggle_swap();
     copy_visual_left_crop_to_others();
     dump_display_filters();
+
     select_right_video(0);
     dump_display_filters();
     select_right_video(2);
@@ -1903,6 +2237,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     dump_display_filters();
     select_right_video(2);
     dump_display_filters();
+
     toggle_swap();
 
     // 3. Ctrl+Shift+R normal (current right -> logical left) then swapped
@@ -1912,6 +2247,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     dump_display_filters();
     select_right_video(0);
     dump_display_filters();
+
     undo_last_crop();
     select_right_video(1);
     dump_display_filters();
@@ -1920,6 +2256,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     toggle_swap();
     copy_visual_right_crop_to_left();
     dump_display_filters();
+
     undo_last_crop();
     dump_display_filters();
     toggle_swap();
@@ -1931,6 +2268,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     dump_display_filters();
     select_right_video(2);
     dump_display_filters();
+
     undo_last_crop();
     dump_display_filters();
     select_right_video(1);
@@ -1941,12 +2279,15 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     dump_display_filters();
     undo_last_crop();
     clear_visual_right_crop();
+
     if (!wait_for_crop_copy_post_ctrl_r_clear_state()) {
       push_quit();
       finished.store(true);
       watchdog.join();
+
       return;
     }
+
     dump_display_filters();
     select_right_video(0);
     dump_display_filters();
@@ -1959,20 +2300,24 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     dump_display_filters();
     select_right_video(0);
     dump_display_filters();
+
     undo_last_crop();
     select_right_video(1);
     clear_visual_right_crop();
     dump_display_filters();
+
     undo_last_crop();
     dump_display_filters();
     toggle_swap();
   } else if (scenario == Scenario::VfrLoop) {
     // Sample after the first wrap, well beyond the initial long hold.
     sleep_ms(1600);
+
     for (int i = 0; i < 36; ++i) {
       push_copy_timestamp();
       sleep_ms(50);
     }
+
 #ifdef TEST_WRAP_SEEK
   } else if (captures_pictures(scenario)) {
     // Give instrumented builds time to present the sample in order.
@@ -1985,16 +2330,20 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
   } else if (scenario == Scenario::FailedUndo || scenario == Scenario::FailedRestore) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(200);
+
     interactive_crop(SDLK_B, SDL_SCANCODE_B, 40, 25, 240, 125);
     dump_display_filters();
     push_copy_timestamp();
     wait_for_copy(1);
+
     fail_seek.store(true);
     undo_last_crop();
+
     if (!finished.load()) {
       dump_display_filters();
       push_copy_timestamp();
       wait_for_copy(2);
+
       push_keydown(SDLK_D, SDL_SCANCODE_D, 0, SDL_KMOD_SHIFT);
       sleep_ms(300);
       push_copy_timestamp();
@@ -2013,12 +2362,15 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     dump_display_filters();
     interactive_crop(SDLK_B, SDL_SCANCODE_B, x0, y0, x1, y1);
     dump_display_filters();
+
     interactive_crop(SDLK_L, SDL_SCANCODE_L, x0, y0, x1, y1);
     dump_display_filters();
     undo_last_crop();
     dump_display_filters();
+
     interactive_crop(SDLK_R, SDL_SCANCODE_R, x0, y0, x1, y1);
     dump_display_filters();
+
     toggle_swap();
     interactive_crop(SDLK_L, SDL_SCANCODE_L, x0, y0, x1, y1);
     dump_display_filters();
@@ -2047,6 +2399,7 @@ VideoCompareConfig make_config(const std::vector<std::string>& files) {
     right.side = Side::Right(i - 1);
     right.side_description = "Right";
     right.file_name = files[i];
+
     config.right_videos.push_back(right);
   }
 
@@ -2057,10 +2410,12 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   std::vector<std::string> resolved = files;
   std::unique_ptr<DumpDirectory> dump_directory;
   std::vector<std::string> seek_sync_files;
+
   if (scenario == Scenario::StillSeek || scenario == Scenario::StartupStillSeek || scenario == Scenario::SeekSync) {
     for (std::string& file : resolved) {
       file = resolve_path(file);
     }
+
     if (scenario == Scenario::SeekSync) {
       seek_sync_files = seek_sync_dump_files(resolved);
       dump_directory.reset(new DumpDirectory("vc-seek-sync-"));
@@ -2080,67 +2435,100 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   reset_helper_counters();
 
   VideoCompareConfig config = make_config(resolved);
+
   if (scenario == Scenario::SimpleVqa) {
     const auto* worker = std::getenv("PIXVQA_BIN");
-    if (!worker) throw std::runtime_error("SimpleVQA requires PIXVQA_BIN");
+    if (!worker) {
+      throw std::runtime_error("SimpleVQA requires PIXVQA_BIN");
+    }
+
     config.verbose = true;
     config.frame_buffer_size = 64;
     config.auto_loop_mode = Display::Loop::ForwardOnly;
-    config.metrics = metrics::parse({"vmaf,nr"}, {"duration=2.56:cvqa-interval=0.25:threads=4:roi=full"},
-                                    {"simplevqa=3:4"}, {worker});
+    config.metrics = metrics::parse({"vmaf,nr"}, {"duration=2.56:cvqa-interval=0.25:threads=4:roi=full"}, {"simplevqa=3:4"}, {worker});
   } else if (scenario == Scenario::MetricWindow) {
     const auto* worker = std::getenv("PIXVQA_BIN");
     const auto* selection = std::getenv("PIXVQA_TEST_METRICS");
     const auto* settings = std::getenv("PIXVQA_TEST_SETTINGS");
-    if (!worker || !selection || !settings) throw std::runtime_error("Use tests/qualify_pixvqa.py");
+
+    if (!worker || !selection || !settings) {
+      throw std::runtime_error("Use tests/qualify_pixvqa.py");
+    }
+
     config.verbose = true;
     config.frame_buffer_size = metric_window_size();
     config.auto_loop_mode = Display::Loop::ForwardOnly;
+
     if (std::getenv("PIXVQA_TEST_HDR")) {
       config.native_hdr = config.use_10_bpc = true;
       config.hdr_output.mode = hdr_output::Mode::Sdr;
-      if (std::getenv("PIXVQA_TEST_EXPOSURE")) config.hdr_output.exposure_ev = 2;
+
+      if (std::getenv("PIXVQA_TEST_EXPOSURE")) {
+        config.hdr_output.exposure_ev = 2;
+      }
+
       config.left.tone_mapping_mode = config.right_videos.front().tone_mapping_mode = ToneMapping::Off;
     }
+
     config.metrics = metrics::parse({selection}, {settings}, {}, {worker});
   } else if (scenario == Scenario::HdrSequenceMetrics || scenario == Scenario::HdrVmaf || scenario == Scenario::HdrPerceptual) {
     const auto* worker = std::getenv("PIXVQA_BIN");
-    if (!worker) throw std::runtime_error("HDR sequence requires PIXVQA_BIN");
+    if (!worker) {
+      throw std::runtime_error("HDR sequence requires PIXVQA_BIN");
+    }
+
     config.native_hdr = config.use_10_bpc = config.verbose = true;
     config.hdr_output.mode = hdr_output::Mode::Sdr;
     config.left.tone_mapping_mode = config.right_videos.front().tone_mapping_mode = ToneMapping::Off;
+
     if (scenario == Scenario::HdrPerceptual) {
       config.frame_buffer_size = 6;
       config.auto_loop_mode = Display::Loop::ForwardOnly;
-      if (std::getenv("PIXVQA_TEST_HLG_600")) config.left.hdr.levels.hlg = hdr_color::HlgReference(600);
+
+      if (std::getenv("PIXVQA_TEST_HLG_600")) {
+        config.left.hdr.levels.hlg = hdr_color::HlgReference(600);
+      }
+
       const auto* selection = std::getenv("PIXVQA_TEST_METRICS");
       const auto* options = std::getenv("PIXVQA_TEST_SETTINGS");
       const std::string metrics_list = selection ? selection : "cvvdp";
+
       std::vector<std::string> ranges;
-      if (metrics_list.find("cvvdp") != std::string::npos) ranges.push_back("cvvdp=2:10");
-      config.metrics = metrics::parse({metrics_list}, {"duration=0.2:threads=4:roi=full", options ? options : "device=auto"},
-                                      ranges, {worker});
+
+      if (metrics_list.find("cvvdp") != std::string::npos) {
+        ranges.push_back("cvvdp=2:10");
+      }
+
+      config.metrics = metrics::parse({metrics_list}, {"duration=0.2:threads=4:roi=full", options ? options : "device=auto"}, ranges, {worker});
     } else if (scenario == Scenario::HdrVmaf) {
       config.frame_buffer_size = 6;
       config.auto_loop_mode = Display::Loop::ForwardOnly;
+
       // Exactly two pictures per CVQA interval at either rate.
       const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
       const auto opts = vmaf_uhd() ? "duration=0.1:cvqa-interval=0.033333:threads=4" : "duration=0.2:cvqa-interval=0.066667:threads=4";
+
       config.metrics = metrics::parse({nr ? "vmaf,cvqa-hdr-nr" : "vmaf"}, {opts}, {}, {worker});
     } else {
       config.frame_buffer_size = 50;
+
       const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
       const std::vector<std::string> bounds = nr ? std::vector<std::string>{"cvqa-hdr-nr=7:8"} : std::vector<std::string>{};
+
       config.metrics = metrics::parse({nr ? "pu21-psnr,nr" : "pu21-psnr"}, {"duration=1.6:cvqa-interval=0.25:threads=4"}, bounds, {worker});
     }
   } else if (scenario == Scenario::HdrFrameMetrics) {
     const auto* worker = std::getenv("PIXVQA_BIN");
-    if (!worker) throw std::runtime_error("hdr-frame-metrics requires PIXVQA_BIN");
+    if (!worker) {
+      throw std::runtime_error("hdr-frame-metrics requires PIXVQA_BIN");
+    }
+
     config.native_hdr = config.use_10_bpc = config.verbose = true;
     config.hdr_output.mode = hdr_output::Mode::Sdr;
     config.left.tone_mapping_mode = config.right_videos.front().tone_mapping_mode = ToneMapping::Off;
     config.left.hdr.levels.hlg = hdr_color::HlgReference(600);
     config.left.hdr.gain = 2;
+
     const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
     config.metrics = metrics::parse({nr ? "pu21,psnr,nr" : "pu21,psnr"}, {"roi=full:preload=on"}, {}, {worker});
   } else if (scenario == Scenario::FrameMetrics) {
@@ -2148,50 +2536,66 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       config.metrics = metrics::parse({"builtin,psnr"}, {"roi=full"}, {}, {worker});
     }
   }
-  if (config.metrics.external() && std::getenv("PIXVQA_TEST_EXPORT")) config.metrics.export_format = metrics::Export::Both;
+
+  if (config.metrics.external() && std::getenv("PIXVQA_TEST_EXPORT")) {
+    config.metrics.export_format = metrics::Export::Both;
+  }
+
   if (scenario == Scenario::HighDpiInput) {
     config.high_dpi_allowed = true;
+
     // The requested dimensions refer to physical pixels in high-DPI mode.
     config.window_size = std::make_tuple(640, 360);
   }
+
   const char* shift_env = std::getenv("KEYFRAME_NAV_SHIFT_MS");
+
   if (shift_env != nullptr && shift_env[0] != '\0') {
     config.time_shift.offset_ms = std::strtol(shift_env, nullptr, 10);
   }
+
   if (scenario == Scenario::SyncMismatch || scenario == Scenario::MultiRightSync || scenario == Scenario::CropCopy || scenario == Scenario::InteractiveCrop) {
     // Auto fps= would otherwise lift 25 fps to 30 and hide the sync path.
     // crop-copy also wants a clean Shift+X chain so crop= is the only extra filter.
     config.disable_auto_filters = true;
   }
+
   if (scenario == Scenario::QuantizedSync && std::getenv("HALF_RATE_RIGHTS")) {
     config.time_shift.multiplier = AVRational{1, 2};
     config.disable_auto_filters = true;
   }
+
   if (scenario == Scenario::MixedRateKeyframes || scenario == Scenario::ShiftAcrossTab) {
     config.disable_auto_filters = true;
   }
+
   if (scenario == Scenario::EmptyCrop) {
     // A seek to the displayed time succeeds, but all subsequent frames are filtered out.
     config.left.video_filters = config.right_videos[0].video_filters = "select='lt(t,0.5)',setpts=PTS+1/TB";
   }
+
   if (scenario == Scenario::TimeShiftSync) {
     config.time_shift.multiplier = AVRational{2, 1};
     config.time_shift.offset_ms = -80;
   }
+
   if (scenario == Scenario::SharedDecoderEof) {
     config.right_videos[0].video_filters = "fps=25";
   }
+
   if (scenario == Scenario::VfrLoop) {
     config.disable_auto_filters = true;
     config.left.video_filters = config.right_videos[0].video_filters = "setpts='if(lt(N,7),N,N+50)/(25*TB)'";
     config.frame_buffer_size = 8;
     config.auto_loop_mode = Display::Loop::ForwardOnly;
   }
+
 #ifdef TEST_WRAP_SEEK
   if (captures_pictures(scenario)) {
     config.display_mode = Display::Mode::HStack;
     config.window_size = std::make_tuple(640, 180);
     config.disable_auto_filters = true;
+
     if (scenario == Scenario::PicturesFiltered) {
       config.right_videos[0].video_filters = "fps=200";
     } else if (scenario == Scenario::PicturesDifference) {
@@ -2200,28 +2604,34 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       config.start_in_subtraction_mode = true;
     }
   }
+
   if (scenario == Scenario::FpsCatchup) {
     config.right_videos[0].video_filters = "fps=200";
     slow_fps_test = true;
   }
+
   if (scenario == Scenario::FailedUndo || scenario == Scenario::FailedRestore) {
     config.use_10_bpc = true;
     fail_restore = scenario == Scenario::FailedRestore;
   }
 #endif
+
   if (scenario == Scenario::UnequalDurationLoop) {
     config.auto_loop_mode = Display::Loop::ForwardOnly;
     config.frame_buffer_size = 50;
   }
+
   if (scenario == Scenario::InteractiveCrop) {
     config.left.video_filters = "scale=160:90";
     config.right_videos[0].video_filters = "hflip";
   }
+
   if (scenario == Scenario::DynamicSwap) {
     // Keep pre-canvas sizes at 320x240 and 640x360. Dynamic letterboxes from the left DAR.
     config.disable_auto_filters = true;
     config.aspect_view_mode = Display::AspectViewMode::Dynamic;
   }
+
   if (scenario == Scenario::BufferForwardOnly || scenario == Scenario::BufferPingPong) {
     // 3 slots: newest / middle / oldest. Smallest history that still has
     // an interior frame plus both endpoints for wrap and bounce.
@@ -2230,23 +2640,29 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
   IntegrationStdoutCapture integration_stdout;
   std::vector<size_t> official_display_dump_indices;
+
   g_crop_copy_checkpoint.failed.store(false);
+
   {
     std::lock_guard<std::mutex> lock(g_crop_copy_checkpoint.message_mutex);
     g_crop_copy_checkpoint.message.clear();
   }
+
   if (scenario == Scenario::CropCopy) {
     g_integration_stdout_capture = &integration_stdout;
     g_official_display_dump_indices = &official_display_dump_indices;
   }
+
   std::streambuf* const old_out = std::cout.rdbuf(&integration_stdout.stream_buf);
 
   std::atomic<bool> finished{false};
   std::thread helper;
   SyncPlaybackTiming timing;
+
   int exit_code = EXIT_SUCCESS;
   std::vector<playback_keyframe::KeyframeNavigationLandingObservation> keyframe_landing_observations;
   playback_keyframe::KeyframeNavigationLandingObserver keyframe_landing_observer;
+
   if (scenario == Scenario::StartupKeyframe || scenario == Scenario::MixedRateKeyframes || scenario == Scenario::KeyframeNavigationUnionTimeShift || scenario == Scenario::KeyframeNavigationEof ||
       scenario == Scenario::KeyframeNavigationEofRecovery) {
     keyframe_landing_observer = [&keyframe_landing_observations](const playback_keyframe::KeyframeNavigationLandingObservation& observation) { keyframe_landing_observations.push_back(observation); };
@@ -2254,18 +2670,22 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
   try {
     VideoCompare video_compare(config, keyframe_landing_observer);
+
     if (SyncPlaybackTiming::applies_to(scenario)) {
       // SDL simulates VSync with sleeps on the dummy renderer. Late wakeups
       // on each catch-up frame can throttle the 60/30/25 fps comparison.
       SDL_Window* window = SDL_GetWindowFromID(first_sdl_window_id());
       SDL_Renderer* renderer = window != nullptr ? SDL_GetRenderer(window) : nullptr;
+
       if (renderer == nullptr || !SDL_SetRenderVSync(renderer, 0)) {
         throw std::runtime_error(std::string("Cannot disable simulated VSync for sync playback test: ") + SDL_GetError());
       }
     }
+
     if (scenario == Scenario::StartupKeyframe || scenario == Scenario::StartupForwardSeek || scenario == Scenario::StartupStillSeek) {
       // Process pause and seek before the first normal frame fetch, independent of startup speed.
       push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+
       if (scenario == Scenario::StartupKeyframe) {
         push_relative_seek(-1);
       } else {
@@ -2273,94 +2693,127 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         push_relative_seek(1);
       }
     }
+
 #ifdef TEST_WRAP_SEEK
     if (captures_pictures(scenario)) {
       push_keydown(SDLK_3, SDL_SCANCODE_3, 0);  // Hide the HUD over the markers.
       capture_pictures = true;
     }
 #endif
+
     if (scenario == Scenario::HighDpiInput) {
       // SDL_RenderSetLogicalSize() rewrites mouse events into drawable pixel
       // coordinates. Display's input path expects window coordinates instead.
       SDL_Window* window = SDL_GetWindowFromID(first_sdl_window_id());
       SDL_Renderer* renderer = window != nullptr ? SDL_GetRenderer(window) : nullptr;
+
       if (renderer == nullptr || (SDL_GetWindowFlags(window) & SDL_WINDOW_HIGH_PIXEL_DENSITY) == 0) {
         throw std::runtime_error("High-DPI test window or renderer unavailable");
       }
+
       int output_w = 0;
       int output_h = 0;
+
       // The dummy renderer has a 1:1 pixel density; -d must not halve it.
       if (!SDL_GetCurrentRenderOutputSize(renderer, &output_w, &output_h) || output_w != 640 || output_h != 360) {
         throw std::runtime_error("Unexpected initial high-DPI renderer output size");
       }
+
       int logical_w = -1;
       int logical_h = -1;
+
       SDL_RendererLogicalPresentation logical_mode = SDL_LOGICAL_PRESENTATION_DISABLED;
       SDL_GetRenderLogicalPresentation(renderer, &logical_w, &logical_h, &logical_mode);
+
       if (logical_w != 0 || logical_h != 0 || logical_mode != SDL_LOGICAL_PRESENTATION_DISABLED) {
         throw std::runtime_error("Renderer logical sizing would scale mouse events twice on high-DPI displays");
       }
     }
+
     const Uint32 window_id = scenario == Scenario::EventInjection ? first_sdl_window_id() : 0;
+
     timing.started = SyncPlaybackTiming::Clock::now();
+
     helper = std::thread([&, scenario, window_id]() {
       run_event_script(scenario, window_id, finished, integration_stdout, seek_sync_files, timing);
       SDL_CleanupTLS();
     });
+
     video_compare();
   } catch (const std::exception& exception) {
     finished.store(true);
     push_quit();
     std::cout.rdbuf(old_out);
+
     g_integration_stdout_capture = nullptr;
     g_official_display_dump_indices = nullptr;
+
     if (helper.joinable()) {
       helper.join();
     }
+
     if (scenario == Scenario::EmptyCrop && std::string(exception.what()) == "Unable to rebuild frame for LEFT") {
       std::puts("PASS empty-crop rejected an old frame after a successful seek");
       return EXIT_SUCCESS;
     }
+
 #ifdef TEST_WRAP_SEEK
     if (scenario == Scenario::FailedRestore && std::string(exception.what()).find("Unable to restore playback position for ") == 0) {
       std::printf("PASS failed restore stopped playback with a diagnostic\n");
       return EXIT_SUCCESS;
     }
 #endif
+
     std::fprintf(stderr, "FAIL VideoCompare threw: %s\n", exception.what());
+
     return EXIT_FAILURE;
   }
 
   std::cout.rdbuf(old_out);
   g_integration_stdout_capture = nullptr;
   g_official_display_dump_indices = nullptr;
+
   if (helper.joinable()) {
     helper.join();
   }
 
   const std::string output = integration_stdout.snapshot();
   std::cout << output << std::flush;
+
 #ifdef TEST_WRAP_SEEK
   if (scenario == Scenario::MetricWindow && presentations.size() > 1) {
     std::vector<Uint64> intervals;
-    for (size_t i = 1; i < presentations.size(); ++i) intervals.push_back(presentations[i] - presentations[i - 1]);
+
+    for (size_t i = 1; i < presentations.size(); ++i) {
+      intervals.push_back(presentations[i] - presentations[i - 1]);
+    }
+
     std::sort(intervals.begin(), intervals.end());
-    std::fprintf(stderr, "metrics-window present %zu intervals, p95 %.3f ms\n", intervals.size(),
-                 intervals[(95 * intervals.size() + 99) / 100 - 1] / 1e6);
+    std::fprintf(stderr, "metrics-window present %zu intervals, p95 %.3f ms\n", intervals.size(), intervals[(95 * intervals.size() + 99) / 100 - 1] / 1e6);
   }
 #endif
 
   if (scenario == Scenario::SimpleVqa) {
-    for (const char* token : {"mode=buffer pairs=64 ", "mode=capture pairs=64 ", "simplevqa-sampling=fixed",
-                              "sample metric=simplevqa side=left index=0 pts-us=0 ",
-                              "sample metric=simplevqa side=right index=32 pts-us=1280000 ",
-                              "basis=window pooling=mean-fp32 samples=2 excluded=0",
-                              " predictions=[0:", ",32:", " estimated-mos=", " mos-version="}) {
+    for (const char* token : {
+             "mode=buffer pairs=64 ",
+             "mode=capture pairs=64 ",
+             "simplevqa-sampling=fixed",
+
+             "sample metric=simplevqa side=left index=0 pts-us=0 ",
+             "sample metric=simplevqa side=right index=32 pts-us=1280000 ",
+
+             "basis=window pooling=mean-fp32 samples=2 excluded=0",
+             " predictions=[0:",
+             ",32:",
+             " estimated-mos=",
+             " mos-version=",
+         }) {
       if (output.find(token) == std::string::npos) {
         std::fprintf(stderr, "FAIL missing SimpleVQA result %s\n", token);
         exit_code = EXIT_FAILURE;
       }
     }
+
 #ifdef TEST_WRAP_SEEK
     if (!saw_mos_comparison) {
       std::fprintf(stderr, "FAIL missing or clipped CVQA MOS and SimpleVQA comparison\n");
@@ -2371,10 +2824,15 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     const auto* selected = std::getenv("PIXVQA_TEST_METRICS");
     const std::string metrics_list = selected ? selected : "cvvdp";
     std::vector<const char*> expected{"PixVQA #1 ", "PixVQA #2 ", "PixVQA #3 ", "mode=buffer pairs=6 ", "mode=capture "};
-    if (metrics_list.find("cvvdp") != std::string::npos)
+
+    if (metrics_list.find("cvvdp") != std::string::npos) {
       expected.insert(expected.end(), {"cvvdp-display=standard_hdr_", "basis=jod-equivalent pooling=cvvdp-jod", "sample metric=cvvdp side=pair index=5 "});
-    if (metrics_list.find("cambi") != std::string::npos)
+    }
+
+    if (metrics_list.find("cambi") != std::string::npos) {
       expected.insert(expected.end(), {"cambi-input=limited-luma10", "basis=per-frame pooling=mean", "sample metric=cambi side="});
+    }
+
     for (const auto* token : expected) {
       if (output.find(token) == std::string::npos) {
         std::fprintf(stderr, "FAIL missing HDR metric result %s\n", token);
@@ -2389,39 +2847,57 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       int fps;
       double single, mean, qcs, scores[6];
     };
-    const Expected hd{"hdr_vmaf_v1.1.8_3d0h", 30, 80.007124, 98.506601, 95.022002,
-                      {98.553626, 98.521884, 98.457450, 98.417405, 98.478731, 98.610508}};
-    const Expected uhd{"hdr_vmaf_v1.1.8_hfr_1d5h_2160", 60, 69.146486, 72.539859, 15.993619,
-                       {88.139546, 77.789794, 72.859175, 68.967561, 65.241576, 62.241500}};
+
+    const Expected hd{"hdr_vmaf_v1.1.8_3d0h", 30, 80.007124, 98.506601, 95.022002, {98.553626, 98.521884, 98.457450, 98.417405, 98.478731, 98.610508}};
+    const Expected uhd{"hdr_vmaf_v1.1.8_hfr_1d5h_2160", 60, 69.146486, 72.539859, 15.993619, {88.139546, 77.789794, 72.859175, 68.967561, 65.241576, 62.241500}};
+
     const auto& expected = vmaf_uhd() ? uhd : hd;
+
     const auto pts = [&](int i) { return std::to_string((i * 1000 + expected.fps / 2) / expected.fps * 1000); };
+
     const auto worst = std::min_element(expected.scores, expected.scores + 6) - expected.scores;
     const auto worst_record = "worst-index=" + std::to_string(worst) + " worst-pts-us=" + pts(worst);
+
     const auto near_value = [](const std::string& line, const std::string& field, double expected) {
       const auto pos = line.find(field);
+
       return pos != std::string::npos && std::abs(std::stod(line.substr(pos + field.size())) - expected) < 1e-4;
     };
+
     const auto valid = [&](int id) {
       const auto at = output.find("PixVQA #" + std::to_string(id) + " reference=");
-      if (at == std::string::npos) return false;
+      if (at == std::string::npos) {
+        return false;
+      }
+
       const auto result = output.substr(at, output.find("PixVQA #", at + 1) - at);
       const auto header = result.substr(0, result.find('\n'));
-      if (header.find(std::string("vmaf-model=") + expected.model + " ") == std::string::npos ||
-          header.find("color-ref=limited:bt2020:pq:bt2020nc color-dist=limited:bt2020:pq:bt2020nc") == std::string::npos ||
-          header.find("fps=" + std::to_string(expected.fps) + "/1") == std::string::npos) return false;
-      if (id == 1) return header.find("single-frame estimate") != std::string::npos && near_value(header, " vmaf=", expected.single);
-      if (header.find(id == 2 ? "mode=buffer pairs=6 " : "mode=capture pairs=6 ") == std::string::npos ||
-          header.find("start-us=0 ") == std::string::npos || (id == 3 && header.find("coverage=complete") == std::string::npos) ||
-          result.find("samples=6 excluded=0") == std::string::npos || result.find(worst_record) == std::string::npos ||
-          !near_value(result, "  vmaf=", expected.mean) || !near_value(result, "QCS=", expected.qcs)) return false;
-      for (int i = 0; i < 6; ++i) {
-        const auto sample = result.find("sample metric=vmaf side=pair index=" + std::to_string(i) +
-                                        " pts-us=" + pts(i) + " ");
-        if (sample == std::string::npos || !near_value(result.substr(sample, result.find('\n', sample) - sample), " value=", expected.scores[i]))
-          return false;
+
+      if (header.find(std::string("vmaf-model=") + expected.model + " ") == std::string::npos || header.find("color-ref=limited:bt2020:pq:bt2020nc color-dist=limited:bt2020:pq:bt2020nc") == std::string::npos ||
+          header.find("fps=" + std::to_string(expected.fps) + "/1") == std::string::npos) {
+        return false;
       }
+
+      if (id == 1) {
+        return header.find("single-frame estimate") != std::string::npos && near_value(header, " vmaf=", expected.single);
+      }
+
+      if (header.find(id == 2 ? "mode=buffer pairs=6 " : "mode=capture pairs=6 ") == std::string::npos || header.find("start-us=0 ") == std::string::npos || (id == 3 && header.find("coverage=complete") == std::string::npos) ||
+          result.find("samples=6 excluded=0") == std::string::npos || result.find(worst_record) == std::string::npos || !near_value(result, "  vmaf=", expected.mean) || !near_value(result, "QCS=", expected.qcs)) {
+        return false;
+      }
+
+      for (int i = 0; i < 6; ++i) {
+        const auto sample = result.find("sample metric=vmaf side=pair index=" + std::to_string(i) + " pts-us=" + pts(i) + " ");
+
+        if (sample == std::string::npos || !near_value(result.substr(sample, result.find('\n', sample) - sample), " value=", expected.scores[i])) {
+          return false;
+        }
+      }
+
       return true;
     };
+
     if (!valid(1) || !valid(2) || !valid(3)) {
       std::fprintf(stderr, "FAIL HDR VMAF frame estimate, delayed samples, pooling or QCS\n");
       exit_code = EXIT_FAILURE;
@@ -2431,16 +2907,26 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   } else if (scenario == Scenario::HdrSequenceMetrics) {
     const auto valid = [&](int id, const std::string& coverage, int count, int intervals, bool swapped) {
       const auto pos = output.find("PixVQA #" + std::to_string(id) + " reference=" + (swapped ? "right-1[" : "left["));
-      if (pos == std::string::npos) return false;
+      if (pos == std::string::npos) {
+        return false;
+      }
+
       const auto result = output.substr(pos, output.find("PixVQA #", pos + 1) - pos);
       const auto header = result.substr(0, result.find('\n'));
-      if (header.find(coverage) == std::string::npos || header.find("pairs=" + std::to_string(count) + " ") == std::string::npos ||
-          header.find("fps=30/1 start-us=" + std::string(swapped ? "533000" : "0") + " ") == std::string::npos ||
-          result.find("pu21-psnr=") == std::string::npos || result.find("samples=" + std::to_string(count) + " excluded=0") == std::string::npos ||
-          result.find("QCS=unavailable") != std::string::npos || result.find("QCS=") == std::string::npos) return false;
-      if (!std::getenv("PIXVQA_TEST_CVQA")) return true;
-      if (header.find("step=8 spacing-s=0.266666667 samples-per-s=3.75 intervals=" + std::to_string(intervals) +
-                      " tail-frames=" + std::to_string(count % 8)) == std::string::npos) return false;
+
+      if (header.find(coverage) == std::string::npos || header.find("pairs=" + std::to_string(count) + " ") == std::string::npos || header.find("fps=30/1 start-us=" + std::string(swapped ? "533000" : "0") + " ") == std::string::npos ||
+          result.find("pu21-psnr=") == std::string::npos || result.find("samples=" + std::to_string(count) + " excluded=0") == std::string::npos || result.find("QCS=unavailable") != std::string::npos ||
+          result.find("QCS=") == std::string::npos) {
+        return false;
+      }
+
+      if (!std::getenv("PIXVQA_TEST_CVQA")) {
+        return true;
+      }
+
+      if (header.find("step=8 spacing-s=0.266666667 samples-per-s=3.75 intervals=" + std::to_string(intervals) + " tail-frames=" + std::to_string(count % 8)) == std::string::npos) {
+        return false;
+      }
 
       // The pinned file adapter on the independently rendered RGB8 PQ
       // fixture gives these calibrated values. Pooling raw outputs and
@@ -2448,48 +2934,62 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       for (const auto& side : {std::string("left"), std::string("right")}) {
         const bool hlg = (side == "left") != swapped;
         const auto key = "cvqa-hdr-nr[" + side + "]=";
+
         const auto at = result.find(key);
-        if (at == std::string::npos) return false;
+        if (at == std::string::npos) {
+          return false;
+        }
+
         const auto summary = result.substr(at, result.find('\n', at) - at);
         const auto qcs = summary.find("QCS=");
-        if (summary.find(hlg ? "pooled, HLG → PQ, 1000 nits" : "pooled, PQ") == std::string::npos ||
-            summary.find("samples=" + std::to_string(intervals) + " excluded=0") == std::string::npos ||
-            summary.find(hlg ? "worst-index=12 " : "worst-index=4 ") == std::string::npos ||
-            summary.find("bounds=7:8") == std::string::npos || qcs == std::string::npos ||
-            std::abs(std::stod(summary.substr(key.size())) - (hlg ? 7.78863934 : 7.85103725)) > 1e-4 ||
-            std::abs(std::stod(summary.substr(qcs + 4)) - (hlg ? 78.83541032 : 85.10372518)) > 0.001) return false;
+
+        if (summary.find(hlg ? "pooled, HLG → PQ, 1000 nits" : "pooled, PQ") == std::string::npos || summary.find("samples=" + std::to_string(intervals) + " excluded=0") == std::string::npos ||
+            summary.find(hlg ? "worst-index=12 " : "worst-index=4 ") == std::string::npos || summary.find("bounds=7:8") == std::string::npos || qcs == std::string::npos ||
+            std::abs(std::stod(summary.substr(key.size())) - (hlg ? 7.78863934 : 7.85103725)) > 1e-4 || std::abs(std::stod(summary.substr(qcs + 4)) - (hlg ? 78.83541032 : 85.10372518)) > 0.001) {
+          return false;
+        }
+
         for (int k = 0; k < intervals; ++k) {
           const auto sample = result.find("sample metric=cvqa-hdr-nr side=" + side + " index=" + std::to_string(4 + 8 * k) + " ");
-          if (sample == std::string::npos) return false;
+          if (sample == std::string::npos) {
+            return false;
+          }
+
           const auto value = result.find(" value=", sample);
-          if (value >= result.find('\n', sample) ||
-              std::abs(std::stod(result.substr(value + 7)) - (hlg && (k & 1) ? 7.72567095 : 7.85103725)) > 1e-4) return false;
+          if (value >= result.find('\n', sample) || std::abs(std::stod(result.substr(value + 7)) - (hlg && (k & 1) ? 7.72567095 : 7.85103725)) > 1e-4) {
+            return false;
+          }
         }
       }
+
       return true;
     };
+
 #ifdef TEST_WRAP_SEEK
     if (!saw_capture_hint) {
       std::fprintf(stderr, "FAIL missing or clipped capture controls\n");
       exit_code = EXIT_FAILURE;
     }
 #endif
-    if (!valid(1, "coverage=complete", 48, 6, false) || !valid(2, "mode=buffer", 50, 6, false) ||
-        !valid(3, "coverage=partial-eof", 34, 4, true)) {
+
+    if (!valid(1, "coverage=complete", 48, 6, false) || !valid(2, "mode=buffer", 50, 6, false) || !valid(3, "coverage=partial-eof", 34, 4, true)) {
       std::fprintf(stderr, "FAIL HLG sequence timing, pooling, QCS or side attribution\n");
       exit_code = EXIT_FAILURE;
     } else {
-      std::printf("PASS HLG buffer, streamed capture, partial EOF and QCS%s\n",
-                  std::getenv("PIXVQA_TEST_CVQA") ? " including CVQA-HDR-NR" : "");
+      std::printf("PASS HLG buffer, streamed capture, partial EOF and QCS%s\n", std::getenv("PIXVQA_TEST_CVQA") ? " including CVQA-HDR-NR" : "");
     }
   } else if (scenario == Scenario::HdrFrameMetrics) {
     // Independent 600-nit calculation: gain 2 takes HLG 49151 to 57015
     // (275.8923 cd/m²). PQ 38060 is 203.1350 cd/m².
     const auto valid = [&](const std::string& prefix, const std::string& transfer) {
       const auto pos = output.find(prefix);
-      if (pos == std::string::npos) return false;
+      if (pos == std::string::npos) {
+        return false;
+      }
+
       const auto line = output.substr(pos, output.find('\n', pos) - pos);
       const auto psnr = line.find("pu21-psnr=");
+
       if (std::getenv("PIXVQA_TEST_CVQA")) {
         // Independent PQ encodings of the post-gain HLG and native PQ
         // fixtures are 40171 and 38060. The pinned CPU file adapter on
@@ -2497,22 +2997,28 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         const auto check_nr = [&](const std::string& side, bool hlg) {
           const std::string key = "cvqa-hdr-nr[" + side + "]=";
           auto score = line.find(key);
-          if (score == std::string::npos) return false;
+          if (score == std::string::npos) {
+            return false;
+          }
+
           score += key.size();
+
           const auto label = hlg ? " (single-frame estimate, HLG → PQ, 600 nits" : " (single-frame estimate, PQ";
-          return line.find(label, score) != std::string::npos && line.find(label, score) == line.find(' ', score) &&
-                 std::abs(std::stod(line.substr(score)) - (hlg ? 7.87375509 : 7.85103728)) < 0.0001;
+
+          return line.find(label, score) != std::string::npos && line.find(label, score) == line.find(' ', score) && std::abs(std::stod(line.substr(score)) - (hlg ? 7.87375509 : 7.85103728)) < 0.0001;
         };
-        if (!check_nr("left", transfer == "ref-color=hlg") || !check_nr("right", transfer == "ref-color=pq")) return false;
+
+        if (!check_nr("left", transfer == "ref-color=hlg") || !check_nr("right", transfer == "ref-color=pq")) {
+          return false;
+        }
       }
-      return line.find(transfer) != std::string::npos && line.find("hlg(600nits") != std::string::npos &&
-             line.find("color=bt2020:rgb:full:16:full:16") != std::string::npos &&
-             line.find("psnr=unavailable(different-sample-domains)") != std::string::npos &&
-             line.find("pu21-ssim=") != std::string::npos && line.find("pu21-msssim=") != std::string::npos &&
-             psnr != std::string::npos && std::abs(std::stod(line.substr(psnr + 10)) - 21.57236709) < 0.0001;
+
+      return line.find(transfer) != std::string::npos && line.find("hlg(600nits") != std::string::npos && line.find("color=bt2020:rgb:full:16:full:16") != std::string::npos &&
+             line.find("psnr=unavailable(different-sample-domains)") != std::string::npos && line.find("pu21-ssim=") != std::string::npos && line.find("pu21-msssim=") != std::string::npos && psnr != std::string::npos &&
+             std::abs(std::stod(line.substr(psnr + 10)) - 21.57236709) < 0.0001;
     };
-    if (!valid("PixVQA #1 reference=left[", "ref-color=hlg") ||
-        !valid("PixVQA #2 reference=right-1[", "ref-color=pq")) {
+
+    if (!valid("PixVQA #1 reference=left[", "ref-color=hlg") || !valid("PixVQA #2 reference=right-1[", "ref-color=pq")) {
       std::fprintf(stderr, "FAIL HDR frame metrics or gain applied twice\n");
       exit_code = EXIT_FAILURE;
     } else {
@@ -2521,11 +3027,11 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   } else if (scenario == Scenario::FrameMetrics) {
     const bool external = std::getenv("PIXVQA_BIN") != nullptr;
     const auto first = output.find("PixVQA: [");
+
     const auto second = first == std::string::npos ? first : output.find("PixVQA: [", first + 1);
-    if (output.find("Metrics: [") == std::string::npos ||
-        (!external && output.find("PixVQA") != std::string::npos) ||
-        (external && (second == std::string::npos || output.find("] PSNR(", first) >= second ||
-                      output.find("[swapped] PSNR(") < second || output.find("[swapped] PSNR(") == std::string::npos ||
+
+    if (output.find("Metrics: [") == std::string::npos || (!external && output.find("PixVQA") != std::string::npos) ||
+        (external && (second == std::string::npos || output.find("] PSNR(", first) >= second || output.find("[swapped] PSNR(") < second || output.find("[swapped] PSNR(") == std::string::npos ||
                       output.find("reference=") != std::string::npos || output.find("PixVQA #") != std::string::npos))) {
       std::fprintf(stderr, "FAIL frame metrics on paused pair\n");
       exit_code = EXIT_FAILURE;
@@ -2539,24 +3045,30 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       std::fprintf(stderr, "FAIL render-reset event injection was incomplete\n");
       exit_code = EXIT_FAILURE;
     }
+
     if (output.find("Active right video: 2/2") == std::string::npos) {
       std::fprintf(stderr, "FAIL injected Tab did not produce 'Active right video: 2/2'\n");
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
+
       exit_code = EXIT_FAILURE;
     } else {
       std::printf("PASS injected Tab switched active right to 2/2\n");
     }
   } else if (scenario == Scenario::Seek) {
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() < 5) {
       std::fprintf(stderr, "FAIL seek expected 5 copied timestamps, got %zu\n", times.size());
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
+
       exit_code = EXIT_FAILURE;
     } else {
       const double forward = times[1] - times[0];
       const double backward = times[1] - times[2];
       const double eof_drift = std::fabs(times[4] - times[3]);
+
       std::printf("seek timestamps: before=%.3f after+1s=%.3f after-1s=%.3f pre_eof=%.3f after_eof_fail=%.3f\n", times[0], times[1], times[2], times[3], times[4]);
+
       // Intra mpeg4 should land near ±1s. Allow decoder/PTS slack without
       // accepting a no-op (identical timestamps).
       if (forward < 0.40 || forward > 1.75) {
@@ -2578,27 +3090,35 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::SeekSync) {
     const std::vector<double> times = copied_positions(output);
+
     if (watchdog_fired.load() || times.size() != seek_sync_count) {
       std::fprintf(stderr, "FAIL seek-sync expected %zu checkpoints, got %zu\n", seek_sync_count, times.size());
       exit_code = EXIT_FAILURE;
     } else {
       int previous = -1;
+
       for (size_t i = 0; i < seek_sync_count; ++i) {
         const auto& action = seek_sync_actions[i];
+
         const int left = read_seek_sync_marker(seek_sync_files[3 * i]);
         const int right = read_seek_sync_marker(seek_sync_files[3 * i + 1]);
+
         std::printf("seek-sync checkpoint %zu: PTS=%.3f left=%d right=%d\n", i + 1, times[i], left, right);
+
         // Ordinary seeks can snap to GOP boundaries; do not require an
         // exact target frame, but require a real seek in the right direction.
         const bool exact_step = action.key == SDLK_D || action.key == SDLK_PAGEUP;
         const bool moved = previous < 0 || (exact_step ? left == previous + action.direction : (left - previous) * action.direction > 0);
         const bool within_target = action.timestamp == nullptr || (times[i] >= action.target_seconds - 3.1 && times[i] <= action.target_seconds + 0.08);
+
         if (left != right || std::fabs(left / 25.0 - times[i]) > 0.005 || !moved || !within_target) {
           std::fprintf(stderr, "FAIL seek-sync checkpoint %zu: picture, timestamp or seek movement mismatch\n", i + 1);
           exit_code = EXIT_FAILURE;
         }
+
         previous = left;
       }
+
       if (exit_code == EXIT_SUCCESS) {
         std::printf("PASS seek-sync independently encoded inputs remained picture-aligned after all seeks\n");
       }
@@ -2609,19 +3129,24 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     // presentable (frames in the display buffer, refresh + PNG write succeeded).
     // It does not prove pixel-perfect equality or that PTS moved.
     const char* saved = "Saved screenshot_1_0001.png, screenshot_2_0001.png and screenshot_1_screenshot_2_osd_0001.png";
+
     const char* dumps[] = {"screenshot_1_0001.png", "screenshot_2_0001.png", "screenshot_1_screenshot_2_osd_0001.png"};
+
     if (output.find(saved) == std::string::npos) {
       std::fprintf(stderr, "FAIL %s did not save post-seek PNGs\n", scenario_name(scenario));
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
+
       exit_code = EXIT_FAILURE;
     } else {
       bool all_present = true;
+
       for (const char* dump : dumps) {
         if (!file_is_non_empty(dump)) {
           std::fprintf(stderr, "FAIL %s dump missing or empty: %s\n", scenario_name(scenario), dump);
           all_present = false;
         }
       }
+
       if (all_present) {
         std::printf("PASS %s saved both stills and the displayed comparison after seeking\n", scenario_name(scenario));
       } else {
@@ -2633,7 +3158,9 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       std::fprintf(stderr, "FAIL timestamp seek precision adjustment\n");
       exit_code = EXIT_FAILURE;
     }
+
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() != 3 || !pts_near(times[0], 5.208333) || !pts_near(times[1], 5.208333) || times[2] != 0.0) {
       std::fprintf(stderr, "FAIL clipboard paste expected 5.208, 5.208 and 0 (got %zu samples)\n", times.size());
       exit_code = EXIT_FAILURE;
@@ -2645,9 +3172,11 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     // playback shows the loop kept presenting; it does not prove both sides'
     // PTS stayed inside min_delta. Filter strings go to av_log/stderr, not here.
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() < 1) {
       std::fprintf(stderr, "FAIL sync-mismatch expected a copied timestamp after playback\n");
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
+
       exit_code = EXIT_FAILURE;
     } else if (times[0] < 0.40 || times[0] > 2.20) {
       std::fprintf(stderr, "FAIL sync-mismatch copied PTS %.3f not in [0.40, 2.20]\n", times[0]);
@@ -2658,6 +3187,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   } else if (scenario == Scenario::MixedRateKeyframes) {
     // Consecutive union keyframes can share the same displayed left picture.
     std::vector<double> times;
+
     if (keyframe_landing_observations.size() != 3 || !append_verified_union_landings(times, keyframe_landing_observations) || !(times[0] < times[1] && times[1] < times[2])) {
       std::fprintf(stderr, "FAIL mixed-rate-keyframes expected three advancing landings, got %zu\n", keyframe_landing_observations.size());
       exit_code = EXIT_FAILURE;
@@ -2665,6 +3195,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   } else if (scenario == Scenario::ShiftAcrossTab) {
     // +1 at 25 fps means +40 ms. The nearest 60 fps picture is at 1.033 s.
     const auto times = copied_positions(output);
+
     if (times.size() != 2 || !pts_near(times[0], 1.033) || !pts_near(times[1], 1.040)) {
       std::fprintf(stderr, "FAIL shift-across-tab expected a 40 ms shift on both rights after seeking\n");
       exit_code = EXIT_FAILURE;
@@ -2672,11 +3203,13 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   } else if (scenario == Scenario::PipeSeek) {
     const auto times = copied_positions(output);
     const auto filters = parse_display_filters(output);
-    if (times.size() != 5 || times[0] != times[1] || !pts_near(times[2], times[0] - 0.040) || !pts_near(times[3], times[0] + 0.040) || times[4] <= times[3] ||
-        filters.size() != 1 || filters[0].left.find("crop=") != std::string::npos || filters[0].right.find("crop=") != std::string::npos) {
+
+    if (times.size() != 5 || times[0] != times[1] || !pts_near(times[2], times[0] - 0.040) || !pts_near(times[3], times[0] + 0.040) || times[4] <= times[3] || filters.size() != 1 || filters[0].left.find("crop=") != std::string::npos ||
+        filters[0].right.find("crop=") != std::string::npos) {
       std::fprintf(stderr, "FAIL pipe-seek expected unchanged filters, buffered navigation, a single step and resumed playback\n%s\n", output.c_str());
       exit_code = EXIT_FAILURE;
     }
+
 #ifdef TEST_WRAP_SEEK
     if (seek_calls.load() != 0 || !saw_seek_warning) {
       std::fprintf(stderr, "FAIL pipe-seek expected a visible, unclipped HUD warning and no demuxer seek\n");
@@ -2694,18 +3227,20 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       exit_code = EXIT_FAILURE;
     }
 #endif
+
     // The clips have the same comparison cadence, even when their timestamp precision differs.
     const auto times = copied_positions(output);
     const double fps = av_q2d(Demuxer(Side::Left(), "", files[0], nullptr, nullptr).guess_frame_rate());
+
     // With a positive shift the left lands at zero. At an exact midpoint either neighbour is valid.
     // Clipboard timestamps are in the source timeline, even for slowed rights.
     const double right_fps = fps / av_q2d(config.time_shift.multiplier);
     const double shift_frames = config.time_shift.offset_ms * fps / 1000.0;
+
     const bool check_target = shift_frames > 0 && std::fabs(shift_frames - std::round(shift_frames)) < 0.5;
-    if (fps <= 0 || times.size() != 7 || !timing.check(times[0]) || std::fabs(times[2] - times[3]) > 0.0011 ||
-        (check_target && std::fabs(times[2] - std::round(shift_frames) / right_fps) > 0.0011) ||
-        std::fabs(times[4] - times[1] - 5.0 / fps) > 0.002 || std::fabs(times[5] - times[6]) > 0.002 ||
-        std::fabs(times[5] - times[3] - 5.0 / right_fps) > 0.002 || std::fabs(times[6] - times[2] - 5.0 / right_fps) > 0.002) {
+
+    if (fps <= 0 || times.size() != 7 || !timing.check(times[0]) || std::fabs(times[2] - times[3]) > 0.0011 || (check_target && std::fabs(times[2] - std::round(shift_frames) / right_fps) > 0.0011) ||
+        std::fabs(times[4] - times[1] - 5.0 / fps) > 0.002 || std::fabs(times[5] - times[6]) > 0.002 || std::fabs(times[5] - times[3] - 5.0 / right_fps) > 0.002 || std::fabs(times[6] - times[2] - 5.0 / right_fps) > 0.002) {
       std::fprintf(stderr, "FAIL quantized-sync expected real-time playback, five %.3f fps steps and matching rights\n%s\n", fps, output.c_str());
       exit_code = EXIT_FAILURE;
     }
@@ -2716,18 +3251,22 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       exit_code = EXIT_FAILURE;
     }
 #endif
+
     // Five 25 fps steps advance six 30 fps frames or twelve 60 fps frames.
     // Swap puts the right video on the clipboard, then Tab selects the other one.
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() != 5 || times[1] != 0.0 || !pts_near(times[2], 0.2) || !pts_near(times[3], 0.2) || !pts_near(times[4], 0.2)) {
       std::fprintf(stderr, "FAIL multi-right-sync expected seek to zero and all three inputs at 0.200 s\n");
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
+
       exit_code = EXIT_FAILURE;
     } else if (!timing.check(times[0])) {
       exit_code = EXIT_FAILURE;
     } else if (output.find("Active right video: 2/2") == std::string::npos) {
       std::fprintf(stderr, "FAIL multi-right-sync Tab did not produce 'Active right video: 2/2'\n");
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
+
       exit_code = EXIT_FAILURE;
     } else {
       std::printf("PASS multi-right-sync presented left PTS %.3f and switched active right to 2/2\n", times[0]);
@@ -2736,6 +3275,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     // The right target is 2 * (left - 0.080). After one 25 fps step it
     // must have advanced two pictures, even when the second is a catch-up.
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() != 4 || !pts_near(times[0], 1.2) || !pts_near(times[1], 1.24) || !pts_near(times[2], 2.32) || !pts_near(times[3], 1.24)) {
       std::fprintf(stderr, "FAIL time-shift-sync expected 1.200, 1.240, 2.320, 1.240 after seek, step, swap and failed seek\n");
       exit_code = EXIT_FAILURE;
@@ -2744,6 +3284,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::SharedDecoderEof) {
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() != 1 || !pts_near(times[0], 0.96)) {
       std::fprintf(stderr, "FAIL shared-decoder-eof expected the last frame at 0.960 s\n");
       exit_code = EXIT_FAILURE;
@@ -2752,6 +3293,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::UnequalDurationLoop) {
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() != 4 || unique_pts(times).size() < 3 || *std::max_element(times.begin(), times.end()) > 0.96) {
       print_pts_sequence("FAIL expected a loop confined to the shorter clip ", times);
       exit_code = EXIT_FAILURE;
@@ -2760,9 +3302,11 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::FrameNavigation) {
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() < 3) {
       std::fprintf(stderr, "FAIL frame-navigation expected 3 copied timestamps, got %zu\n", times.size());
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
+
       exit_code = EXIT_FAILURE;
     } else {
       const double t0 = times[0];
@@ -2771,7 +3315,9 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       const double forward = t1 - t0;
       const double backward = t2 - t1;
       const double roundtrip = t2 - t0;
+
       std::printf("frame-navigation timestamps: T0=%.3f T1=%.3f T2=%.3f forward=%.3f backward=%.3f roundtrip=%.3f\n", t0, t1, t2, forward, backward, roundtrip);
+
       // 25 fps intra clips should move exactly one frame (~0.040 s).
       // Millisecond clipboard formatting can land on 0.039/0.041.
       if (!(t1 > t0)) {
@@ -2795,6 +3341,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::StartupForwardSeek) {
     const auto times = copied_positions(output);
+
     if (times.size() != 2 || !pts_near(times[0], 2.0) || !pts_near(times[1], 2.0)) {
       std::fprintf(stderr, "FAIL startup-forward-seek expected both inputs at 2.000 s\n");
       exit_code = EXIT_FAILURE;
@@ -2803,6 +3350,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::StartupKeyframe) {
     const auto times = copied_positions(output);
+
     if (times.size() != 3 || times[0] != 0.0 || times[1] <= 0.0 || times[2] != 0.0 || keyframe_landing_observations.size() != 1 ||
         keyframe_landing_observations.front().verification_status != playback_keyframe::KeyframeNavigationStatus::None) {
       std::fprintf(stderr, "FAIL startup-keyframe expected a step from zero and a return to the first keyframe\n");
@@ -2812,6 +3360,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::KeyframeNavigation) {
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() < 7) {
       std::fprintf(stderr, "FAIL keyframe-navigation expected 7 copied timestamps, got %zu\n", times.size());
       exit_code = EXIT_FAILURE;
@@ -2826,7 +3375,9 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       const double after_prev_boundary = times[4];
       const double to_keyframe = after_next_kf - t0;
       const double return_delta = after_prev_kf - after_next_kf;
+
       std::printf("keyframe-navigation timestamps: T0=%.3f next_kf=%.3f prev_kf=%.3f jump=%.3f return=%.3f\n", t0, after_next_kf, after_prev_kf, to_keyframe, return_delta);
+
       if (to_keyframe < 1.90 || to_keyframe > 2.10) {
         std::fprintf(stderr, "FAIL next-keyframe jump %.3f not in [1.90, 2.10] (50-frame GOP at 25 fps)\n", to_keyframe);
         exit_code = EXIT_FAILURE;
@@ -2855,7 +3406,9 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   } else if (scenario == Scenario::KeyframeNavigationEof || scenario == Scenario::KeyframeNavigationEofRecovery) {
     const std::vector<double> times = copied_positions(output);
     const bool expect_forward_landing = scenario == Scenario::KeyframeNavigationEofRecovery;
+
     print_pts_stdout("keyframe-navigation-eof timestamps: ", times);
+
     if (times.size() != 3 || times[0] < 2.40 || times[0] > 2.50) {
       std::fprintf(stderr, "FAIL keyframe-navigation-eof did not start at the shorter clip's tail\n");
       exit_code = EXIT_FAILURE;
@@ -2870,6 +3423,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::KeyframeNavigationGop25) {
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() < 4) {
       std::fprintf(stderr, "FAIL keyframe-navigation-gop25 expected 4 left copied timestamps, got %zu\n", times.size());
       exit_code = EXIT_FAILURE;
@@ -2881,60 +3435,80 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       const double d1 = times[1] - t0;
       const double d2 = times[2] - times[1];
       const double d_back = times[3] - times[2];
+
       std::printf("keyframe-navigation-gop25 symmetric fixtures: T0=%.3f T1=%.3f T2=%.3f T3=%.3f d1=%.3f d2=%.3f back=%.3f\n", t0, times[1], times[2], times[3], d1, d2, d_back);
 
       std::vector<double> expect_forward_steps;
       std::vector<double> expect_backward_steps;
+
       if (playback_keyframe::libavformat_index_api_available() && !resolved.empty()) {
         AVFormatContext* format_context = nullptr;
+
         if (avformat_open_input(&format_context, resolved[0].c_str(), nullptr, nullptr) >= 0 && avformat_find_stream_info(format_context, nullptr) >= 0) {
           const int video_stream = av_find_best_stream(format_context, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
           const AVStream* stream = format_context->streams[video_stream];
+
           const float start_time = stream->start_time != AV_NOPTS_VALUE ? static_cast<float>(av_q2d(stream->time_base) * stream->start_time) : 0.0F;
           const char* expected_start_ms = std::getenv("KEYFRAME_NAV_EXPECT_START_MS");
+
           if (expected_start_ms != nullptr && std::fabs(start_time * 1000.0 - std::atof(expected_start_ms)) > 0.1) {
             std::fprintf(stderr, "FAIL keyframe navigation test input has unexpected start time %.6f\n", start_time);
             exit_code = EXIT_FAILURE;
           }
+
           const playback_keyframe::KeyframeIndexSnapshot snapshot = playback_keyframe::capture_verified_keyframe_index_snapshot(format_context, video_stream);
           std::vector<double> key_positions;
+
           for (const playback_keyframe::IndexEntry& entry : snapshot.entries) {
             if ((entry.flags & AVINDEX_KEYFRAME) == 0) {
               continue;
             }
+
             const int64_t pts = playback_keyframe::index_entry_presentation_timestamp(snapshot, entry);
             if (pts == AV_NOPTS_VALUE) {
               continue;
             }
+
             key_positions.push_back(playback_keyframe::stream_timestamp_to_demuxer_seconds(pts, snapshot.time_base));
           }
+
           if (key_positions.size() >= 2) {
             // Clipboard PTS is normalized to zero; keyframe index PTS is absolute.
             const auto adjacent_forward_from = [&](const double display_position) {
               const double demuxer_position = display_position + start_time;
               const playback_keyframe::AdjacentKeyframe next = playback_keyframe::find_adjacent_keyframe(snapshot, +1, static_cast<float>(demuxer_position));
+
               if (next.status == playback_keyframe::AdjacentKeyframeStatus::Ok) {
                 return static_cast<double>(next.demuxer_position_seconds) - demuxer_position;
               }
+
               return 0.0;
             };
+
             expect_forward_steps.push_back(adjacent_forward_from(t0));
             expect_forward_steps.push_back(adjacent_forward_from(times[1]));
+
             const double back_reference = times[2] + start_time;
             const playback_keyframe::AdjacentKeyframe back = playback_keyframe::find_adjacent_keyframe(snapshot, -1, static_cast<float>(back_reference));
+
             if (back.status == playback_keyframe::AdjacentKeyframeStatus::Ok) {
               expect_backward_steps.push_back(static_cast<double>(back.demuxer_position_seconds) - back_reference);
             }
           }
+
           avformat_close_input(&format_context);
         }
       }
 
       constexpr double kTol = 0.08;
+
       const auto step_near = [&](const double got, const double expect) { return std::fabs(got - expect) <= kTol; };
+
       const double exp_d1 = expect_forward_steps.size() > 0 ? expect_forward_steps[0] : 1.0;
       const double exp_d2 = expect_forward_steps.size() > 1 ? expect_forward_steps[1] : exp_d1;
+
       const double exp_back = expect_backward_steps.size() > 0 ? expect_backward_steps[0] : -exp_d2;
+
       if (d1 <= 0.10 || d2 <= 0.10) {
         std::fprintf(stderr, "FAIL GOP25 forward keyframe navigation did not advance: %.3f, %.3f\n", d1, d2);
         exit_code = EXIT_FAILURE;
@@ -2953,6 +3527,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::KeyframeNavigationAsymmetric) {
     const std::vector<double> times = copied_positions(output);
+
     if (times.size() < 4) {
       std::fprintf(stderr, "FAIL keyframe-navigation-asymmetric expected 4 left copied timestamps, got %zu\n", times.size());
       exit_code = EXIT_FAILURE;
@@ -2964,48 +3539,65 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       const double d1 = times[1] - t0;
       const double d2 = times[2] - times[1];
       const double d_back = times[3] - times[2];
+
       std::printf("keyframe-navigation-asymmetric: T0=%.3f T1=%.3f T2=%.3f T3=%.3f d1=%.3f d2=%.3f back=%.3f\n", t0, times[1], times[2], times[3], d1, d2, d_back);
 
       std::vector<double> union_steps_forward;
       std::vector<double> union_steps_backward;
+
       if (playback_keyframe::libavformat_index_api_available() && resolved.size() >= 2) {
         auto key_positions_for = [](const std::string& path) {
           std::vector<double> positions;
           AVFormatContext* format_context = nullptr;
+
           if (avformat_open_input(&format_context, path.c_str(), nullptr, nullptr) < 0) {
             return positions;
           }
+
           if (avformat_find_stream_info(format_context, nullptr) < 0) {
             avformat_close_input(&format_context);
+
             return positions;
           }
+
           const int video_stream = av_find_best_stream(format_context, AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
+
           const playback_keyframe::KeyframeIndexSnapshot snapshot = playback_keyframe::capture_verified_keyframe_index_snapshot(format_context, video_stream);
+
           for (const playback_keyframe::IndexEntry& entry : snapshot.entries) {
             if ((entry.flags & AVINDEX_KEYFRAME) == 0) {
               continue;
             }
+
             const int64_t pts = playback_keyframe::index_entry_presentation_timestamp(snapshot, entry);
             if (pts == AV_NOPTS_VALUE) {
               continue;
             }
+
             positions.push_back(playback_keyframe::stream_timestamp_to_demuxer_seconds(pts, snapshot.time_base));
           }
+
           avformat_close_input(&format_context);
+
           std::sort(positions.begin(), positions.end());
           positions.erase(std::unique(positions.begin(), positions.end(), [](const double a, const double b) { return std::fabs(a - b) <= 0.04; }), positions.end());
+
           return positions;
         };
 
         const std::vector<double> left_keys = key_positions_for(resolved[0]);
         const std::vector<double> right_keys = key_positions_for(resolved[1]);
+
         std::vector<double> union_keys = left_keys;
+
         for (const double key : right_keys) {
           const bool duplicate = std::any_of(union_keys.begin(), union_keys.end(), [&](const double existing) { return std::fabs(existing - key) <= 0.04; });
+
           if (!duplicate) {
             union_keys.push_back(key);
           }
         }
+
         std::sort(union_keys.begin(), union_keys.end());
 
         const auto forward_delta_from = [&](const double reference) {
@@ -3014,14 +3606,17 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
               return key - reference;
             }
           }
+
           return -1.0;
         };
+
         const auto backward_delta_from = [&](const double reference) {
           for (auto it = union_keys.rbegin(); it != union_keys.rend(); ++it) {
             if (*it < reference - 0.04) {
               return *it - reference;
             }
           }
+
           return 1.0;
         };
 
@@ -3031,19 +3626,23 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       }
 
       const auto step_near = [](const double value, const double expected) { return std::fabs(value - expected) <= 0.12; };
+
       const double exp_d1 = union_steps_forward.size() > 0 ? union_steps_forward[0] : 1.0;
       const double exp_d2 = union_steps_forward.size() > 1 ? union_steps_forward[1] : 1.0;
       const double exp_back = union_steps_backward.empty() ? -1.0 : union_steps_backward[0];
 
       bool steps_ok = true;
+
       const auto expect_forward = [&](const double delta, const double expected, const char* label) {
         if (expected < 0.0) {
           if (std::fabs(delta) > 0.05) {
             std::fprintf(stderr, "FAIL %s delta %.3f expected boundary hold\n", label, delta);
             steps_ok = false;
           }
+
           return;
         }
+
         if (!step_near(delta, expected)) {
           std::fprintf(stderr, "FAIL %s delta %.3f not ~%.3f\n", label, delta, expected);
           steps_ok = false;
@@ -3052,10 +3651,12 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
       expect_forward(d1, exp_d1, "asymmetric union forward step 1");
       expect_forward(d2, exp_d2, "asymmetric union forward step 2");
+
       if (!step_near(d_back, exp_back)) {
         std::fprintf(stderr, "FAIL asymmetric union backward step delta %.3f not ~%.3f\n", d_back, exp_back);
         steps_ok = false;
       }
+
       if (steps_ok) {
         std::printf("PASS Ctrl+Shift+D/A union keyframes on asymmetric GOP fixtures (order-independent)\n");
       } else {
@@ -3068,11 +3669,14 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     const char* steps_env = std::getenv("KEYFRAME_NAV_STEPS");
     const int step_count = (steps_env != nullptr && steps_env[0] != '\0') ? std::max(1, std::atoi(steps_env)) : 3;
     const std::vector<double> clipboard = copied_positions(output);
+
     std::vector<double> times;
+
     if (!clipboard.empty()) {
       // Only the paused baseline is read from the displayed left PTS.
       times.push_back(clipboard[0]);
     }
+
     if (clipboard.empty()) {
       std::fprintf(stderr, "FAIL union-time-shift missing baseline clipboard timestamp\n");
       exit_code = EXIT_FAILURE;
@@ -3089,16 +3693,21 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
       const char* expect_env = std::getenv("KEYFRAME_NAV_EXPECT");
       std::vector<double> expected;
+
       if (expect_env != nullptr && expect_env[0] != '\0') {
         const char* cursor = expect_env;
+
         while (*cursor != '\0') {
           char* end = nullptr;
           const double value = std::strtod(cursor, &end);
+
           if (end == cursor) {
             break;
           }
+
           expected.push_back(value);
           cursor = end;
+
           while (*cursor == ',' || *cursor == ' ') {
             ++cursor;
           }
@@ -3106,6 +3715,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       }
 
       bool ok = true;
+
       if (!expected.empty()) {
         if (times.size() < expected.size()) {
           std::fprintf(stderr, "FAIL union-time-shift expected %zu timestamps, got %zu\n", expected.size(), times.size());
@@ -3117,6 +3727,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
               ok = false;
               break;
             }
+
             if (i > 0 && !(times[i] > times[i - 1] + 0.005)) {
               std::fprintf(stderr, "FAIL union-time-shift stall at %zu: %.3f -> %.3f (shift_ms=%" PRId64 ")\n", i, times[i - 1], times[i], config.time_shift.offset_ms);
               ok = false;
@@ -3128,11 +3739,13 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         const double shift_s = static_cast<double>(config.time_shift.offset_ms) / 1000.0;
         const bool backward = std::getenv("KEYFRAME_NAV_BACKWARD") != nullptr && std::getenv("KEYFRAME_NAV_BACKWARD")[0] == '1';
         const char* steps_env = std::getenv("KEYFRAME_NAV_STEPS");
+
         const int step_count = (steps_env != nullptr && steps_env[0] != '\0') ? std::max(1, std::atoi(steps_env)) : 3;
         const size_t expected_samples = static_cast<size_t>(step_count + 1);
 
         bool dense_left_fixture = false;
         bool sparse_left_reversed = false;
+
         if (resolved.size() >= 2) {
           dense_left_fixture = path_contains_basename(resolved[0], "kf_union_left_48") && path_contains_basename(resolved[1], "kf_union_right_sparse_48");
           sparse_left_reversed = path_contains_basename(resolved[0], "kf_union_right_sparse_48") && path_contains_basename(resolved[1], "kf_union_left_48");
@@ -3141,6 +3754,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         if (backward) {
           for (size_t i = 1; i < times.size(); ++i) {
             const double delta = times[i] - times[i - 1];
+
             if (!(delta < -kUnionMinForwardStepS)) {
               std::fprintf(stderr, "FAIL union-time-shift backward stall at %zu: %.3f -> %.3f\n", i, times[i - 1], times[i]);
               ok = false;
@@ -3154,6 +3768,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
             std::fprintf(stderr, "FAIL union-time-shift expected %zu timestamps (steps=%d), got %zu\n", expected_samples, step_count, times.size());
             ok = false;
           }
+
           if (ok && times[0] < 0.0) {
             std::fprintf(stderr, "FAIL union-time-shift initial timestamp %.3f invalid\n", times[0]);
             ok = false;
@@ -3161,22 +3776,27 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
           for (size_t i = 1; ok && i < times.size(); ++i) {
             const double delta = times[i] - times[i - 1];
+
             if (!(times[i] > times[i - 1] + kUnionMinForwardStepS)) {
               std::fprintf(stderr, "FAIL union-time-shift stall at %zu: %.3f -> %.3f (shift_ms=%" PRId64 ")\n", i, times[i - 1], times[i], config.time_shift.offset_ms);
               ok = false;
               break;
             }
+
             if (delta > kUnionMaxForwardStepS) {
               std::fprintf(stderr, "FAIL union-time-shift step %zu delta %.3f exceeds dense-GOP bound %.3f\n", i, delta, kUnionMaxForwardStepS);
               ok = false;
               break;
             }
+
             double successor = 0.0;
+
             if (!union_lattice_forward_successor(lattice, times[i - 1], &successor)) {
               std::fprintf(stderr, "FAIL union-time-shift no forward union key after %.3f at step %zu\n", times[i - 1], i);
               ok = false;
               break;
             }
+
             if (!near_union_lattice(times[i], successor)) {
               std::fprintf(stderr, "FAIL union-time-shift index %zu expected next union key ~%.3f got %.3f (prev=%.3f shift_ms=%" PRId64 ")\n", i, successor, times[i], times[i - 1], config.time_shift.offset_ms);
               ok = false;
@@ -3188,13 +3808,16 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
             std::fprintf(stderr, "FAIL union-time-shift expected %zu timestamps (steps=%d), got %zu\n", expected_samples, step_count, times.size());
             ok = false;
           }
+
           for (size_t i = 1; ok && i < times.size(); ++i) {
             const double delta = times[i] - times[i - 1];
+
             if (!(delta > kUnionMinForwardStepS)) {
               std::fprintf(stderr, "FAIL union-time-shift forward stall at %zu: %.3f -> %.3f\n", i, times[i - 1], times[i]);
               ok = false;
               break;
             }
+
             if (delta > kUnionMaxForwardStepS) {
               std::fprintf(stderr, "FAIL union-time-shift step %zu delta %.3f exceeds plausible GOP step\n", i, delta);
               ok = false;
@@ -3213,19 +3836,24 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   } else if (scenario == Scenario::BufferForwardOnly || scenario == Scenario::BufferPingPong) {
     const std::vector<double> times = copied_positions(output);
     const char* name = (scenario == Scenario::BufferForwardOnly) ? "ForwardOnly" : "PingPong";
+
     print_pts_stdout((std::string(name) + " observed: ").c_str(), times);
+
     if (times.size() < 8) {
       std::fprintf(stderr, "FAIL %s expected at least 8 copied timestamps, got %zu\n", name, times.size());
       print_pts_sequence((std::string(name) + " observed: ").c_str(), times);
+
       exit_code = EXIT_FAILURE;
     } else {
       const double newest = times[0];
       const double middle = newest - 0.040;
       const double oldest = newest - 0.080;
       const std::vector<double> unique = unique_pts(std::vector<double>(times.begin() + 1, times.end()));
+
       print_pts_stdout((std::string(name) + " unique after start: ").c_str(), unique);
 
       bool lattice_ok = true;
+
       for (const double t : times) {
         if (!pts_near(t, newest) && !pts_near(t, middle) && !pts_near(t, oldest)) {
           lattice_ok = false;
@@ -3233,6 +3861,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       }
 
       size_t start = 0;
+
       if (!unique.empty() && pts_near(unique[0], newest)) {
         start = 1;
       }
@@ -3240,24 +3869,29 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       if (!lattice_ok) {
         std::fprintf(stderr, "FAIL %s PTS left the 3-frame history lattice; newest=%.3f\n", name, newest);
         print_pts_sequence((std::string(name) + " observed: ").c_str(), times);
+
         exit_code = EXIT_FAILURE;
       } else if (unique.size() <= start + 2) {
         std::fprintf(stderr, "FAIL %s did not traverse history; newest=%.3f unique=%zu\n", name, newest, unique.size());
         print_pts_sequence((std::string(name) + " observed: ").c_str(), times);
+
         exit_code = EXIT_FAILURE;
       } else if (scenario == Scenario::BufferForwardOnly) {
         // Offset 0 wraps to last (oldest), then decrements toward newest.
         const double cycle[3] = {oldest, middle, newest};
         bool followed = true;
+
         for (size_t i = start, step = 0; i < unique.size(); ++i, ++step) {
           if (!pts_near(unique[i], cycle[step % 3])) {
             followed = false;
             break;
           }
         }
+
         if (!followed) {
           std::fprintf(stderr, "FAIL ForwardOnly unique sequence did not wrap oldest→middle→newest; newest=%.3f\n", newest);
           print_pts_sequence("ForwardOnly observed: ", times);
+
           exit_code = EXIT_FAILURE;
         } else {
           std::printf("PASS ForwardOnly wrapped from newest to oldest and replayed history\n");
@@ -3268,18 +3902,22 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         const double cycle[4] = {middle, oldest, middle, newest};
         bool followed = true;
         bool bounced = false;
+
         for (size_t i = start, step = 0; i < unique.size(); ++i, ++step) {
           if (!pts_near(unique[i], cycle[step % 4])) {
             followed = false;
             break;
           }
+
           if (step >= 2) {
             bounced = true;
           }
         }
+
         if (!followed || !bounced) {
           std::fprintf(stderr, "FAIL PingPong unique sequence did not bounce middle→oldest→middle→newest; newest=%.3f\n", newest);
           print_pts_sequence("PingPong observed: ", times);
+
           exit_code = EXIT_FAILURE;
         } else {
           std::printf("PASS PingPong reached the oldest frame and reversed through history\n");
@@ -3289,6 +3927,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   } else if (is_stress_scenario(scenario)) {
     const std::vector<double> times = copied_positions(output);
     const double expected_storm = (scenario == Scenario::SeekBurstForward) ? 10.0 : 9.0;
+
     if (watchdog_fired.load()) {
       print_stress_failure(scenario, "in-process watchdog fired before helper finished", times, expected_storm);
       exit_code = EXIT_FAILURE;
@@ -3301,7 +3940,9 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       const double t2 = times[2];
       const double storm = t1 - t0;
       const double step = t2 - t1;
+
       std::printf("%s timestamps: T0=%.3f T1=%.3f T2=%.3f storm=%.3f step=%.3f events=%d\n", scenario_name(scenario), t0, t1, t2, storm, step, events_pushed.load());
+
       if (t0 < 0.0 || t0 > 8.0) {
         print_stress_failure(scenario, "T0 is not a plausible paused start PTS", times, expected_storm);
         exit_code = EXIT_FAILURE;
@@ -3325,45 +3966,56 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     auto fail_crop = [&](const char* message) {
       std::fprintf(stderr, "FAIL crop-copy: %s\n", message);
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
+
       exit_code = EXIT_FAILURE;
     };
 
     std::vector<FilterDump> dumps;
     constexpr size_t kExpectedDumps = 33;
+
     if (g_crop_copy_checkpoint.failed.load()) {
       std::string checkpoint_message;
+
       {
         std::lock_guard<std::mutex> lock(g_crop_copy_checkpoint.message_mutex);
         checkpoint_message = g_crop_copy_checkpoint.message;
       }
+
       fail_crop(checkpoint_message.empty() ? "undo+Ctrl+R checkpoint failed" : checkpoint_message.c_str());
     } else {
       const std::vector<FilterDump> all_dumps = parse_display_filters(output);
+
       if (official_display_dump_indices.size() != kExpectedDumps) {
         fail_crop("expected 33 official Shift+X dump markers");
       } else {
         dumps.reserve(kExpectedDumps);
+
         for (size_t i = 0; i < official_display_dump_indices.size(); ++i) {
           const size_t index = official_display_dump_indices[i];
+
           if (index == kInvalidDisplayDumpIndex) {
             std::fprintf(stderr, "FAIL crop-copy: official dump %zu did not receive a new Display state line after Shift+X\n", i);
             fail_crop("official Shift+X dump missing delayed response");
             break;
           }
+
           if (index >= all_dumps.size()) {
             std::fprintf(stderr, "FAIL crop-copy: official dump %zu index %zu out of range (%zu Display state lines)\n", i, index, all_dumps.size());
             fail_crop("official Shift+X dump index out of range");
             break;
           }
+
           if (i > 0 && official_display_dump_indices[i - 1] != kInvalidDisplayDumpIndex && index <= official_display_dump_indices[i - 1]) {
             std::fprintf(stderr, "FAIL crop-copy: official dump %zu index %zu is not after dump %zu index %zu\n", i, index, i - 1, official_display_dump_indices[i - 1]);
             fail_crop("official Shift+X dump indices are not strictly increasing");
             break;
           }
+
           dumps.push_back(all_dumps[index]);
         }
       }
     }
+
     if (!dumps.empty()) {
       print_filter_dumps(dumps);
     }
@@ -3416,6 +4068,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       const std::string crop_b = crop_token(dumps[2].right);
       const std::string crop_c = crop_token(dumps[3].right);
       const std::string crop_d = crop_token(dumps[21].right);
+
       const std::string crop_a_640 = mapped_crop_token(crop_a, 320, 180, 640, 360);
       const std::string crop_a_160 = mapped_crop_token(crop_a, 320, 180, 160, 90);
       const std::string crop_b_320 = mapped_crop_token(crop_b, 320, 180, 320, 180);
@@ -3505,11 +4158,14 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   } else if (scenario == Scenario::VfrLoop) {
     // The final buffered frame lasts 326 ms. Its predecessor lasts only 40 ms.
     const auto times = copied_positions(output);
+
     const auto holds = std::count_if(times.begin(), times.end(), [](double pts) { return pts_near(pts, 2.28); });
+
     if (holds < 6 || std::count(times.begin(), times.end(), 0.0) < 6) {
       std::fprintf(stderr, "FAIL vfr-loop expected long holds on both sides of the wrap\n");
       exit_code = EXIT_FAILURE;
     }
+
 #ifdef TEST_WRAP_SEEK
   } else if (captures_pictures(scenario)) {
     // Repeated pictures are fine. Every transition must advance exactly one.
@@ -3517,6 +4173,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       std::fprintf(stderr, "FAIL %s presented only %zu distinct pictures\n", scenario_name(scenario), pictures.size());
       exit_code = EXIT_FAILURE;
     }
+
     for (size_t i = 0; i < pictures.size(); ++i) {
       if (pictures[i] != static_cast<int>(i)) {
         std::fprintf(stderr, "FAIL %s expected picture %zu, got %d\n", scenario_name(scenario), i, pictures[i]);
@@ -3528,16 +4185,17 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     // Each slow pair takes eight iterations of at least 10 ms. Instrumentation
     // can lower both rates. Allow one partial pair at the sample boundary.
     double video = 0, ui = 0;
-    if (std::sscanf(first_fps_label.c_str(), "Video/UI FPS: %lf/%lf", &video, &ui) != 2 ||
-        (slow_fps_test ? (video <= 0 || video > 13.5 || std::fabs(ui - 8 * video) > 9) : (std::fabs(video - 25) > 3 || std::fabs(ui - video) > 3))) {
+
+    if (std::sscanf(first_fps_label.c_str(), "Video/UI FPS: %lf/%lf", &video, &ui) != 2 || (slow_fps_test ? (video <= 0 || video > 13.5 || std::fabs(ui - 8 * video) > 9) : (std::fabs(video - 25) > 3 || std::fabs(ui - video) > 3))) {
       std::fprintf(stderr, "FAIL %s unexpected video/UI rates '%s'\n", scenario_name(scenario), first_fps_label.c_str());
       exit_code = EXIT_FAILURE;
     }
   } else if (scenario == Scenario::FailedUndo || scenario == Scenario::FailedRestore) {
     const auto times = copied_positions(output);
     const auto dumps = parse_display_filters(output);
-    if (fail_seek.load() || dumps.size() != 2 || crop_token(dumps[0].left).empty() || !crop_token(dumps[1].left).empty() || dumps[1].visual_left != "320x180" || dumps[1].visual_right != "320x180" ||
-        times.size() != 3 || times[0] != times[1] || !pts_near(times[2], times[1] + 0.040)) {
+
+    if (fail_seek.load() || dumps.size() != 2 || crop_token(dumps[0].left).empty() || !crop_token(dumps[1].left).empty() || dumps[1].visual_left != "320x180" || dumps[1].visual_right != "320x180" || times.size() != 3 ||
+        times[0] != times[1] || !pts_near(times[2], times[1] + 0.040)) {
       std::fprintf(stderr, "FAIL failed undo did not rebuild the held frame and advance one picture\n");
       exit_code = EXIT_FAILURE;
     }
@@ -3549,6 +4207,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     auto fail_crop = [&](const char* message) {
       std::fprintf(stderr, "FAIL interactive-crop: %s\n", message);
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
+
       exit_code = EXIT_FAILURE;
     };
 
@@ -3559,6 +4218,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     // dump 4 after refused Shift+R
     // dump 5 after Swap + refused Shift+L
     constexpr size_t kExpectedDumps = 6;
+
     if (dumps.size() < kExpectedDumps) {
       fail_crop("expected 6 Shift+X filter dumps");
     } else if (output.find("Cannot apply crop: post-filters change spatial coordinates") == std::string::npos) {
@@ -3570,14 +4230,18 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     } else {
       const std::string left0 = crop_token(dumps[0].left);
       const std::string right0 = crop_token(dumps[0].right);
+
       const std::string left_b = crop_token(dumps[1].left);
       const std::string right_b = crop_token(dumps[1].right);
       const std::string left_l = crop_token(dumps[2].left);
       const std::string right_l = crop_token(dumps[2].right);
+
       const std::string left_undo = crop_token(dumps[3].left);
       const std::string right_undo = crop_token(dumps[3].right);
+
       const std::string left_r = crop_token(dumps[4].left);
       const std::string right_r = crop_token(dumps[4].right);
+
       const std::string left_swap = crop_token(dumps[5].left);
       const std::string right_swap = crop_token(dumps[5].right);
 
@@ -3607,12 +4271,24 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
   } else if (scenario == Scenario::DynamicSwap) {
     const std::vector<FilterDump> dumps = parse_display_filters(output);
+
     auto fail_dynamic = [&](const char* message) {
       std::fprintf(stderr, "FAIL dynamic-swap: %s\n", message);
+
       for (size_t i = 0; i < dumps.size(); ++i) {
-        std::fprintf(stderr, "dump %zu: aspect=%s swapped=%s window=%s content=%s ref_dar=%s visual_left=%s visual_right=%s\n", i, dumps[i].aspect.c_str(), dumps[i].swapped.c_str(), dumps[i].window.c_str(), dumps[i].content.c_str(),
-                     dumps[i].ref_dar.c_str(), dumps[i].visual_left.c_str(), dumps[i].visual_right.c_str());
+        std::fprintf(
+            stderr,
+            "dump %zu: aspect=%s swapped=%s window=%s content=%s ref_dar=%s visual_left=%s visual_right=%s\n",
+            i,
+            dumps[i].aspect.c_str(),
+            dumps[i].swapped.c_str(),
+            dumps[i].window.c_str(),
+            dumps[i].content.c_str(),
+            dumps[i].ref_dar.c_str(),
+            dumps[i].visual_left.c_str(),
+            dumps[i].visual_right.c_str());
       }
+
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
       exit_code = EXIT_FAILURE;
     };
@@ -3624,6 +4300,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     } else {
       const FilterDump& before = dumps[0];
       const FilterDump& after = dumps[1];
+
       WindowSize window_before{};
       WindowSize window_after{};
       ContentViewport content_before{};
@@ -3632,9 +4309,11 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       int dar_before_den = 0;
       int dar_after_num = 0;
       int dar_after_den = 0;
+
       const bool window_ok = parse_window_size(before.window, &window_before) && parse_window_size(after.window, &window_after);
       const bool content_ok = parse_content_viewport(before.content, &content_before) && parse_content_viewport(after.content, &content_after);
       const bool dar_ok = parse_dar(before.ref_dar, &dar_before_num, &dar_before_den) && parse_dar(after.ref_dar, &dar_after_num, &dar_after_den);
+
       const ContentViewport pillar_43 = window_ok ? viewport_for_aspect(window_before, 4.0F / 3.0F) : ContentViewport{};
 
       if (before.aspect != "dynamic" || after.aspect != "dynamic") {
@@ -3728,6 +4407,7 @@ int main(int argc, char** argv) {
 
   const std::string name = argv[1];
   std::vector<std::string> files;
+
   for (int i = 2; i < argc; ++i) {
     files.push_back(argv[i]);
   }
@@ -3738,8 +4418,10 @@ int main(int argc, char** argv) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::Baseline, files);
     }
+
     if (name == "frame-metrics" && files.size() == 2) {
       return run_scenario(Scenario::FrameMetrics, files);
     }
@@ -3761,58 +4443,74 @@ int main(int argc, char** argv) {
     if (name == "hdr-frame-metrics" && files.size() == 2) {
       return run_scenario(Scenario::HdrFrameMetrics, files);
     }
+
     if (name == "event-injection") {
       if (files.size() != 3) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::EventInjection, files);
     }
+
     if (name == "high-dpi-input") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::HighDpiInput, files);
     }
+
     if (name == "pipe-seek" && (files.size() == 2 || files.size() == 3)) {
       return run_scenario(Scenario::PipeSeek, files);
     }
+
     if (name == "seek") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::Seek, files);
     }
+
     if (name == "seek-sync") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::SeekSync, files);
     }
+
     if (name == "clipboard-seek") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::ClipboardSeek, files);
     }
+
     if (name == "still-seek" || name == "startup-still-seek") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(name == "still-seek" ? Scenario::StillSeek : Scenario::StartupStillSeek, files);
     }
+
     if (name == "sync-mismatch") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::SyncMismatch, files);
     }
+
     if (name == "mixed-rate-keyframes" && files.size() == 3) {
       return run_scenario(Scenario::MixedRateKeyframes, files);
     }
@@ -3825,13 +4523,16 @@ int main(int argc, char** argv) {
     if (name == "quantized-sync" && files.size() == 3) {
       return run_scenario(Scenario::QuantizedSync, files);
     }
+
     if (name == "multi-right-sync") {
       if (files.size() != 3) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::MultiRightSync, files);
     }
+
     if (name == "time-shift-sync" && files.size() == 2) {
       return run_scenario(Scenario::TimeShiftSync, files);
     }
@@ -3841,93 +4542,119 @@ int main(int argc, char** argv) {
     if (name == "unequal-duration-loop" && files.size() == 2) {
       return run_scenario(Scenario::UnequalDurationLoop, files);
     }
+
     if (name == "frame-navigation") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::FrameNavigation, files);
     }
+
     if (name == "startup-forward-seek" || name == "startup-keyframe") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(name == "startup-forward-seek" ? Scenario::StartupForwardSeek : Scenario::StartupKeyframe, files);
     }
+
     if (name == "keyframe-navigation") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::KeyframeNavigation, files);
     }
+
     if (name == "keyframe-navigation-eof" || name == "keyframe-navigation-eof-recovery") {
       if (files.size() != 2 && !(name == "keyframe-navigation-eof-recovery" && files.size() == 3)) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(name == "keyframe-navigation-eof" ? Scenario::KeyframeNavigationEof : Scenario::KeyframeNavigationEofRecovery, files);
     }
+
     if (name == "keyframe-navigation-gop25") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::KeyframeNavigationGop25, files);
     }
+
     if (name == "keyframe-navigation-asymmetric") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::KeyframeNavigationAsymmetric, files);
     }
+
     if (name == "keyframe-navigation-union-time-shift") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::KeyframeNavigationUnionTimeShift, files);
     }
+
     if (name == "buffer-forward-only") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::BufferForwardOnly, files);
     }
+
     if (name == "buffer-pingpong") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::BufferPingPong, files);
     }
+
     if (name == "seek-burst-forward") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::SeekBurstForward, files);
     }
+
     if (name == "seek-burst-mixed") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::SeekBurstMixed, files);
     }
+
     if (name == "crop-copy") {
       if (files.size() != 4) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::CropCopy, files);
     }
+
     if (name == "vfr-loop" && files.size() == 2) {
       return run_scenario(Scenario::VfrLoop, files);
     }
+
 #ifdef TEST_WRAP_SEEK
     if (name == "pictures-difference" && files.size() == 2) {
       return run_scenario(Scenario::PicturesDifference, files);
@@ -3942,18 +4669,22 @@ int main(int argc, char** argv) {
       return run_scenario(name == "failed-undo" ? Scenario::FailedUndo : Scenario::FailedRestore, files);
     }
 #endif
+
     if (name == "interactive-crop") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::InteractiveCrop, files);
     }
+
     if (name == "dynamic-swap") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
+
       return run_scenario(Scenario::DynamicSwap, files);
     }
   } catch (const std::exception& exception) {
@@ -3962,5 +4693,6 @@ int main(int argc, char** argv) {
   }
 
   print_usage(argv[0]);
+
   return EXIT_FAILURE;
 }

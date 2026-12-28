@@ -11,6 +11,7 @@ class HudTextCache {
   HudTextCache() = default;
   HudTextCache(const HudTextCache&) = delete;
   HudTextCache& operator=(const HudTextCache&) = delete;
+
   ~HudTextCache() { clear(); }
 
   void clear() {
@@ -18,11 +19,14 @@ class HudTextCache {
       SDL_DestroyTexture(texture_);
       texture_ = nullptr;
     }
+
     font_ = nullptr;
     text_.clear();
+
     wrap_width_ = 0;
     width_ = 0;
     height_ = 0;
+
     color_ = SDL_Color{};
   }
 
@@ -30,30 +34,39 @@ class HudTextCache {
     if (texture_ != nullptr && font_ == font && text_ == text && wrap_width_ == wrap_width && color_.r == color.r && color_.g == color.g && color_.b == color.b && color_.a == color.a) {
       return;
     }
-    SDL_Surface* surface = wrap_width > 0 ? TTF_RenderText_Blended_Wrapped(font, text.c_str(), text.length(), color, wrap_width)
-                                          : TTF_RenderText_Blended(font, text.c_str(), text.length(), color);
+
+    SDL_Surface* surface = wrap_width > 0 ? TTF_RenderText_Blended_Wrapped(font, text.c_str(), text.length(), color, wrap_width) : TTF_RenderText_Blended(font, text.c_str(), text.length(), color);
     if (surface == nullptr) {
       throw std::runtime_error(std::string("Rendering HUD text: ") + SDL_GetError());
     }
+
     SDL_Texture* next_texture = SDL_CreateTextureFromSurface(renderer, surface);
+
     const int next_width = surface->w;
     const int next_height = surface->h;
+
     SDL_DestroySurface(surface);
+
     if (next_texture == nullptr) {
       throw std::runtime_error(std::string("Creating HUD texture: ") + SDL_GetError());
     }
+
     SDL_DestroyTexture(texture_);
+
     texture_ = next_texture;
     font_ = font;
     text_ = text;
     wrap_width_ = wrap_width;
     color_ = color;
+
     width_ = next_width;
     height_ = next_height;
   }
 
   SDL_Texture* texture() const { return texture_; }
+
   int width() const { return width_; }
+
   int height() const { return height_; }
 
  private:
@@ -62,6 +75,7 @@ class HudTextCache {
   std::string text_;
   int wrap_width_{0};
   SDL_Color color_{};
+
   int width_{0};
   int height_{0};
 };

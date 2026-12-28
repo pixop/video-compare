@@ -1,7 +1,7 @@
 #include "string_utils.h"
 #include <algorithm>
-#include <cerrno>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <iostream>
 #include <iterator>
@@ -34,6 +34,7 @@ std::vector<std::string> string_split(const std::string& string, char delim) {
 std::vector<std::string> tokenize_command_line_options(const std::string& input) {
   std::vector<std::string> tokens;
   std::string current;
+
   bool in_single_quotes = false;
   bool in_double_quotes = false;
   bool escaping = false;
@@ -84,6 +85,7 @@ std::vector<std::string> tokenize_command_line_options(const std::string& input)
       in_single_quotes = true;
       continue;
     }
+
     if (ch == '"') {
       in_double_quotes = true;
       continue;
@@ -111,9 +113,11 @@ std::string format_command_line_for_log(const std::vector<std::string>& args) {
     if (!first) {
       result.push_back(' ');
     }
+
     first = false;
 
     bool needs_quotes = false;
+
     for (char ch : arg) {
       if (std::isspace(static_cast<unsigned char>(ch)) != 0 || ch == '"' || ch == '\\') {
         needs_quotes = true;
@@ -127,12 +131,15 @@ std::string format_command_line_for_log(const std::vector<std::string>& args) {
     }
 
     result.push_back('"');
+
     for (char ch : arg) {
       if (ch == '"' || ch == '\\') {
         result.push_back('\\');
       }
+
       result.push_back(ch);
     }
+
     result.push_back('"');
   }
 
@@ -142,13 +149,16 @@ std::string format_command_line_for_log(const std::vector<std::string>& args) {
 std::string format_position(const double position, const bool use_compact) {
   const std::string sign = position < 0 ? "-" : "";
   const long long milliseconds = std::llround(std::fabs(position) * 1000.0);
+
   const long long seconds = milliseconds / 1000;
   const long long minutes = seconds / 60;
+
   const long long hours = minutes / 60;
 
   if (!use_compact || minutes >= 60) {
     return string_sprintf("%s%02lld:%02lld:%02lld.%03lld", sign.c_str(), hours, minutes % 60, seconds % 60, milliseconds % 1000);
   }
+
   if (seconds >= 60) {
     return string_sprintf("%s%02lld:%02lld.%03lld", sign.c_str(), minutes, seconds % 60, milliseconds % 1000);
   }
@@ -167,7 +177,9 @@ double parse_strict_double(const std::string& s) {
 
   char* end = nullptr;
   const char* str = s.c_str();
+
   errno = 0;
+
   double val = std::strtod(str, &end);
 
   // -Ofast can optimize isfinite() away. Require a decimal number and
@@ -187,30 +199,39 @@ double parse_timestamps_to_seconds(const std::string& timestamp) {
   // The sign applies to the whole timestamp, including -0:00.080.
   const bool negative = timestamp.front() == '-';
   const bool has_sign = negative || timestamp.front() == '+';
+
   const auto parts = string_split(timestamp.substr(has_sign ? 1 : 0), ':');
+
   if (parts.empty() || parts.size() > 3) {
     throw std::invalid_argument("Invalid timestamp format");
   }
 
   double whole_minutes = 0;
+
   for (size_t i = 0; i + 1 < parts.size(); ++i) {
     if (parts[i].empty() || parts[i].find_first_not_of("0123456789") != std::string::npos) {
       throw std::invalid_argument("Invalid numeric value in timestamp");
     }
+
     whole_minutes = whole_minutes * 60 + std::stoi(parts[i]);
   }
+
   if (parts.back().empty() || parts.back().find_first_of("+-") == 0) {
     throw std::invalid_argument("Invalid numeric value in timestamp");
   }
+
   const double seconds = whole_minutes * 60 + parse_strict_double(parts.back());
+
   return negative ? -seconds : seconds;
 }
 
 int64_t parse_time_shift_offset_ms(const std::string& timestamp) {
   const double seconds = parse_timestamps_to_seconds(timestamp);
+
   if (std::fabs(seconds) >= std::numeric_limits<int64_t>::max() / AV_TIME_BASE) {
     throw std::out_of_range("Time shift exceeds the timestamp range");
   }
+
   return std::llround(seconds * 1000.0);
 }
 
@@ -219,7 +240,9 @@ double parse_timestamp_for_seek_seconds(const std::string& timestamp) {
   // that rounding interval so seeking backward includes the original frame.
   constexpr double kHalfMillisecondSeconds = 0.0005;
   const size_t decimal_point = timestamp.find('.');
+
   const bool millisecond_precision = decimal_point != std::string::npos && timestamp.size() - decimal_point - 1 == 3;
+
   return parse_timestamps_to_seconds(timestamp) + (millisecond_precision ? kHalfMillisecondSeconds : 0.0);
 }
 
@@ -309,6 +332,7 @@ std::string stringify_fraction(const uint64_t num, const uint64_t den, const uns
   // perform first step of long division
   // also cancel early if there is no fractional part
   uint64_t tmp = num % den;
+
   if (tmp == 0 || precision == 0) {
     return result;
   }
@@ -318,10 +342,13 @@ std::string stringify_fraction(const uint64_t num, const uint64_t den, const uns
 
   // fractional part can be computed using long divison
   result += '.';
+
   for (size_t i = 0; i < precision; ++i) {
     tmp *= base;
+
     char nextDigit = '0' + static_cast<char>(tmp / den);
     result.push_back(nextDigit);
+
     tmp %= den;
   }
 
@@ -389,6 +416,7 @@ std::string stringify_bit_rate(const int64_t bit_rate, const unsigned precision)
   if (unit != 0) {
     char first = FILE_SIZE_UNITS[unit][0];
     first += 'a' - 'A';
+
     result.push_back(first);
   }
 
@@ -423,6 +451,7 @@ std::string stringify_pixel_format(const AVPixelFormat pixel_format, const AVCol
   }
 
   const std::string range_color_space_separator = !color_range_str.empty() && !color_space_str.empty() ? ", " : "";
+
   const std::string range_and_color_space = !color_range_str.empty() || !color_space_str.empty() ? string_sprintf(" (%s%s%s)", color_range_str.c_str(), range_color_space_separator.c_str(), color_space_str.c_str()) : "";
 
   return string_sprintf("%s%s", av_get_pix_fmt_name(pixel_format), range_and_color_space.c_str());

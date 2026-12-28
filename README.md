@@ -252,8 +252,6 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 
 - `P`: Print mouse position and pixel value under cursor to console
 - `M`: Print frame metrics to console
-- `Ctrl+M`: Start or cancel PixVQA analysis of buffered frames
-- `Alt+M`: Start or cancel a timed PixVQA capture
 - `F`: Save both frames and the on-screen content as PNG images
 - `I`: Toggle fast/high-quality resizing for input alignment
 - `T`: Toggle nearest-neighbor/bilinear video texture filtering
@@ -290,6 +288,8 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 - `Ctrl+Shift+1..0`: Switch directly to right video 1–10
 - `Ctrl+C` / `Cmd+C`: Copy the current timestamp of the left video to the clipboard
 - `Ctrl+V` / `Cmd+V`: Paste a timestamp from the clipboard and seek to that position
+- `Ctrl+M`: Start or cancel PixVQA analysis of buffered frames
+- `Alt+M`: Start or cancel a timed PixVQA capture
 - `Ctrl` + `+/-`: Time-shift right video by 10 frames
 - `Alt` + `+/-`: Time-shift right video by 100 frames
 

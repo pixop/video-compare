@@ -1,8 +1,8 @@
 #pragma once
 
-#include "hdr_color.h"
 #include <string>
 #include <vector>
+#include "hdr_color.h"
 
 extern "C" {
 #include <libavutil/frame.h>

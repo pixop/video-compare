@@ -23,18 +23,24 @@ Side Side::None() {
 }
 
 size_t Side::as_index() const {
-  if (type_ == SideType::Left)
+  if (type_ == SideType::Left) {
     return 0;
-  if (type_ == SideType::Right)
-    return 1;                      // For backward compat with existing arrays
+  }
+  if (type_ == SideType::Right) {
+    return 1;  // For backward compat with existing arrays
+  }
+
   return static_cast<size_t>(-1);  // NONE
 }
 
 size_t Side::as_simple_index() const {
-  if (type_ == SideType::Left)
+  if (type_ == SideType::Left) {
     return 0;
-  if (type_ == SideType::Right)
+  }
+  if (type_ == SideType::Right) {
     return 1;
+  }
+
   return 0;  // Default to LEFT for NONE
 }
 
@@ -50,6 +56,7 @@ bool Side::operator<(const Side& other) const {
   if (type_ != other.type_) {
     return static_cast<int>(type_) < static_cast<int>(other.type_);
   }
+
   return right_index_ < other.right_index_;
 }
 
@@ -58,13 +65,18 @@ size_t Side::hash() const {
 }
 
 std::string Side::to_string() const {
-  if (type_ == SideType::Left)
+  if (type_ == SideType::Left) {
     return "LEFT";
+  }
+
   if (type_ == SideType::Right) {
-    if (right_index_ == 0)
+    if (right_index_ == 0) {
       return "RIGHT";
+    }
+
     return "RIGHT" + std::to_string(right_index_ + 1);
   }
+
   return "NONE";
 }
 

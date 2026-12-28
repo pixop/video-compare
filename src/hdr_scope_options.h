@@ -1,7 +1,7 @@
 #pragma once
 
-#include "scope_color.h"
 #include <string>
+#include "scope_color.h"
 
 namespace hdr_scope {
 

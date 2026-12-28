@@ -25,6 +25,7 @@ constexpr SpecialWindow SPECIAL_WINDOWS[] = {
 
 bool is_special_period(const int unix_day) {
   constexpr size_t window_count = sizeof(SPECIAL_WINDOWS) / sizeof(SPECIAL_WINDOWS[0]);
+
   constexpr int first_day = SPECIAL_WINDOWS[0].start_day;
   constexpr int last_day = SPECIAL_WINDOWS[window_count - 1].end_day;
 
@@ -50,6 +51,7 @@ bool is_special_period(const int unix_day) {
 
 void maybe_log_runtime_note() {
   const std::time_t now = std::time(nullptr);
+
   // Keep this UTC-based: unix_day is days since the Unix epoch in UTC
   const int unix_day = static_cast<int>(now / 86400);
 

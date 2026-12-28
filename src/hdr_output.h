@@ -1,10 +1,10 @@
 #pragma once
 
-#include "hdr_color.h"
 #include <SDL3/SDL.h>
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "hdr_color.h"
 
 namespace hdr_output {
 
@@ -31,10 +31,9 @@ struct NativeHdrStatus {
   std::string renderer_name;
 
   bool display_output_may_clip() const { return !display_hdr_enabled; }
+
   // Strict native mode retains its clipping warning if HDR is lost after launch.
-  bool use_native_texture(Mode mode) const {
-    return output_hdr_capable && (mode == Mode::Native || (mode == Mode::Auto && display_hdr_enabled));
-  }
+  bool use_native_texture(Mode mode) const { return output_hdr_capable && (mode == Mode::Native || (mode == Mode::Auto && display_hdr_enabled)); }
 };
 
 // SDL multiplies the requested draw scale by the renderer SDR white point.
@@ -50,13 +49,17 @@ template <typename Pixel, typename Write>
 bool try_write_texture(SDL_Texture* texture, const SDL_Rect& destination, Write write) {
   void* pixels = nullptr;
   int pitch = 0;
+
   if (!SDL_LockTexture(texture, &destination, &pixels, &pitch)) {
     return false;
   }
+
   struct Unlock {
     SDL_Texture* texture;
+
     ~Unlock() { SDL_UnlockTexture(texture); }
   } unlock{texture};
+
   write(static_cast<Pixel*>(pixels), pitch);
   return true;
 }
@@ -72,16 +75,18 @@ struct NativeHdrInactiveWarningLayout {
   float fill_h{0.f};
 };
 
-inline NativeHdrInactiveWarningLayout layout_inactive_display_warning(const int drawable_width, const int label_width, const int label_height, const int horizontal_margin = 16,
-                                                                     const float pad = 4.0F) {
+inline NativeHdrInactiveWarningLayout layout_inactive_display_warning(const int drawable_width, const int label_width, const int label_height, const int horizontal_margin = 16, const float pad = 4.0F) {
   NativeHdrInactiveWarningLayout layout;
   layout.text_x = static_cast<float>(drawable_width / 2 - label_width / 2);
   layout.text_y = pad + 2.0F;
+
   layout.fill_x = layout.text_x - pad;
   layout.fill_y = pad;
   layout.fill_w = static_cast<float>(label_width) + 2.0F * pad;
   layout.fill_h = static_cast<float>(label_height) + 2.0F * pad;
+
   (void)horizontal_margin;
+
   return layout;
 }
 

@@ -13,9 +13,9 @@
 #include <thread>
 #include <vector>
 #include "metrics_options.h"
+#include "pixvqa/fipc_sequence.hpp"
 #include "pixvqa_error.h"
 #include "pixvqa_picture.h"
-#include "pixvqa/fipc_sequence.hpp"
 
 struct AVFrame;
 
@@ -56,8 +56,10 @@ struct FrameContext {
   bool swapped{false};
   int64_t duration_us{0};
   ConversionFit fit{ConversionFit::Stretch};
+
   hdr_color::InputSettings left_settings{}, right_settings{};
   SDL_Rect left_visible{}, right_visible{};
+
   Mode mode{Mode::Frame};
   fipc::Rate rate{};
   std::string left_file, right_file;  // frozen visual order, only basenames are exported
@@ -82,22 +84,27 @@ struct Score {
   std::string clamp;
   std::string side, effective;
   double raw{0};
+
   // Companion estimate for a pooled CVQA result. Zero height means the
   // worker did not negotiate MOS. Never substitute this value for QCS.
   int mos_height{0};
   double estimated_mos{0};
   std::string mos_method, mos_version, mos_unavailable;
+
   std::vector<Sample> samples;
   std::vector<FailedSample> failures;
   bool windows{false};  // SimpleVQA regression trace, as opposed to a legacy pooled-only score.
   uint64_t excluded{0}, worst_index{0}, spatial_samples{0};
+
   double minimum{0}, qcs{0};
   bool minimum_perfect{false};
   fipc::Bounds bounds{};
   std::string qcs_unavailable, sample_error;
 
   bool pooled_only() const { return fipc::pooled_only(name, windows); }
+
   bool supports_qcs() const { return fipc::supports_qcs(name, windows); }
+
   const char* kind(Mode mode) const;
   const char* pooling() const;
 };
@@ -125,30 +132,36 @@ struct Dimensions {
 struct Result {
   uint64_t id{0};  // zero is a preload report
   FrameContext context;
+
   fipc::Picture left, right;
   std::string left_key, right_key;
   Dimensions canvas, left_source, right_source;
   Timing first{};
+
   std::string worker, protocol, version, build;
   bool qcs_enabled{false};
   std::string qcs_ranges;
   std::string simple_sampling;  // fixed, native, legacy or empty if not requested
   fipc::SimpleSchedule simple;
+
   std::string device;
   std::map<std::string, ModelInfo> models;  // FIPC metric name -> load or preload outcome
   std::string cvvdp_display;
   VmafInfo vmaf;
   CambiInfo cambi;
+
   std::vector<Score> scores;
   std::vector<Timing> timeline;
   uint64_t span_us{0};
   bool short_eof{false};
   uint64_t submitted{0}, processed{0};
+
   Error error;
   std::string export_error;
   std::vector<std::string> files;
 
   bool has_model(const std::string& metric) const { return models.count(metric) != 0; }
+
   const char* status() const;
 };
 
@@ -163,17 +176,22 @@ class Client {
   // Never waits for a preceding job, the subprocess or the scoring thread.
   bool submit(const AVFrame* left, const AVFrame* right, FrameContext context, Error& error);
   bool submit(const PairView& pair, FrameContext context, Error& error);
+
   // A buffer snapshot is sealed at submission. A live capture starts
   // with one pair and can accept at most two additional unconsumed pairs.
   bool sequence(const std::vector<PairView>& pairs, FrameContext context, Error& error);
   bool has_credit();
   bool append(const PairView& pair, Error& error);
   void finish(bool short_eof);
+
   size_t processed() const { return processed_.load(); }
+
   static constexpr size_t max_sequence_pairs = 100000;
   bool poll(Result& result);
   bool cancel();
+
   Stage stage() const { return stage_.load(); }
+
   uint64_t last_id() const { return next_id_ - 1; }  // submission thread only
 
  private:
@@ -183,15 +201,18 @@ class Client {
 
   const metrics::Options options_;
   const Timeouts timeouts_;
+
   std::mutex mutex_;
   std::condition_variable wake_;
   std::unique_ptr<Job> job_;
   std::unique_ptr<Result> completed_, preload_;
   uint64_t next_id_{1};
+
   bool busy_{false};
   bool stop_{false}, waiting_{false}, cancelled_{false};
   std::atomic<size_t> processed_{0};
   std::atomic<Stage> stage_{Stage::Idle};
+
   std::atomic<bool> interrupt_{false};
   std::thread thread_;
 };

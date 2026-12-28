@@ -31,18 +31,22 @@ const char* find_cstr(const AVFrame* frame, const char* key) {
   }
 
   const AVDictionaryEntry* entry = av_dict_get(frame->metadata, key, nullptr, 0);
+
   return entry != nullptr ? entry->value : nullptr;
 }
 
 int get_int(const AVFrame* frame, const char* key, int default_value) {
   const char* value = find_cstr(frame, key);
+
   if (value == nullptr || value[0] == '\0') {
     return default_value;
   }
 
   errno = 0;
+
   char* end = nullptr;
   const long parsed = std::strtol(value, &end, 10);
+
   if (end == value || *end != '\0' || errno == ERANGE || parsed < INT_MIN || parsed > INT_MAX) {
     return default_value;
   }
@@ -66,6 +70,7 @@ std::string require_key(const AVFrame* frame) {
   assert(frame != nullptr);
 
   const char* value = find_cstr(frame, KEY);
+
   if (value == nullptr || value[0] == '\0') {
     throw ffmpeg::Error{"required frame_key metadata is missing"};
   }
@@ -113,6 +118,7 @@ int get_original_height(const AVFrame* frame, int fallback) {
 
 void set_original_dimensions(AVFrame* frame, int width, int height) {
   assert(frame != nullptr);
+
   set_int(frame, ORIGINAL_WIDTH, width);
   set_int(frame, ORIGINAL_HEIGHT, height);
 }
@@ -123,6 +129,7 @@ int conversion_flags(const AVFrame* frame) {
 
 void set_conversion_source(AVFrame* converted, const AVFrame* filtered, int flags) {
   set_int(converted, "video_compare_conversion_flags", flags);
+
   // Playback replaces frame duration with a rolling average. Timed
   // measurements need the actual duration of the last filtered picture.
   set_int(converted, SOURCE_DURATION, ffmpeg::frame_duration(filtered));
@@ -132,6 +139,7 @@ void set_conversion_source(AVFrame* converted, const AVFrame* filtered, int flag
 
 int64_t source_duration(const AVFrame* frame) {
   const auto* duration = find_cstr(frame, SOURCE_DURATION);
+
   return duration ? std::strtoll(duration, nullptr, 10) : 0;
 }
 
@@ -153,6 +161,7 @@ bool try_display_aspect_ratio(const AVFrame* frame, AVRational* dar) {
 
 std::string make_frame_key(const int64_t pts, int filter_generation) {
   const int generation = filter_generation < 0 ? 0 : filter_generation;
+
   return std::to_string(pts) + ":" + std::to_string(generation);
 }
 

@@ -27,6 +27,7 @@ namespace video_filter_state {
 inline std::pair<int, int> crop_space_from_configured_chain(AVFilterContext* buffersrc, AVFilterContext* buffersink, const int pre_filter_count, const int fallback_width, const int fallback_height) {
   int width = std::max(1, fallback_width);
   int height = std::max(1, fallback_height);
+
   if (buffersrc == nullptr || buffersrc->nb_outputs == 0 || buffersrc->outputs[0] == nullptr) {
     return {width, height};
   }
@@ -39,6 +40,7 @@ inline std::pair<int, int> crop_space_from_configured_chain(AVFilterContext* buf
     if (link->dst == nullptr || link->dst == buffersink || link->dst->nb_outputs == 0 || link->dst->outputs[0] == nullptr) {
       break;
     }
+
     link = link->dst->outputs[0];
     width = std::max(1, link->w);
     height = std::max(1, link->h);
@@ -51,21 +53,22 @@ inline std::pair<int, int> crop_space_from_configured_chain(AVFilterContext* buf
 
 class VideoFilterer : public SideAware {
  public:
-  VideoFilterer(const Side& side,
-                const Demuxer* demuxer,
-                const VideoDecoder* video_decoder,
-                const ToneMapping tone_mapping_mode,
-                const ToneMapAlgorithm tone_map_algorithm,
-                const float boost_tone,
-                const std::string& custom_video_filters,
-                const std::string& custom_color_space,
-                const std::string& custom_color_range,
-                const std::string& custom_color_primaries,
-                const std::string& custom_color_trc,
-                const VideoFilterContext* video_filter_context,
-                const bool disable_auto_filters,
-                const bool native_hdr_presentation = false,
-                const hdr_metadata::NativeColorTags* native_color_tags = nullptr);
+  VideoFilterer(
+      const Side& side,
+      const Demuxer* demuxer,
+      const VideoDecoder* video_decoder,
+      const ToneMapping tone_mapping_mode,
+      const ToneMapAlgorithm tone_map_algorithm,
+      const float boost_tone,
+      const std::string& custom_video_filters,
+      const std::string& custom_color_space,
+      const std::string& custom_color_range,
+      const std::string& custom_color_primaries,
+      const std::string& custom_color_trc,
+      const VideoFilterContext* video_filter_context,
+      const bool disable_auto_filters,
+      const bool native_hdr_presentation = false,
+      const hdr_metadata::NativeColorTags* native_color_tags = nullptr);
   ~VideoFilterer();
 
   void init();
@@ -77,6 +80,7 @@ class VideoFilterer : public SideAware {
   // Set only while workers are idle. A recovery seek replays the GOP up
   // through the picture that is still in the display buffer.
   void discard_through(int64_t pts) { discard_through_pts_ = pts; }
+
   bool send(AVFrame* decoded_frame);
   bool receive(AVFrame* filtered_frame);
   AVRational output_frame_rate() const;
@@ -115,11 +119,13 @@ class VideoFilterer : public SideAware {
   int64_t fps_origin_ticks_{0};
   int64_t next_input_pts_{AV_NOPTS_VALUE};
   int64_t discard_through_pts_{AV_NOPTS_VALUE};
+
   const ToneMapping tone_mapping_mode_;
   const ToneMapAlgorithm tone_map_algorithm_;
   const float boost_tone_{1.0F};
   const bool native_hdr_presentation_{false};
   const hdr_metadata::NativeColorTags native_color_tags_{};
+
   const bool check_still_icc_{false};
   bool warned_still_icc_{false};
 
@@ -135,6 +141,7 @@ class VideoFilterer : public SideAware {
 #if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
   AVChromaLocation chroma_location_;
 #endif
+
   AVRational sample_aspect_ratio_;
   AVRational time_base_;
 

@@ -13,6 +13,7 @@ class ReportFile {
   ~ReportFile();
   ReportFile(const ReportFile&) = delete;
   ReportFile& operator=(const ReportFile&) = delete;
+
   static bool exists(const std::string& path);
   bool create(const std::string& temporary);
   void write(const std::string& data);

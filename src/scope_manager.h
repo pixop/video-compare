@@ -32,8 +32,20 @@ class ScopeManager {
   void set_roi(const ScopeWindow::Roi& roi, int canvas_width, int canvas_height);
   void bump_native_hdr_waveform_epoch();
   void clear_native_hdr_waveform_preview();
-  bool submit_native_hdr_waveform_async(const AVFrame* left, const AVFrame* right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h,
-                                        const ScopeWindow::Roi& roi, int pane_width, int pane_height, const std::string& left_key, const std::string& right_key, hdr_color::ReferencePair levels);
+  bool submit_native_hdr_waveform_async(
+      const AVFrame* left,
+      const AVFrame* right,
+      ConversionFit fit,
+      int left_content_w,
+      int left_content_h,
+      int right_content_w,
+      int right_content_h,
+      const ScopeWindow::Roi& roi,
+      int pane_width,
+      int pane_height,
+      const std::string& left_key,
+      const std::string& right_key,
+      hdr_color::ReferencePair levels);
   bool poll_native_hdr_waveform_ready(const std::string& expected_left_key, const std::string& expected_right_key, bool playing, int64_t now_us);
   void render_native_hdr_waveform_if_needed();
 
@@ -42,10 +54,13 @@ class ScopeManager {
 
   // Submit current pair of frames to all active scope workers
   void submit_jobs(const AVFrame* left_frame, const AVFrame* right_frame);
+
   // Wait for all submitted jobs to complete
   void wait_all();
+
   // Render all open scope windows (main thread)
   void render_all();
+
   // Returns true if any scope window requested a refresh (e.g., resize)
   bool consume_refresh_request();
 
@@ -54,6 +69,7 @@ class ScopeManager {
 
   // True once the native HDR waveform worker thread has been started (first valid submit).
   bool native_hdr_waveform_worker_running() const { return native_hdr_slot_ != nullptr; }
+
   bool native_hdr_scope_window_open() const;
   bool native_hdr_scope_resubmit_due_pending() const;
   void clear_native_hdr_scope_resubmit_due();
@@ -61,6 +77,7 @@ class ScopeManager {
 
   // Fatal error handling for scope worker threads (e.g. bad filter options causing avfilter parse/config failures)
   bool has_fatal_error() const { return fatal_error_.load(std::memory_order_relaxed); }
+
   std::string fatal_error_message() const;
 
  private:
@@ -70,10 +87,12 @@ class ScopeManager {
     std::thread thread_;
     std::mutex mutex_;
     std::condition_variable cv_;
+
     const AVFrame* left_frame_{nullptr};
     const AVFrame* right_frame_{nullptr};
     bool has_job_{false};
     bool stop_{false};
+
     uint64_t job_seq_{0};
     uint64_t done_seq_{0};
   };
@@ -101,9 +120,11 @@ class ScopeManager {
   struct NativeHdrWaveformSlot {
     std::mutex mutex_;
     std::condition_variable cv_;
+
     std::unique_ptr<hdr_scope_job::NativeHdrWaveformJob> pending_;
     hdr_scope_job::NativeHdrScopeCompleted completed_;
     bool completed_ready_{false};
+
     bool stop_{false};
     std::thread thread_;
   };

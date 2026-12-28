@@ -1,10 +1,10 @@
 #pragma once
 
-#include "conversion_geometry.h"
-#include "hdr_luminance_waveform.h"
 #include <array>
 #include <cstdint>
 #include <vector>
+#include "conversion_geometry.h"
+#include "hdr_luminance_waveform.h"
 
 extern "C" {
 #include <libavutil/frame.h>
@@ -55,7 +55,6 @@ int cb_cr_bins_to_flat_index(int cb_bin, int cr_bin);
 
 int flat_index_from_rgb48(uint16_t r, uint16_t g, uint16_t b);
 
-
 struct Bt2111BarTarget {
   const char* name;
   uint16_t r;
@@ -73,21 +72,53 @@ uint64_t shared_density_scale_max(const VectorscopeData& data);
 
 void qualify_pane(const AVFrame& frame, PaneVectorscope& pane_out);
 
-void accumulate_pane_vectorscope_scalar_baseline(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, PaneVectorscope& out,
-                                                 float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+void accumulate_pane_vectorscope_scalar_baseline(
+    const AVFrame& frame,
+    const hdr_luminance_waveform::WaveformHorizon& horizon,
+    ConversionFit fit,
+    int content_w,
+    int content_h,
+    PaneVectorscope& out,
+    float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
-void accumulate_pane_vectorscope_optimized(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, PaneVectorscope& out,
-                                           float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+void accumulate_pane_vectorscope_optimized(
+    const AVFrame& frame,
+    const hdr_luminance_waveform::WaveformHorizon& horizon,
+    ConversionFit fit,
+    int content_w,
+    int content_h,
+    PaneVectorscope& out,
+    float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
 // force_row_workers: 0 = default policy, 1 = serial, >=2 = that pool size (tests only; capped at 4).
-void accumulate_pane_vectorscope_with_row_workers(const AVFrame& frame, const hdr_luminance_waveform::WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, PaneVectorscope& out,
-                                                  int force_row_workers, float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
+void accumulate_pane_vectorscope_with_row_workers(
+    const AVFrame& frame,
+    const hdr_luminance_waveform::WaveformHorizon& horizon,
+    ConversionFit fit,
+    int content_w,
+    int content_h,
+    PaneVectorscope& out,
+    int force_row_workers,
+    float sdr_white_nits = hdr_color::kDefaultSdrWhiteNits);
 
 const std::array<uint8_t, 4>& last_vectorscope_dispatch_slots();
 
 void release_vectorscope_row_workers();
 
-void compute_vectorscope_data(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y,
-                              int roi_w, int roi_h, VectorscopeData& out, hdr_color::ReferencePair levels = {}, ScopeColorMode mode = ScopeColorMode::Yuv);
+void compute_vectorscope_data(
+    const AVFrame& left,
+    const AVFrame& right,
+    ConversionFit fit,
+    int left_content_w,
+    int left_content_h,
+    int right_content_w,
+    int right_content_h,
+    int roi_x,
+    int roi_y,
+    int roi_w,
+    int roi_h,
+    VectorscopeData& out,
+    hdr_color::ReferencePair levels = {},
+    ScopeColorMode mode = ScopeColorMode::Yuv);
 
 }  // namespace hdr_vectorscope

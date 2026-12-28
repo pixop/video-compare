@@ -17,10 +17,12 @@ static playback_seek::SeekRequest base_request() {
   request.force_seek_current_position = false;
   request.all_sides_multi_frame = true;
   request.shift_right_frames = 0;
+
   request.shortest_duration = 10.0;
   request.left_pts = 1000000;
   request.unadjusted_static_right_time_shift = 0;
   request.time_shift_multiplier = AVRational{1, 1};
+
   request.left.start_time = 0.0F;
   request.left.first_pts = 0;
   request.left.delta_pts = 40000;
@@ -31,6 +33,7 @@ static playback_seek::SeekRequest base_request() {
   right.first_pts = 0;
   right.delta_pts = 40000;
   right.single_frame = false;
+
   request.rights.push_back(right);
 
   return request;
@@ -42,6 +45,7 @@ static void expect_i64(const char* label, const int64_t got, const int64_t expec
     failures++;
     return;
   }
+
   std::printf("PASS %s -> %lld\n", label, static_cast<long long>(got));
 }
 
@@ -51,6 +55,7 @@ static void expect_bool(const char* label, const bool got, const bool expected) 
     failures++;
     return;
   }
+
   std::printf("PASS %s -> %s\n", label, got ? "true" : "false");
 }
 
@@ -60,6 +65,7 @@ static void expect_near(const char* label, const float got, const float expected
     failures++;
     return;
   }
+
   std::printf("PASS %s -> %.8g\n", label, static_cast<double>(got));
 }
 
@@ -80,14 +86,19 @@ int main() {
     MediaFrameDetectionState video;
     video.note_frame(0);
     expect_bool("first picture is inconclusive", video.cardinality() == MediaFrameCardinality::Unknown, true);
+
     video.finish_decode(false, 0);
+
     auto request = base_request();
     request.left_pts = 0;
     request.seek_relative = 2.0F;
     request.left.single_frame = video.cardinality() == MediaFrameCardinality::SingleFrame;
+
     expect_near("interrupted decode preserves forward seek", plan_seek(request).left_target_position, 2.0F);
+
     video.note_frame(50);
     expect_bool("two distinct timestamps establish video", video.cardinality() == MediaFrameCardinality::MultiFrame, true);
+
     video.finish_decode(true, 0);
     expect_bool("EOF preserves video detection", video.cardinality() == MediaFrameCardinality::MultiFrame, true);
   }
@@ -97,7 +108,9 @@ int main() {
     still.note_frame(20);
     still.note_frame(20);
     still.finish_decode(true, 20);
+
     expect_bool("one distinct timestamp through EOF establishes a still", still.cardinality() == MediaFrameCardinality::SingleFrame, true);
+
     still.finish_decode(false, 20);
     expect_bool("seeking preserves a confirmed still", still.cardinality() == MediaFrameCardinality::SingleFrame, true);
   }
@@ -107,13 +120,16 @@ int main() {
     tail.finish_decode(false, 0);
     tail.note_frame(99);
     tail.finish_decode(true, 0);
+
     expect_bool("a seek to the final picture cannot establish a still", tail.cardinality() == MediaFrameCardinality::Unknown, true);
 
     MediaFrameDetectionState restart;
     restart.note_frame(20);
     restart.finish_decode(false, 20);
     restart.finish_decode(true, 20);
+
     expect_bool("empty read cannot confirm an earlier partial decode", restart.cardinality() == MediaFrameCardinality::Unknown, true);
+
     restart.note_frame(20);
     restart.finish_decode(true, 20);
     expect_bool("rereading from a nonzero stream start confirms the still", restart.cardinality() == MediaFrameCardinality::SingleFrame, true);
@@ -122,6 +138,7 @@ int main() {
   {
     const playback_seek::SeekRequest request = base_request();
     const playback_seek::SeekPlan plan = plan_seek(request);
+
     expect_near("relative left target", plan.left_target_position, left_restore(request) + 0.04F);
     expect_near("relative left restore", plan.left_restore_position, left_restore(request));
     expect_near("relative right target", plan.rights[0].target_position, right_restore(request, 0) + 0.04F);
@@ -132,6 +149,7 @@ int main() {
   {
     playback_seek::SeekRequest request = base_request();
     request.seek_relative = -0.04F;
+
     const playback_seek::SeekPlan plan = plan_seek(request);
     expect_bool("negative relative seek is backward", plan.backward, true);
     expect_near("backward left target", plan.left_target_position, left_restore(request) - 0.04F);
@@ -142,6 +160,7 @@ int main() {
     playback_seek::SeekRequest request = base_request();
     request.seek_relative = 0.0F;
     request.shift_right_frames = 1;
+
     const playback_seek::SeekPlan plan = plan_seek(request);
     expect_bool("shift-right forces backward", plan.backward, true);
     expect_near("shift-right left stays current", plan.left_target_position, left_restore(request));
@@ -152,6 +171,7 @@ int main() {
     request.seek_relative = 0.0F;
     request.force_seek_current_position = true;
     request.all_sides_multi_frame = true;
+
     expect_bool("force-current all multi-frame is backward", plan_seek(request).backward, true);
 
     request.all_sides_multi_frame = false;
@@ -164,6 +184,7 @@ int main() {
     request.seek_relative = 0.5F;
     request.left.single_frame = true;
     request.left.delta_pts = 40000;
+
     const playback_seek::SeekPlan plan = plan_seek(request);
     const float rewritten = static_cast<float>(40000 * AV_TIME_TO_SEC);
 
@@ -178,6 +199,7 @@ int main() {
     request.seek_relative = -0.5F;
     request.left.single_frame = true;
     request.left.delta_pts = 40000;
+
     const playback_seek::SeekPlan plan = plan_seek(request);
     const float rewritten = static_cast<float>(40000 * AV_TIME_TO_SEC);
 
@@ -192,6 +214,7 @@ int main() {
     request.seek_relative = -0.5F;
     request.rights[0].single_frame = true;
     request.rights[0].delta_pts = 40000;
+
     const playback_seek::SeekPlan plan = plan_seek(request);
     const float rewritten = static_cast<float>(40000 * AV_TIME_TO_SEC);
 
@@ -245,6 +268,7 @@ int main() {
     request.seek_relative = -0.5F;
     request.rights[0].single_frame = true;
     request.rights[0].delta_pts = 40000;
+
     const playback_seek::SeekPlan plan = plan_seek(request);
 
     expect_bool("right still-frame rewrite does not flip backward", plan.backward, true);
@@ -256,6 +280,7 @@ int main() {
     request.seek_relative = -2.0F;
     request.left.first_pts = 500000;
     request.rights[0].first_pts = 250000;
+
     const playback_seek::SeekPlan plan = plan_seek(request);
     expect_near("left clamps to known first pts", plan.left_target_position, 500000 * AV_TIME_TO_SEC + request.left.start_time);
     expect_near("right clamps to known first pts before shift", plan.rights[0].target_position, 250000 * AV_TIME_TO_SEC + request.rights[0].start_time);
@@ -268,6 +293,7 @@ int main() {
     request.left.start_time = 0.25F;
     request.rights[0].first_pts = std::numeric_limits<int64_t>::min();
     request.rights[0].start_time = 0.5F;
+
     const playback_seek::SeekPlan plan = plan_seek(request);
     expect_near("unknown first pts clamps left to start", plan.left_target_position, 0.25F);
     expect_near("unknown first pts clamps right to start", plan.rights[0].target_position, 0.5F);
@@ -277,10 +303,13 @@ int main() {
     playback_seek::SeekRequest request = base_request();
     request.seek_relative = -2.0F;
     request.unadjusted_static_right_time_shift = -150000;
+
     const playback_seek::SeekPlan plan = plan_seek(request);
     const float min_right = 0.0F;
+
     const float expected = min_right + static_cast<float>(-150000 * AV_TIME_TO_SEC);
     expect_near("negative static shift can pass below min", plan.rights[0].target_position, expected);
+
     if (plan.rights[0].target_position >= min_right) {
       std::fprintf(stderr, "FAIL negative static shift should remain below min, got %.8g\n", static_cast<double>(plan.rights[0].target_position));
       failures++;
@@ -294,10 +323,12 @@ int main() {
     request.seek_relative = 0.0F;
     request.unadjusted_static_right_time_shift = 150000;
     request.time_shift_multiplier = AVRational{1001, 1000};
+
     const playback_seek::SeekPlan plan = plan_seek(request);
 
     float after_static = right_restore(request, 0);
     after_static += 150000 * AV_TIME_TO_SEC;
+
     const float expected = after_static + static_cast<float>(playback_timing::calculate_dynamic_time_shift(request.time_shift_multiplier, (after_static - request.rights[0].start_time) / AV_TIME_TO_SEC, false)) * AV_TIME_TO_SEC;
 
     float wrong_order = right_restore(request, 0);
@@ -305,6 +336,7 @@ int main() {
     wrong_order += 150000 * AV_TIME_TO_SEC;
 
     expect_near("dynamic shift uses already-static-shifted position", plan.rights[0].target_position, expected);
+
     if (!(std::fabs(expected - wrong_order) > kPosTol)) {
       std::fprintf(stderr, "FAIL dynamic-after-static fixture is not order-sensitive\n");
       failures++;
@@ -320,6 +352,7 @@ int main() {
     playback_seek::SeekRequest request = base_request();
     request.left_pts = 2500000;
     request.rights[0].start_time = 1.25F;
+
     const playback_seek::SeekPlan plan = plan_seek(request);
     expect_near("right restore is left-master", plan.rights[0].restore_position, 2500000 * AV_TIME_TO_SEC + 1.25F);
     expect_near("right relative base is left-master", plan.rights[0].target_position, 2500000 * AV_TIME_TO_SEC + 1.25F + 0.04F);
@@ -329,9 +362,11 @@ int main() {
   expect_i64("bump +500", compute_post_seek_static_right_time_shift(500), 2000);
   expect_i64("bump +1500", compute_post_seek_static_right_time_shift(1500), 3000);
   expect_i64("bump +2000", compute_post_seek_static_right_time_shift(2000), 4000);
+
   expect_i64("bump -500", compute_post_seek_static_right_time_shift(-500), -2000);
   expect_i64("bump -1500", compute_post_seek_static_right_time_shift(-1500), -3000);
   expect_i64("bump -2000", compute_post_seek_static_right_time_shift(-2000), -4000);
+
   expect_i64("bump +1", compute_post_seek_static_right_time_shift(1), 2000);
   expect_i64("bump +1000", compute_post_seek_static_right_time_shift(1000), 3000);
   expect_i64("bump -1", compute_post_seek_static_right_time_shift(-1), -2000);
@@ -343,5 +378,6 @@ int main() {
   }
 
   std::printf("All playback seek tests passed\n");
+
   return EXIT_SUCCESS;
 }

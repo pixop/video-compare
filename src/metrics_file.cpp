@@ -1,10 +1,10 @@
 #include "metrics_file.h"
 
-#include <cerrno>
 #include <fcntl.h>
+#include <sys/stat.h>
+#include <cerrno>
 #include <stdexcept>
 #include <system_error>
-#include <sys/stat.h>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -29,9 +29,13 @@ namespace {
 #ifdef _WIN32
 std::wstring wide(const std::string& path) {
   const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), int(path.size()), nullptr, 0);
-  if (!size) throw std::runtime_error("Invalid UTF-8 in report filename");
+  if (!size) {
+    throw std::runtime_error("Invalid UTF-8 in report filename");
+  }
+
   std::wstring result(size, L'\0');
   MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), int(path.size()), &result[0], size);
+
   return result;
 }
 #endif
@@ -39,12 +43,16 @@ std::wstring wide(const std::string& path) {
 }  // namespace
 
 ReportFile::~ReportFile() {
-  if (file_) std::fclose(file_);
+  if (file_) {
+    std::fclose(file_);
+  }
+
   if (!temporary_.empty()) {
 #ifdef _WIN32
     try {
       DeleteFileW(wide(temporary_).c_str());
-    } catch (...) {}  // The incomplete file retains its .part extension.
+    } catch (...) {
+    }  // The incomplete file retains its .part extension.
 #else
     unlink(temporary_.c_str());
 #endif
@@ -53,14 +61,27 @@ ReportFile::~ReportFile() {
 
 bool ReportFile::exists(const std::string& path) {
 #ifdef _WIN32
-  if (GetFileAttributesW(wide(path).c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+  if (GetFileAttributesW(wide(path).c_str()) != INVALID_FILE_ATTRIBUTES) {
+    return true;
+  }
+
   const auto error = GetLastError();
-  if (error == ERROR_FILE_NOT_FOUND) return false;
+  if (error == ERROR_FILE_NOT_FOUND) {
+    return false;
+  }
+
   throw std::system_error(error, std::system_category(), path);
 #else
   struct stat info{};
-  if (lstat(path.c_str(), &info) == 0) return true;
-  if (errno == ENOENT) return false;
+
+  if (lstat(path.c_str(), &info) == 0) {
+    return true;
+  }
+
+  if (errno == ENOENT) {
+    return false;
+  }
+
   fail("Cannot check", path);
 #endif
 }
@@ -72,30 +93,51 @@ bool ReportFile::create(const std::string& temporary) {
 #else
   const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
 #endif
+
   if (fd < 0) {
-    if (errno == EEXIST) return false;
+    if (errno == EEXIST) {
+      return false;
+    }
+
     fail("Cannot create", temporary);
   }
+
   temporary_ = temporary;
+
 #ifdef _WIN32
   file_ = _fdopen(fd, "wb");
-  if (!file_) _close(fd);
+
+  if (!file_) {
+    _close(fd);
+  }
 #else
   file_ = fdopen(fd, "wb");
-  if (!file_) close(fd);
+
+  if (!file_) {
+    close(fd);
+  }
 #endif
-  if (!file_) fail("Cannot open", temporary);
+
+  if (!file_) {
+    fail("Cannot open", temporary);
+  }
+
   return true;
 }
 
 void ReportFile::write(const std::string& data) {
-  if (std::fwrite(data.data(), 1, data.size(), file_) != data.size()) fail("Cannot write", temporary_);
+  if (std::fwrite(data.data(), 1, data.size(), file_) != data.size()) {
+    fail("Cannot write", temporary_);
+  }
 }
 
 void ReportFile::finish() {
   auto* closing = file_;
   file_ = nullptr;
-  if (std::fclose(closing)) fail("Cannot close", temporary_);
+
+  if (std::fclose(closing)) {
+    fail("Cannot close", temporary_);
+  }
 }
 
 void ReportFile::publish(const std::string& path) {
@@ -104,6 +146,7 @@ void ReportFile::publish(const std::string& path) {
   if (!MoveFileW(wide(temporary_).c_str(), wide(path).c_str())) {
     throw std::system_error(GetLastError(), std::system_category(), path);
   }
+
   temporary_.clear();
 #else
 #if defined(__linux__) && defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
@@ -111,11 +154,16 @@ void ReportFile::publish(const std::string& path) {
     temporary_.clear();
     return;
   }
-  if (errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP) fail("Cannot publish", path);
+
+  if (errno != ENOSYS && errno != EINVAL && errno != EOPNOTSUPP) {
+    fail("Cannot publish", path);
+  }
 #endif
   // link() is exclusive and publishes a complete file. The destructor
   // removes the temporary name on platforms without no-replace rename.
-  if (link(temporary_.c_str(), path.c_str())) fail("Cannot publish", path);
+  if (link(temporary_.c_str(), path.c_str())) {
+    fail("Cannot publish", path);
+  }
 #endif
 }
 

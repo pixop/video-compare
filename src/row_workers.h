@@ -21,6 +21,7 @@ class RowWorkers {
   explicit RowWorkers(int requested_threads = 0) {
     if (requested_threads <= 0) {
       const unsigned int hc = std::thread::hardware_concurrency();
+
       if (hc == 0U) {
         requested_threads = 1;
       } else {
@@ -40,6 +41,7 @@ class RowWorkers {
   ~RowWorkers() {
     {
       std::lock_guard<std::mutex> lk(mutex_);
+
       stop_requested_ = true;
       cv_.notify_all();
     }
@@ -87,9 +89,11 @@ class RowWorkers {
  private:
   int active_workers_locked() const {
     int rows = total_rows_;
+
     if (rows < 0) {
       rows = 0;
     }
+
     return std::min(num_threads_, rows);
   }
 
@@ -104,15 +108,18 @@ class RowWorkers {
     }
 
     std::lock_guard<std::mutex> lk(mutex_);
+
     job_function_ = func;
     job_function_indexed_ = func_indexed;
     total_rows_ = total_rows;
     dynamic_mode_ = is_dynamic;
     dynamic_block_size_ = block_size;
+
     next_row_.store(0, std::memory_order_relaxed);
     workers_finished_ = 0;
     use_indexed_mode_ = use_indexed;
     ++job_generation_;
+
     return true;
   }
 
@@ -125,6 +132,7 @@ class RowWorkers {
 
   void worker_loop(const int worker_index) {
     std::uint64_t seen_generation = 0;
+
     for (;;) {
       std::function<void(int, int)> job_function;
       std::function<void(int, int, int)> job_function_indexed;
@@ -137,6 +145,7 @@ class RowWorkers {
       {
         std::unique_lock<std::mutex> lk(mutex_);
         cv_.wait(lk, [this, &seen_generation]() { return stop_requested_ || job_generation_ != seen_generation; });
+
         if (stop_requested_) {
           return;
         }
@@ -145,6 +154,7 @@ class RowWorkers {
         // Idle workers can skip short jobs without waiting for a separate reset signal.
         seen_generation = job_generation_;
         active_workers = active_workers_locked();
+
         if (worker_index >= active_workers) {
           continue;
         }
@@ -173,11 +183,13 @@ class RowWorkers {
         // Dynamic mode: workers grab blocks of work until done
         for (;;) {
           const int start_row = next_row_.fetch_add(block_size, std::memory_order_relaxed);
+
           if (start_row >= total_rows) {
             break;
           }
 
           int end_row = start_row + block_size;
+
           if (end_row > total_rows) {
             end_row = total_rows;
           }
@@ -208,6 +220,7 @@ class RowWorkers {
   mutable std::function<void(int, int)> job_function_;
   mutable std::function<void(int, int, int)> job_function_indexed_;
   mutable bool use_indexed_mode_ = false;
+
   mutable int total_rows_ = 0;
   mutable std::atomic<int> next_row_{0};
   mutable bool dynamic_mode_ = false;
@@ -236,6 +249,7 @@ inline int suggest_block_rows_by_bytes(const int image_width, const int image_he
 
   const long long bytes_per_row = static_cast<long long>(image_width) * bytes_per_pixel * channels;
   long long rows_ll = target_bytes_per_chunk / bytes_per_row;
+
   if (rows_ll < 1LL) {
     rows_ll = 1LL;
   }
@@ -245,9 +259,11 @@ inline int suggest_block_rows_by_bytes(const int image_width, const int image_he
   const int max_rows = 512;
 
   long long clamped = rows_ll;
+
   if (clamped < static_cast<long long>(min_rows)) {
     clamped = static_cast<long long>(min_rows);
   }
+
   if (clamped > static_cast<long long>(max_rows)) {
     clamped = static_cast<long long>(max_rows);
   }
@@ -261,11 +277,14 @@ inline int suggest_block_rows_by_bytes(const int image_width, const int image_he
   // Use multiple of 8, but never round down to zero.
   int rounded = static_cast<int>(clamped);
   const int multiple = 8;
+
   if (rounded > multiple) {
     const int rem = rounded % multiple;
+
     if (rem != 0) {
       rounded += (multiple - rem);
     }
+
     if (rounded > image_height) {
       rounded = image_height;
     }

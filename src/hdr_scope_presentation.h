@@ -1,6 +1,5 @@
 #pragma once
 
-#include "hdr_scope_waveform_result.h"
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <array>
@@ -9,6 +8,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "hdr_scope_waveform_result.h"
 
 namespace hdr_scope {
 
@@ -42,6 +42,7 @@ class Canvas {
   void header(int side, const std::string& source, const std::string& detail, const Readout& reading, const std::string& short_detail = {});
   void legend(const hdr_scope_job::ChannelLayout& layout, int center_x, int center_y, int first = 0, int end = 3);
   void centered(int side, const std::string& message, SDL_Color color = kMuted);
+
   SDL_Renderer* renderer{nullptr};
   int font_size{0};
   int pad{0};
@@ -59,6 +60,7 @@ class Canvas {
 class OverlayRects {
  public:
   void add(unsigned mask, SDL_FRect rect) { groups_[mask].push_back(rect); }
+
   void draw(Canvas& canvas, const hdr_scope_job::ChannelLayout& layout, float intensity = 1.0F);
 
  private:
@@ -95,9 +97,13 @@ class Presentation {
   virtual ~Presentation() = default;
   virtual void clear_preview() = 0;
   void set_visible(bool visible);
+
   void request_repaint() { needs_repaint_ = true; }
+
   bool needs_repaint() const { return needs_repaint_; }
+
   bool has_preview() const { return valid_; }
+
   void present(SDL_Renderer* renderer, int drawable_w, int drawable_h);
 
  protected:
@@ -121,6 +127,7 @@ class Preview : public Presentation {
       set_preview(true);
     }
   }
+
   void clear_preview() override {
     result_ = {};
     set_preview(false);

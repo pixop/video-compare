@@ -16,7 +16,9 @@ class MediaFrameDetectionState {
     if (cardinality() == MediaFrameCardinality::MultiFrame) {
       return;
     }
+
     saw_frame_ = true;
+
     if (first_pts_ == std::numeric_limits<int64_t>::min()) {
       first_pts_ = pts;
     } else if (pts != first_pts_) {
@@ -30,6 +32,7 @@ class MediaFrameDetectionState {
     if (reached_eof && saw_frame_ && (initial_pass_ || first_pts_ == stream_start_pts) && cardinality() == MediaFrameCardinality::Unknown) {
       cardinality_.store(MediaFrameCardinality::SingleFrame, std::memory_order_relaxed);
     }
+
     initial_pass_ = false;
     saw_frame_ = false;
   }

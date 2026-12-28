@@ -27,13 +27,22 @@ std::string resolve(const std::string& override_path) {
   // Always supply a path to SDL. In particular, do not let CreateProcess
   // select a program from the directory containing the videos.
   if (!override_path.empty()) {
-    if (absolute(override_path)) return override_path;
+    if (absolute(override_path)) {
+      return override_path;
+    }
+
     char* cwd = SDL_GetCurrentDirectory();
-    if (!cwd) throw WorkerError(ErrorCode::Launch, SDL_GetError());
+    if (!cwd) {
+      throw WorkerError(ErrorCode::Launch, SDL_GetError());
+    }
+
     const std::string path = std::string(cwd) + override_path;
+
     SDL_free(cwd);
+
     return path;
   }
+
 #ifdef _WIN32
   const char separator = ';';
   const char* name = "/pixvqa.exe";
@@ -41,25 +50,35 @@ std::string resolve(const std::string& override_path) {
   const char separator = ':';
   const char* name = "/pixvqa";
 #endif
+
   const char* env = SDL_getenv("PATH");
   const std::string path = env ? env : "";
   size_t start = 0;
+
   while (start < path.size()) {
     const auto end = path.find(separator, start);
     const auto dir = path.substr(start, end - start);
+
     if (absolute(dir)) {
       const auto candidate = dir + name;
       SDL_PathInfo info{};
+
       if (SDL_GetPathInfo(candidate.c_str(), &info) && info.type == SDL_PATHTYPE_FILE) {
 #ifndef _WIN32
         if (access(candidate.c_str(), X_OK) == 0)
 #endif
+
           return candidate;
       }
     }
-    if (end == std::string::npos) break;
+
+    if (end == std::string::npos) {
+      break;
+    }
+
     start = end + 1;
   }
+
   throw WorkerError(ErrorCode::NotFound, "pixvqa not found on PATH. Install PixVQA or supply --pixvqa PATH");
 }
 
@@ -69,15 +88,18 @@ void wait_for_io(SDL_IOStream* stream, bool writing) {
 #ifndef _WIN32
   const auto props = SDL_GetIOProperties(stream);
   const int fd = static_cast<int>(SDL_GetNumberProperty(props, SDL_PROP_IOSTREAM_FILE_DESCRIPTOR_NUMBER, -1));
+
   if (fd >= 0) {
     pollfd descriptor{fd, static_cast<short>(writing ? POLLOUT : POLLIN), 0};
     poll(&descriptor, 1, 10);
+
     return;
   }
 #else
   (void)stream;
   (void)writing;
 #endif
+
   SDL_Delay(1);
 }
 
@@ -94,39 +116,59 @@ Process::Process(const std::atomic<bool>& interrupt) : interrupt_(interrupt) {
 #endif
 }
 
-Process::~Process() { close(true); }
+Process::~Process() {
+  close(true);
+}
 
 bool Process::running() {
-  if (process_ && SDL_WaitProcess(process_, false, nullptr)) close(false);
+  if (process_ && SDL_WaitProcess(process_, false, nullptr)) {
+    close(false);
+  }
+
   return process_ != nullptr;
 }
 
 std::string Process::open(const std::string& executable, bool diagnostics) {
   check(Clock::time_point::max(), "startup");
+
   const auto path = resolve(executable);
   const char* args[] = {path.c_str(), "--frame-ipc-worker", nullptr};
+
   // Keep the worker's diagnostics separate from the player's messages.
   // Never redirect stderr into stdout, which carries the frame protocol.
   const auto props = SDL_CreateProperties();
+
   if (props) {
-    if (SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args) &&
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP) &&
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP) &&
-        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, diagnostics ? SDL_PROCESS_STDIO_INHERITED : SDL_PROCESS_STDIO_NULL)) {
+    if (SDL_SetPointerProperty(props, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args) && SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_APP) &&
+        SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP) && SDL_SetNumberProperty(props, SDL_PROP_PROCESS_CREATE_STDERR_NUMBER, diagnostics ? SDL_PROCESS_STDIO_INHERITED : SDL_PROCESS_STDIO_NULL)) {
       process_ = SDL_CreateProcessWithProperties(props);
     }
+
     SDL_DestroyProperties(props);
   }
-  if (!process_) throw WorkerError(ErrorCode::Launch, "could not launch " + path + ": " + SDL_GetError());
+
+  if (!process_) {
+    throw WorkerError(ErrorCode::Launch, "could not launch " + path + ": " + SDL_GetError());
+  }
+
   input_ = SDL_GetProcessInput(process_);
   output_ = SDL_GetProcessOutput(process_);
-  if (!input_ || !output_) throw WorkerError(ErrorCode::Launch, "missing worker pipes");
+
+  if (!input_ || !output_) {
+    throw WorkerError(ErrorCode::Launch, "missing worker pipes");
+  }
+
   return path;
 }
 
 void Process::check(Clock::time_point deadline, const char* operation) const {
-  if (interrupt_) throw WorkerError(ErrorCode::Cancelled, "cancelled");
-  if (Clock::now() >= deadline) throw WorkerError(ErrorCode::Timeout, std::string("worker timed out during ") + operation);
+  if (interrupt_) {
+    throw WorkerError(ErrorCode::Cancelled, "cancelled");
+  }
+
+  if (Clock::now() >= deadline) {
+    throw WorkerError(ErrorCode::Timeout, std::string("worker timed out during ") + operation);
+  }
 }
 
 void Process::send(const std::string& control, Clock::time_point deadline) {
@@ -135,14 +177,21 @@ void Process::send(const std::string& control, Clock::time_point deadline) {
 
 void Process::write(const uint8_t* pixels, size_t size, Clock::duration inactivity) {
   auto deadline = Clock::now() + inactivity;
+
   while (size) {
     check(deadline, "transfer");
+
     const auto written = SDL_WriteIO(input_, pixels, std::min<size_t>(size, 65536));
+
     if (written == 0) {
-      if (SDL_GetIOStatus(input_) != SDL_IO_STATUS_NOT_READY) throw WorkerError(ErrorCode::WorkerStopped, "worker closed its input");
+      if (SDL_GetIOStatus(input_) != SDL_IO_STATUS_NOT_READY) {
+        throw WorkerError(ErrorCode::WorkerStopped, "worker closed its input");
+      }
+
       wait_for_io(input_, true);
       continue;
     }
+
     pixels += written;
     size -= written;
     deadline = Clock::now() + inactivity;
@@ -152,46 +201,70 @@ void Process::write(const uint8_t* pixels, size_t size, Clock::duration inactivi
 std::string Process::line(Clock::time_point deadline) {
   for (;;) {
     check(deadline, "reply");
+
     const auto end = pending_.find('\n');
     if (end != std::string::npos) {
       std::string result = pending_.substr(0, end);
       pending_.erase(0, end + 1);
+
       return result;
     }
-    if (pending_.size() > fipc::max_line) throw std::runtime_error("worker sent an oversized record");
+
+    if (pending_.size() > fipc::max_line) {
+      throw std::runtime_error("worker sent an oversized record");
+    }
+
     char buffer[1024];
+
     const auto bytes = SDL_ReadIO(output_, buffer, sizeof(buffer));
+
     if (bytes) {
       pending_.append(buffer, bytes);
     } else {
-      if (SDL_GetIOStatus(output_) != SDL_IO_STATUS_NOT_READY) throw WorkerError(ErrorCode::WorkerStopped, "worker exited before completing its reply");
+      if (SDL_GetIOStatus(output_) != SDL_IO_STATUS_NOT_READY) {
+        throw WorkerError(ErrorCode::WorkerStopped, "worker exited before completing its reply");
+      }
+
       wait_for_io(output_, false);
     }
   }
 }
 
 void Process::close(bool graceful) {
-  if (!process_) return;
+  if (!process_) {
+    return;
+  }
+
   auto wait = [&](int ms) {
     const auto deadline = Clock::now() + milliseconds(ms);
+
     while (!SDL_WaitProcess(process_, false, nullptr)) {
-      if (Clock::now() >= deadline) return false;
+      if (Clock::now() >= deadline) {
+        return false;
+      }
+
       SDL_Delay(2);
     }
+
     return true;
   };
+
   if (graceful && input_) {
     // One small nonblocking write. The interrupt flag may already be set.
     constexpr char quit[] = "FIPC/3 QUIT\n";
     SDL_WriteIO(input_, quit, sizeof(quit) - 1);
   }
+
   if (!wait(graceful ? 150 : 0)) {
     SDL_KillProcess(process_, true);
     wait(1000);
   }
+
   SDL_DestroyProcess(process_);
+
   process_ = nullptr;
   input_ = output_ = nullptr;
+
   pending_.clear();
 }
 
