@@ -248,7 +248,11 @@ int simple_worker(const string& mode) {
     emit("FIPC/3 SCORE id=1 index=" + string(mode == "sv-index" ? "31" : "32") + " metric=simplevqa side=right value=2.25");
 
     emit(
-        "FIPC/3 SUMMARY id=1 metric=simplevqa side=right samples=2 excluded=0 value=" + string(mode == "sv-mean" ? "3.75" : "3.25") +
+        "FIPC/3 SUMMARY id=1 metric=simplevqa side=right samples=2 excluded=0 value=" +
+        string(
+            mode == "sv-mean"  ? "3.75"
+            : mode == "sv-nan" ? "nan"
+                               : "3.25") +
         " raw=none reason=none minimum=2.25 worst-index=32"
         " qcs=56.25 qcs-reason=none lower=1 upper=5" +
         memory);
@@ -289,8 +293,8 @@ int invalid_cambi(const string& mode) {
   return std::cin.get() == EOF ? 0 : 1;
 }
 
-// Reject inconsistent model metadata before transferring any picture.
-int invalid_paired_model(const string& mode) {
+// Check metadata before transferring any picture. Model identifiers are opaque.
+int paired_model(const string& mode) {
   const auto begin = fipc::parse(line());
 
   if (mode == "vm-display" || mode == "vm-no-display") {
@@ -308,14 +312,30 @@ int invalid_paired_model(const string& mode) {
 
   expect(begin.get("metrics") == "vmaf" && begin.get("deferred") == "on", "missing VMAF negotiation");
 
-  const string color = "limited:bt2020:pq:bt2020nc";
+  const string color = mode == "vm-sdr" ? "unset" : "limited:bt2020:pq:bt2020nc";
 
   if (mode != "vm-missing") {
-    const string model = mode == "vm-sdr" ? "vmaf_v1.0.16_3d0h" : "hdr_vmaf_v1.1.8_3d0h";
-    emit("FIPC/3 VMAF id=1 model=" + model + " sha256=" + string(64, '1') + " libvmaf=74f930d commit=74f930d zimg=3.0.6 fps-num=30 fps-den=1 depth=10 chroma=420 color-ref=" + color + " color-dist=" + (mode == "vm-color" ? "unset" : color));
+    const string digest(64, mode == "vm-hash" ? 'z' : '1');
+    const string rate = mode == "vm-rate" ? "24" : "30";
+
+    emit("FIPC/3 VMAF id=1 model=new-revision sha256=" + digest + " libvmaf=74f930d commit=74f930d zimg=3.0.6 fps-num=" + rate + " fps-den=1 depth=10 chroma=420 color-ref=" + color + " color-dist=" + (mode == "vm-color" ? "unset" : color));
   }
 
   emit("FIPC/3 ACCEPT id=1 metrics=vmaf device=cpu");
+
+  if (mode == "vm-revision") {
+    const auto frame = fipc::parse(line());
+    const auto bytes = frame.integer("left-bytes") + frame.integer("right-bytes");
+    string pixels(bytes, '\0');
+    expect(bool(std::cin.read(&pixels[0], static_cast<std::streamsize>(bytes))), "truncated VMAF input");
+
+    emit("FIPC/3 ACK id=1 index=0");
+    expect(line() == "FIPC/3 END id=1 count=1", "expected VMAF end");
+
+    emit("FIPC/3 SCORE id=1 index=0 metric=vmaf value=105");
+    emit("FIPC/3 DONE id=1 count=1 span-us=33333 status=ok");
+    return 0;
+  }
 
   return std::cin.get() == EOF ? 0 : 1;
 }
@@ -517,7 +537,7 @@ int worker() {
   }
 
   if (vm) {
-    return invalid_paired_model(mode);
+    return paired_model(mode);
   }
 
   int serial = 0;
@@ -607,7 +627,7 @@ int worker() {
     if (mode == "error") {
       emit("FIPC/3 ERROR" + id + " index=0 metric=psnr reason=evaluation-failed");
     } else {
-      const auto score = mode == "nan" ? "nan" : std::to_string(++serial);
+      const auto score = mode == "nan" ? "nan" : mode == "negative" ? "-1" : std::to_string(++serial);
       emit("FIPC/3 SCORE" + id + " index=" + index + " metric=psnr value=" + score);
     }
 
@@ -995,7 +1015,7 @@ void check_sequence(const string& path, bool real) {
       FrameMetadata::set_original_dimensions(frame, 2, 2);
     }
 
-    for (const string mode : {"sv-ok", "sv-count", "sv-trace", "sv-index", "sv-mean", "sv-step"}) {
+    for (const string mode : {"sv-ok", "sv-count", "sv-trace", "sv-index", "sv-mean", "sv-nan", "sv-step"}) {
       const bool trace = mode != "sv-ok" && mode != "sv-count";
 
       scenario(mode.c_str());
@@ -1018,13 +1038,14 @@ void check_sequence(const string& path, bool real) {
 
       const auto result = wait_result(client);
 
-      if (mode != "sv-ok" && mode != "sv-trace") {
+      if (mode != "sv-ok" && mode != "sv-trace" && mode != "sv-mean") {
         expect(!result.error.empty() && result.scores.empty(), "incorrect window metadata accepted");
       } else if (trace) {
         expect(result.error.empty() && result.scores.size() == 1, "SimpleVQA trace " + result.error.detail);
 
         const auto& score = result.scores.front();
-        expect(score.windows && score.samples.size() == 2 && score.samples.back().index == 32 && score.value == 3.25 && score.worst_index == 32 && score.qcs == 56.25, "wrong window summary");
+        expect(score.windows && score.samples.size() == 2 && score.samples.back().index == 32 && score.worst_index == 32 && score.qcs == 56.25, "wrong window summary");
+        expect(score.value == (mode == "sv-mean" ? 3.75 : 3.25), "player replaced the worker's pooled value");
       } else {
         expect(result.error.empty() && result.scores.size() == 1 && result.models.at("simplevqa").warm, "SimpleVQA " + result.error.detail);
 
@@ -1273,14 +1294,21 @@ void check_vmaf(const string& path, bool real) {
       expect(reply.error.detail.find("ColorVideoVDP") != string::npos && reply.scores.empty(), "invalid display accepted");
     }
 
-    for (const char* mode : {"vm-missing", "vm-sdr", "vm-color"}) {
-      scenario(mode);
+    // A worker can introduce a model for a different geometry.
+    ctx.region = {2, 1, 32, 32};
+
+    for (const string mode : {"vm-missing", "vm-sdr", "vm-color", "vm-rate", "vm-hash", "vm-revision"}) {
+      scenario(mode.c_str());
 
       Client client(options);
       expect(client.submit(frames[0], frames[1], ctx, error), "VMAF metadata test submit");
 
       const auto reply = wait_result(client);
-      expect(reply.error.detail.find("VMAF") != string::npos && reply.scores.empty(), "invalid VMAF metadata accepted");
+      if (mode == "vm-revision") {
+        expect(reply.error.empty() && reply.vmaf.model == "new-revision" && reply.scores.at(0).value == 105, "player assumed a particular VMAF revision or range");
+      } else {
+        expect(reply.error.detail.find("VMAF") != string::npos && reply.scores.empty(), "invalid VMAF metadata accepted");
+      }
     }
   } else {
     Client client(options);
@@ -1735,6 +1763,7 @@ void check_fake(const string& path) {
            "wrong-plan",
            "wrong-index",
            "nan",
+           "negative",
            "bad-done",
 
            "exit",

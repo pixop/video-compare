@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Pixop ApS. SPDX-License-Identifier: MIT
-// FIPC/3.4 scheduling and timing. Shared by the sender and coordinator.
+// FIPC/3.4 metric contracts and scheduling. Shared by the sender and coordinator.
 #pragma once
 
 #include "fipc_frame.hpp"
@@ -8,21 +8,76 @@
 
 namespace fipc {
 
-// MOS uses the source height supplied for this side, never the canvas or ROI.
-inline const char* cvqa_mos_method(uint64_t height) {
-  if (height == 1080 || height == 2160) return "anchor";
-  return height < 1080 || height > 2160 ? "extrapolated" : "interpolated";
+using Bounds = std::pair<double, double>;
+
+// Public result semantics. READY lists the subset available in this build.
+// QCS bounds describe the quality scale, never a validity or clipping range.
+struct MetricContract {
+  enum Input { Pair, DeferredPair, PairSequence, Side, SideSequence };
+  enum Scale { Similarity, Psnr, SignedPsnr, Model, Jod, Banding };
+
+  const char* name;
+  Input input;
+  Scale scale;
+  const char* pooling;
+  Bounds qcs;
+
+  bool independent() const { return input == Side || input == SideSequence; }
+  bool sequence_only() const { return input == PairSequence || input == SideSequence; }
+  bool deferred() const { return input == DeferredPair || input == PairSequence; }
+  bool has_qcs_range() const { return qcs.first < qcs.second; }
+  bool lower_is_better() const { return scale == Banding; }
+  bool allows_perfect() const { return scale == Psnr || scale == SignedPsnr; }
+
+  // Model-dependent limits are enforced by the worker with the loaded model.
+  bool accepts(double value) const {
+    if (!std::isfinite(value)) return false;
+    switch (scale) {
+      case Similarity: return value >= -1.00001 && value <= 1.00001;
+      case Psnr:
+      case Banding: return value >= 0;
+      case Jod: return value <= 10;
+      default: return true;
+    }
+  }
+};
+
+inline const auto& metric_contracts() {
+  using M = MetricContract;
+  static constexpr M metrics[] = {
+      {"psnr",        M::Pair,         M::Psnr,       "mean-mse",            {30, 50}},
+      {"ssim",        M::Pair,         M::Similarity, "mean",                {0.8, 1}},
+      {"msssim",      M::Pair,         M::Similarity, "mean",                {0.8, 1}},
+      {"pu21-psnr",   M::Pair,         M::SignedPsnr, "mean-mse",            {30, 50}},
+      {"pu21-ssim",   M::Pair,         M::Similarity, "mean",                {0.8, 1}},
+      {"pu21-msssim", M::Pair,         M::Similarity, "mean",                {0.8, 1}},
+      {"cvqa-hdr-nr", M::Side,         M::Model,      "calibrated-raw-mean", {0, 10}},
+      {"xpsnr",       M::PairSequence, M::SignedPsnr, "pooled-distortion",   {30, 50}},
+      {"vmaf",        M::DeferredPair, M::Model,      "mean",                {70, 100}},
+      {"cambi",       M::Side,         M::Banding,    "mean",                {}},
+      {"simplevqa",   M::SideSequence, M::Model,      "mean-fp32",           {1, 5}},
+      {"cvvdp",       M::DeferredPair, M::Jod,        "cvvdp-jod",           {0, 10}},
+      {"hdr-chipqa",  M::SideSequence, M::Model,      "sequence-regression", {}},
+  };
+  return metrics;
+}
+
+inline const MetricContract* find_metric(const std::string& name) {
+  for (const auto& metric : metric_contracts())
+    if (name == metric.name) return &metric;
+  return nullptr;
+}
+
+inline const MetricContract& contract(const std::string& name) {
+  const auto* metric = find_metric(name);
+  if (!metric) throw std::runtime_error("FIPC/3: unknown metric " + name);
+  return *metric;
 }
 
 // Returned in metric order at END after validating the complete timeline.
-inline bool deferred(const std::string& name) { return name == "vmaf" || name == "xpsnr" || name == "cvvdp"; }
-
-inline bool sequence_metric(const std::string& name) {
-  return deferred(name) || pu21(name) || name == "psnr" || name == "ssim" || name == "msssim" || name == "cvqa-hdr-nr";
-}
-
-inline bool psnr_metric(const std::string& name) {
-  return name == "psnr" || name == "pu21-psnr" || name == "xpsnr";
+inline bool deferred(const std::string& name) {
+  const auto* metric = find_metric(name);
+  return metric && metric->deferred();
 }
 
 constexpr uint64_t chipqa_min_frames = 5;
@@ -32,17 +87,48 @@ inline bool pooled_only(const std::string& name, bool windows) {
 }
 
 inline bool supports_qcs(const std::string& name, bool windows) {
-  return name != "cambi" && !pooled_only(name, windows);
+  const auto* metric = find_metric(name);
+  return metric && metric->has_qcs_range() && !pooled_only(name, windows);
 }
 
-using Bounds = std::pair<double, double>;
+inline Bounds default_bounds(const std::string& name) { return contract(name).qcs; }
 
-inline Bounds default_bounds(const std::string& metric) {
-  if (metric == "simplevqa") return {1, 5};
-  if (metric == "cvqa-hdr-nr" || metric == "cvvdp") return {0, 10};
-  if (metric == "vmaf") return {70, 100};
-  if (psnr_metric(metric)) return {30, 50};
-  return {0.8, 1};
+// LOADED carries the checkpoint and one auxiliary asset. CVVDP reports
+// its display and revision instead.
+inline const char* model_asset(const std::string& name) {
+  if (name == "cvvdp") return nullptr;
+  if (name == "simplevqa") return "backbone";
+  if (name == "hdr-chipqa") return "scaler";
+  return "profile";
+}
+
+inline bool valid_digest(const std::string& hash, size_t digits = 64) {
+  return hash.size() == digits && hash.find_first_not_of("0123456789abcdef") == std::string::npos;
+}
+
+// MPS requires an explicit request and cannot silently fall back.
+inline bool matches_device(const std::string& requested, const Record& info) {
+  const auto& device = info.get("device");
+  if (device == "mps") return requested == "mps" && info.get("fallback") == "none";
+  if (device == "cuda") return requested == "auto" || requested == "cuda" || requested == "gpu";
+  return device == "cpu" && (requested == "auto" || requested == "cpu");
+}
+
+inline void check_model(const Record& info, const std::string& metric, const std::string& requested) {
+  const auto* asset = model_asset(metric);
+  require(matches_device(metric == "hdr-chipqa" ? "cpu" : requested, info), "unexpected learned device");
+  require(info.get("fallback").size() <= 80, "invalid fallback reason");
+  require(valid_digest(info.get("revision"), 40), "invalid model revision");
+  if (asset) require(valid_digest(info.get("checkpoint")) && valid_digest(info.get(asset)), "invalid model identifier");
+}
+
+// The method describes the requested source height, independently of the ROI.
+inline bool valid_mos(const Record& info, uint64_t height, double estimate) {
+  const auto* method = height == 1080 || height == 2160 ? "anchor" :
+                       height < 1080 || height > 2160 ? "extrapolated" : "interpolated";
+  const auto& version = info.get("mos-version");
+  return estimate >= 1 && estimate <= 5 && info.get("mos-method") == method &&
+         version != "none" && version.size() <= 96;
 }
 
 inline std::string decimal(double value) {

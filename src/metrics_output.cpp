@@ -476,7 +476,7 @@ void describe_consistency(std::ostream& out, const Result& result, const Score& 
   if (!score.samples.empty()) {
     out << " min=" << (score.minimum_perfect ? "inf" : fipc::decimal(score.minimum));
 
-    if (score.name == "cambi") {
+    if (fipc::contract(score.name).lower_is_better()) {
       const auto peak = std::max_element(score.samples.begin(), score.samples.end(), [](const pixvqa_ipc::Sample& a, const pixvqa_ipc::Sample& b) { return a.value < b.value; });
 
       out << " max=" << fipc::decimal(peak->value);

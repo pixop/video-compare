@@ -2,29 +2,11 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include "pixvqa/fipc_sequence.hpp"
 #include "string_utils.h"
 
 namespace metrics {
 namespace {
-
-const std::vector<std::string> named = {
-    "psnr",
-    "ssim",
-    "msssim",
-    "xpsnr",
-
-    "pu21-psnr",
-    "pu21-ssim",
-    "pu21-msssim",
-
-    "vmaf",
-    "cvvdp",
-
-    "cambi",
-    "cvqa-hdr-nr",
-    "simplevqa",
-    "hdr-chipqa",
-};
 
 bool contains(const std::vector<std::string>& names, const std::string& value) {
   return std::find(names.begin(), names.end(), value) != names.end();
@@ -173,7 +155,8 @@ void validate_auto_profile(const std::vector<std::string>& options, const std::s
 }
 
 bool is_no_reference(const std::string& metric) {
-  return metric == "cambi" || metric == "cvqa-hdr-nr" || metric == "simplevqa" || metric == "hdr-chipqa";
+  const auto* contract = fipc::find_metric(metric);
+  return contract && contract->independent();
 }
 
 const char* Options::nr_sides_name() const {
@@ -182,13 +165,19 @@ const char* Options::nr_sides_name() const {
 
 bool Options::requires_sequence() const {
   // All presets include at least one frame metric.
-  return external() && std::all_of(selections.begin(), selections.end(), [](const std::string& name) { return name == "xpsnr" || name == "simplevqa" || name == "hdr-chipqa"; });
+  return external() && std::all_of(selections.begin(), selections.end(), [](const std::string& name) {
+           const auto* metric = fipc::find_metric(name);
+           return metric && metric->sequence_only();
+         });
 }
 
 bool Options::frame_nr() const {
   const auto selected = expand(false, false);
 
-  return contains(selected, "cvqa-hdr-nr") || contains(selected, "cambi");
+  return std::any_of(selected.begin(), selected.end(), [](const std::string& name) {
+    const auto& metric = fipc::contract(name);
+    return metric.independent() && !metric.sequence_only();
+  });
 }
 
 bool Options::sequence_nr() const {
@@ -274,7 +263,7 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
     for (const auto& token : split("--metrics", list, ',')) {
       if (token == "builtin") {
         out.builtin = true;
-      } else if (contains(named, token) || contains({"auto", "pu21", "nr", "all"}, token)) {
+      } else if (fipc::find_metric(token) || contains({"auto", "pu21", "nr", "all"}, token)) {
         if (!contains(out.selections, token)) {
           out.selections.push_back(token);
         }
@@ -313,15 +302,12 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
     for (const auto& pair : assignments("--qcs-range", text, ',')) {
       const auto& metric = pair.first;
 
-      if (metric == "cambi") {
-        throw std::logic_error("CAMBI does not support QCS");
-      }
-      if (metric == "hdr-chipqa") {
-        throw std::logic_error("HDR-ChipQA has no per-frame scores for QCS");
-      }
-
       if (!contains(sdr, metric) && !contains(hdr, metric)) {
         throw std::logic_error("--qcs-range requires a selected metric. Check '" + metric + "' with --metrics help.");
+      }
+
+      if (!fipc::supports_qcs(metric, true)) {
+        throw std::logic_error("--qcs-range is not available for " + metric);
       }
 
       const auto bounds = split("--qcs-range", pair.second, ':');

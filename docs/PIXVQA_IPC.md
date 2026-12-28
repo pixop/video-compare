@@ -592,12 +592,15 @@ Use `-v` to inspect a measurement or diagnose an unavailable score.
 reports. [The client](../src/pixvqa_client.cpp) clones reference-counted
 frames and checks reply order on the worker thread. Only that thread uses
 [the SDL pipes](../src/pixvqa_process.cpp). [Reply validation](../src/pixvqa_reply.cpp)
-checks model metadata, scores and summaries. Startup and transfer inactivity
-have separate 5-second limits. Native scoring allows 15 seconds. Model
-loading and inference each allow up to 105 seconds on the client. The
-worker has its own shorter timeouts for the Python backend. Clean shutdown
-sends `QUIT` and allows 150 ms for exit before termination and a bounded
-reap. Cancellation during an incomplete exchange discards the session.
+checks the negotiated inputs, sample coverage and summary fields against
+[PixVQA’s metric contracts](../third_party/pixvqa/fipc_sequence.hpp).
+PixVQA selects models, validates predictions and computes pooled scores.
+
+Startup and transfer inactivity have separate 5-second limits. Native
+scoring allows 15 seconds. Model loading and inference each allow up to
+105 seconds on the client. The worker has its own shorter timeouts for
+the Python backend. Clean shutdown sends `QUIT` and allows 150 ms for
+exit before termination and a bounded reap. Cancellation during an incomplete exchange discards the session.
 
 `make check` runs the options, fake-process, timeout, malformed-reply,
 resource-lifetime and retry tests without PixVQA. `make integration` also

@@ -304,14 +304,13 @@ class Session {
 
     for (const auto* name : {"psnr", "ssim", "msssim"}) {
       const auto min = hello.integer(std::string("min-") + name, max_side_);
-      const bool psnr = std::string(name) == "psnr";
-      require(min >= (psnr ? 2u : 22u), "invalid minimum dimensions");
+      require(min > 0, "invalid minimum dimensions");
 
       min_side_[name] = min;
 
       if (extended_) {
         const auto min48 = hello.integer(std::string("min48-") + name, max_side_);
-        require(min48 >= (psnr ? 1u : 11u), "invalid RGB48 minimum dimensions");
+        require(min48 > 0, "invalid RGB48 minimum dimensions");
 
         min_side48_[name] = min48;
         min_side48_[std::string("pu21-") + name] = min48;
@@ -543,7 +542,7 @@ class Session {
         }
       }
 
-      result.qcs_enabled = options_.qcs && (plan.trace_simple || wants_cvqa || !plan.native.empty());
+      result.qcs_enabled = options_.qcs && std::any_of(selection.begin(), selection.end(), [&](const std::string& name) { return fipc::supports_qcs(name, plan.trace_simple); });
 
       if (!ranges.empty()) {
         result.qcs_ranges = fipc::join(ranges);
@@ -760,7 +759,7 @@ class Session {
       if (reply.op == "VMAF") {
         require(plan.deferred && contains(plan.native, "vmaf"), "unsolicited VMAF model");
 
-        response::vmaf(reply, result, wide, options_.vmaf_distance);
+        response::vmaf(reply, result, wide);
         continue;
       }
 
@@ -789,8 +788,8 @@ class Session {
   }
 
   bool accept(Record reply, Result& result, Plan& plan, bool wide) const {
-    require(result.vmaf.model.empty() || contains(plan.native, "vmaf"), "skipped VMAF after model selection");
-    require(result.cvvdp_display.empty() || contains(plan.native, cvvdp), "skipped ColorVideoVDP after model selection");
+    require(!result.vmaf.model.empty() == contains(plan.native, "vmaf"), "unexpected VMAF plan");
+    require(!result.cvvdp_display.empty() == contains(plan.native, cvvdp), "unexpected ColorVideoVDP plan");
     require(plan.cambi_sides.empty() == result.cambi.version.empty(), "unexpected CAMBI plan");
     require(result.has_model(chip) == !plan.chip_sides.empty(), "unexpected HDR-ChipQA plan");
 
@@ -837,17 +836,13 @@ class Session {
       require(contains(advertised_, metric), "unadvertised metric");
       require(fipc::domain_error(result.left, result.right, metric).empty(), "worker accepted an incompatible sample domain");
 
-      const bool even = (roi.w % 2 == 0 && roi.h % 2 == 0);
-      require(!roi.empty() && (wide || even || metric == cvvdp), "worker accepted an invalid region");
+      require(!roi.empty(), "worker accepted an empty region");
 
-      if (metric == "vmaf") {
-        require(plan.deferred && !result.vmaf.model.empty(), "missing VMAF model");
-      } else if (metric == cvvdp) {
-        require(plan.deferred && !result.cvvdp_display.empty() && std::min(roi.w, roi.h) >= 16 && (!plan.sequence || result.context.rate.num), "invalid ColorVideoVDP plan");
-      } else if (metric == "xpsnr") {
-        const auto& rate = result.context.rate;
-        require(plan.deferred && plan.sequence && rate.num >= rate.den && (even || roi.pixels() <= 2048 * 1152), "invalid XPSNR plan");
+      const auto& contract = fipc::contract(metric);
+      if (contract.deferred()) {
+        require(plan.deferred && (plan.sequence || !contract.sequence_only()), "unexpected deferred metric");
       } else {
+        require(wide || (roi.w % 2 == 0 && roi.h % 2 == 0), "worker accepted an unaligned region");
         require(limits.count(metric) && static_cast<uint64_t>(std::min(roi.w, roi.h)) >= limits.at(metric), "unsupported metric or invalid region");
       }
     }
@@ -1170,26 +1165,7 @@ const char* Score::kind(Mode mode) const {
 }
 
 const char* Score::pooling() const {
-  if (name == "cvqa-hdr-nr") {
-    return "calibrated-raw-mean";
-  }
-  if (name == "simplevqa") {
-    return windows ? "mean-fp32" : "sequence-regression";
-  }
-  if (name == "cvvdp") {
-    return "cvvdp-jod";
-  }
-  if (name == "hdr-chipqa") {
-    return "sequence-regression";
-  }
-  if (name == "psnr" || name == "pu21-psnr") {
-    return "mean-mse";
-  }
-  if (name == "xpsnr") {
-    return "pooled-distortion";
-  }
-
-  return "mean";
+  return pooled_only() ? "sequence-regression" : fipc::contract(name).pooling;
 }
 
 const char* Result::status() const {
