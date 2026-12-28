@@ -92,9 +92,15 @@ def validate_trace(summaries, samples):
             assert not s["minimum"] and not s["qcs"] and len(rows) <= 1
             continue
         if valid:
-            worst = min(valid, key=number)
-            assert worst["value"] == s["minimum"] and worst["status"] == s["minimum_status"]
+            minimum = min(valid, key=number)
+            worst = max(valid, key=number) if s["metric"] == "cambi" else minimum
+            assert minimum["value"] == s["minimum"] and minimum["status"] == s["minimum_status"]
             assert worst["index"] == s["worst_index"] and worst["pts_us"] == s["worst_pts_us"]
+        if s["metric"] == "cambi":
+            assert s["qcs_status"] == "not-applicable" and s["qcs_lower"] in (None, "") and s["qcs_upper"] in (None, "")
+            if valid:
+                assert s["pooling"] == "mean"
+                assert math.isclose(number(s), math.fsum(map(number, valid))/len(valid), abs_tol=1e-10)
         if s["kind"] == "window" and valid:
             assert s["metric"] == "simplevqa" and s["pooling"] == "mean-fp32"
             assert int(s["spatial_samples"]) == len(valid)

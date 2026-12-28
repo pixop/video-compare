@@ -2043,8 +2043,11 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       if (std::getenv("PIXVQA_TEST_HLG_600")) config.left.hdr.levels.hlg = hdr_color::HlgReference(600);
       const auto* selection = std::getenv("PIXVQA_TEST_METRICS");
       const auto* options = std::getenv("PIXVQA_TEST_SETTINGS");
-      config.metrics = metrics::parse({selection ? selection : "cvvdp"}, {"duration=0.2:threads=4:roi=full", options ? options : "device=auto"},
-                                      {"cvvdp=2:10"}, {worker});
+      const std::string metrics_list = selection ? selection : "cvvdp";
+      std::vector<std::string> ranges;
+      if (metrics_list.find("cvvdp") != std::string::npos) ranges.push_back("cvvdp=2:10");
+      config.metrics = metrics::parse({metrics_list}, {"duration=0.2:threads=4:roi=full", options ? options : "device=auto"},
+                                      ranges, {worker});
     } else if (scenario == Scenario::HdrVmaf) {
       config.frame_buffer_size = 6;
       config.auto_loop_mode = Display::Loop::ForwardOnly;
@@ -2284,10 +2287,16 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
 #endif
   } else if (scenario == Scenario::HdrPerceptual) {
-    for (const auto* token : {"PixVQA #1 ", "PixVQA #2 ", "PixVQA #3 ", "mode=buffer pairs=6 ", "mode=capture ",
-                             "cvvdp-display=standard_hdr_", "basis=jod-equivalent pooling=cvvdp-jod", "sample metric=cvvdp side=pair index=5 "}) {
+    const auto* selected = std::getenv("PIXVQA_TEST_METRICS");
+    const std::string metrics_list = selected ? selected : "cvvdp";
+    std::vector<const char*> expected{"PixVQA #1 ", "PixVQA #2 ", "PixVQA #3 ", "mode=buffer pairs=6 ", "mode=capture "};
+    if (metrics_list.find("cvvdp") != std::string::npos)
+      expected.insert(expected.end(), {"cvvdp-display=standard_hdr_", "basis=jod-equivalent pooling=cvvdp-jod", "sample metric=cvvdp side=pair index=5 "});
+    if (metrics_list.find("cambi") != std::string::npos)
+      expected.insert(expected.end(), {"cambi-input=limited-luma10", "basis=per-frame pooling=mean", "sample metric=cambi side="});
+    for (const auto* token : expected) {
       if (output.find(token) == std::string::npos) {
-        std::fprintf(stderr, "FAIL missing ColorVideoVDP result %s\n", token);
+        std::fprintf(stderr, "FAIL missing HDR metric result %s\n", token);
         exit_code = EXIT_FAILURE;
       }
     }

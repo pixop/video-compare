@@ -219,6 +219,23 @@ explicitly shorter interval. At 0.25 seconds the step is eight frames,
 giving 3.75 samples/s at indices 4, 12, 20, 28, 36 and 44 with a two-frame
 tail. The player never changes the interval automatically.
 
+## CAMBI
+
+Use `--metrics cambi` to measure banding, or `--metrics vmaf,cambi` to
+include VMAF. CAMBI runs on CPU and requires a PixVQA build with pinned
+libvmaf. It needs no weights or known frame rate. Each side needs at
+least 216 × 216 active pixels. Use `roi=visible` to check a crop.
+
+CAMBI scores limited-range luma reconstructed from the comparison
+pixels. BT.709 SDR uses BT.1886 at 8 or 10 bits. HDR uses 10-bit PQ,
+with [HLG rendered per input](#how-hlg-is-handled). Scaling, filtering
+or rounding during RGB conversion can change the score relative to
+running PixVQA on the original YUV file.
+
+Lower values indicate less banding. A sequence gives one score per
+frame and the arithmetic mean per side. Use `-v` for the maximum and
+the first frame where it occurs. CAMBI has no QCS or HDR severity grade.
+
 ## ColorVideoVDP and HDR-ChipQA
 
 ```sh
@@ -392,7 +409,7 @@ and start index for dips, or use a consistent target range such as
 
 Use a PixVQA executable that accepts `--frame-ipc-worker`. No-reference
 CVQA estimates require FIPC/3.2 or newer. Sequence jobs require at least
-3.3. VMAF, XPSNR and SimpleVQA require 3.4. ColorVideoVDP, HDR-ChipQA
+3.3. VMAF, XPSNR and SimpleVQA require 3.4. CAMBI, ColorVideoVDP, HDR-ChipQA
 and selectable VMAF distances are optional 3.4 capabilities. The client also supports 3.1
 for native RGB24 and RGB48LE and 3.0 for SDR RGB24. The FIPC/2 experiments are incompatible.
 
@@ -400,6 +417,7 @@ for native RGB24 and RGB48LE and 3.0 for SDR RGB24. The FIPC/2 experiments are i
 |---|---|
 | `psnr,ssim,msssim` | Converted comparison pixels with matching transfers and primaries. SDR/SDR, PQ/PQ and HLG/HLG are supported. |
 | `vmaf` | Automatic SDR or HDR model for exact 1080p or 2160p pairs at a known rate. |
+| `cambi` | [Banding per side](#cambi) for BT.709 SDR, PQ and HLG. Minimum 216×216. Lower is better. |
 | `cvvdp` | ColorVideoVDP for matched SDR or HDR pairs, including HLG/PQ. |
 | `hdr-chipqa` | Sequence only. One independent SDR, PQ or experimental HLG score per selected side. |
 | `xpsnr` | Sequence only, matching transfers and primaries. |
@@ -448,7 +466,7 @@ The `auto` preset requests `psnr,ssim,msssim,vmaf` for two SDR frames
 and `pu21-psnr,pu21-ssim,pu21-msssim,vmaf` for HDR. Selection follows
 the frames after filtering. Two SDR inputs still get SDR metrics with
 `--hdr` or `--10-bpc`. `auto` leaves learned models off. `all` includes
-ColorVideoVDP, sample and no-reference scores, plus XPSNR and HDR-ChipQA
+CAMBI, ColorVideoVDP and the other frame scores, plus XPSNR and HDR-ChipQA
 in sequence modes. Use
 `cvqa-hdr-nr` to select CVQA alone, or `nr` to include SimpleVQA on SDR
 sequences. Select `simplevqa` explicitly to request it on the SDR side of
@@ -456,7 +474,7 @@ a mixed pair. `--libvmaf-options` controls the built-in FFmpeg filter.
 
 | Setting | Default | Scope |
 |---|---|---|
-| `device` | `auto` | Learned models prefer CUDA and can fall back to CPU in `auto`. `cpu` forces CPU, `gpu` or `cuda` require an accelerator. `mps` is unqualified. In mixed jobs native scores stay on CPU. VMAF and HDR-ChipQA always use CPU. Use `auto` or `cpu` for other native-only jobs. |
+| `device` | `auto` | Learned models prefer CUDA and can fall back to CPU in `auto`. `cpu` forces CPU, `gpu` or `cuda` require an accelerator. `mps` is unqualified. In mixed jobs native scores stay on CPU. CAMBI, VMAF and HDR-ChipQA always use CPU. Use `auto` or `cpu` for other native-only jobs. |
 | `threads` | `0` | Automatic up to four logical CPUs for RGB24 conversion and eight for RGB48LE. The temporal meters default to at most four. An explicit integer from 1 to 256 also sets the model's CPU thread budget. |
 | `roi` | `auto` | `auto` and `visible` compare the visible overlap. `full` uses the complete comparison area. NR uses each full active picture except with `visible`. All exclude known native-fit padding. |
 | `preload` | `off` | `on` starts the worker after the first synchronized pair and warms selected models. Older workers may load HDR-ChipQA on the first sequence. |
@@ -570,6 +588,8 @@ with the integration harness and FFmpeg, use a real binary as follows.
 make check-pixvqa-ipc PIXVQA_BIN=/path/to/pixvqa
 make check-pixvqa-playback PIXVQA_BIN=/path/to/pixvqa
 # With the pinned CPU libvmaf, zimg and bundled models
+# The CAMBI test also needs NumPy and the pinned vmaf executable
+make check-pixvqa-cambi PIXVQA_BIN=/path/to/pixvqa VMAF_CLI=/path/to/vmaf
 make check-pixvqa-vmaf PIXVQA_BIN=/path/to/pixvqa
 make check-pixvqa-vmaf-uhd PIXVQA_BIN=/path/to/pixvqa
 make bench-pixvqa-ipc PIXVQA_BIN=/path/to/pixvqa
@@ -585,6 +605,12 @@ make check-pixvqa-simplevqa PIXVQA_BIN=/path/to/pixvqa
 make check-pixvqa-perceptual PIXVQA_BIN=/path/to/pixvqa \
   PIXVQA_TEST_PYTHON=/path/to/venv/bin/python PIXVQA_TEST_ARGS="--device cpu --chipqa"
 ```
+
+`check-pixvqa-cambi` scores lossless 1080p ramps at 30 fps. It checks every
+frame against libvmaf within 0.000001, including HLG rendered at 600 and
+1,000 nits, native PQ and a twelve-frame capture from a six-frame buffer.
+The test also checks CSV and JSON, one-sided scoring and reuse of the
+VMAF input when both metrics use the same crop.
 
 The perceptual test drives **M**, **Ctrl+M** and **Alt+M** on HLG and PQ
 motion clips, including both mixed orders and explicit PQ rendering.

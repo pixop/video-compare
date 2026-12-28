@@ -9,7 +9,7 @@ import numpy as np
 import pycvvdp
 import torch
 
-from check_metrics_exports import jobs
+from hdr_metrics import measure, pq
 
 
 def video(path, trc, distorted):
@@ -28,20 +28,6 @@ def video(path, trc, distorted):
                     "-color_range", "pc", "-colorspace", "rgb", "-color_primaries", "bt2020",
                     "-color_trc", "arib-std-b67" if trc == "hlg" else "smpte2084",
                     "-c:v", "ffv1", "-threads", "2", "-level", "3", path], input=rgb.tobytes(), check=True)
-
-
-def pq(rgb, peak):
-    # Independent inverse HLG OETF and luminance-dependent OOTF.
-    v = rgb.astype(np.float64) / 65535
-    a = .17883277
-    b = 1 - 4 * a
-    c = 1 - a * np.log(12 - b)
-    scene = np.where(v <= .5, v*v/3, (np.exp((v-c)/a) + b)/12)
-    luma = scene @ np.array([.2627, .6780, .0593])
-    gamma = float(np.float32(1.2 + .42 * np.log10(peak/1000)))
-    power = (scene * (peak/10000 * luma ** (gamma-1))[..., None]) ** (2610/16384)
-    signal = ((3424/4096 + 2413/128*power) / (1 + 2392/128*power)) ** (2523/32)
-    return np.rint(signal * 65535).astype("<u2")
 
 
 def predict(ref, test, display, device, fps):
@@ -80,27 +66,10 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
         settings += ":preload=on"
     if force_pq:
         settings += ":cvvdp-display=standard_hdr_pq"
-    env = dict(os.environ, PIXVQA_BIN=str(Path(os.environ["PIXVQA_BIN"]).resolve()),
-               PIXVQA_TEST_METRICS=selection + (",hdr-chipqa" if chip else ""),
-               PIXVQA_TEST_SETTINGS=settings, PIXVQA_TEST_EXPORT="1")
-    for flag, enabled in (("PIXVQA_TEST_LIVE", live), ("PIXVQA_TEST_HLG_600", custom_peak)):
-        env.pop(flag, None)
-        if enabled:
-            env[flag] = "1"
-    verifier = env.get("PIXVQA_EXPORT_VERIFIER")
-    if verifier:
-        verifier = str(Path(verifier).resolve())
-        env.update(PIXVQA_REAL_BIN=env["PIXVQA_BIN"], PIXVQA_BIN=verifier, PIXVQA_REPLY_LOG="replies.fipc")
     if device == "cuda":
         torch.cuda.empty_cache()  # Release the previous reference run's cached allocations.
-    run = subprocess.run([app, "hdr-perceptual", *paths], cwd=folder, env=env,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=230, text=True)
-    if run.returncode:
-        print(run.stdout)
-        run.check_returncode()
-    if verifier:
-        subprocess.run([verifier, folder / "replies.fipc", *folder.glob("*.json"), *folder.glob("*.csv")], check=True)
-    frame, buffer, capture = jobs(folder)
+    frame, buffer, capture = measure(app, folder, paths, selection + (",hdr-chipqa" if chip else ""),
+                                     settings, live, custom_peak)
     # Decode the lossless sources independently of video-compare. The full
     # prediction can run after the player releases its GPU memory.
     prepared = []

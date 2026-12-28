@@ -179,6 +179,22 @@ int simple_worker(const string& mode) {
   return mode == "sv-count" || line() == "FIPC/3 QUIT" ? 0 : 1;
 }
 
+// Only the selected, visible HLG crop may leave the player.
+int invalid_cambi(const string& mode) {
+  const auto begin = fipc::parse(line());
+  expect(begin.get("metrics") == "cambi" && begin.get("nr-sides") == "left", "wrong CAMBI request");
+  emit("FIPC/3 CAMBI id=1 libvmaf=74f930d commit=74f930d zimg=3.0.6 depth=10");
+  const string sides = mode == "vm-cambi-side" ? "both" : "left";
+  emit("FIPC/3 ACCEPT id=1 metrics=cambi device=cpu nr-sides=none left-region=13:25:217:219 right-region=0:0:0:0 cambi-sides=" + sides);
+  if (mode == "vm-cambi-side") return std::cin.get() == EOF ? 0 : 1;
+  const auto frame = fipc::parse(line());
+  expect(frame.integer("left-bytes") == 217*219*6 && !frame.integer("right-bytes"), "unexpected CAMBI pixels");
+  string data(217*219*6, '\0');
+  expect(bool(std::cin.read(&data[0], static_cast<std::streamsize>(data.size()))), "truncated CAMBI pixels");
+  emit("FIPC/3 SCORE id=1 index=0 metric=cambi side=left source=hlg effective=hlg value=2.5");
+  return std::cin.get() == EOF ? 0 : 1;
+}
+
 // Reject inconsistent model metadata before transferring any picture.
 int invalid_paired_model(const string& mode) {
   const auto begin = fipc::parse(line());
@@ -245,7 +261,7 @@ int worker() {
     }
     if (mode == "vm-chip-old") body.erase(body.find(",chipqa-preload"), string(",chipqa-preload").size());
     if (mode == "vm-old") {
-      for (const string token : {",vmaf-distance", ",cvvdp,hdr-chipqa", ",cvvdp"}) body.erase(body.find(token), token.size());
+      for (const string token : {",vmaf-distance", ",cambi", ",cvvdp,hdr-chipqa", ",cvvdp"}) body.erase(body.find(token), token.size());
     }
     if (sequence && record[0] == '<') {
       const auto replace = [&](const string& from, const string& to) {
@@ -304,6 +320,7 @@ int worker() {
     return 0;
   }
   if (mode == "vm-old") return 0;
+  if (mode == "vm-cambi-side" || mode == "vm-cambi-trc") return invalid_cambi(mode);
   if (vm) return invalid_paired_model(mode);
 
   int serial = 0;
@@ -785,6 +802,31 @@ void check_vmaf(const string& path, bool real) {
   FrameContext ctx{{2, 1, 1920, 1080}};
   ctx.rate = {30, 1, 1};
   ctx.duration_us = 33333;
+  {
+    FrameContext crop{};
+    crop.left_visible = {13, 25, 217, 219};
+    crop.right_visible = {450, 6, 215, 216};
+    string why;
+    if (real) {
+      Client client(metrics::parse({"cambi"}, {"roi=visible"}, {}, {path}));
+      expect(client.submit(frames[0], frames[3], crop, why), "independent CAMBI submit");
+      const auto result = wait_result(client);
+      expect(result.error.empty() && !result.scores.empty(), "invalid CAMBI result " + result.error);
+      if (result.scores.front().unavailable != "libvmaf-unavailable") {
+        expect(result.scores.size() == 2 && result.scores.front().side == "right" &&
+               result.scores.front().unavailable == "cambi-needs-216x216" && result.scores.back().side == "left" &&
+               result.scores.back().effective == "pq" && result.device == "cpu", "independent CAMBI crop handling");
+      }
+    } else {
+      for (const char* mode : {"vm-cambi-side", "vm-cambi-trc"}) {
+        scenario(mode);
+        Client client(metrics::parse({"cambi"}, {"roi=visible:nr-sides=left"}, {}, {path}));
+        expect(client.submit(frames[0], frames[3], crop, why), "CAMBI validation submit");
+        const auto result = wait_result(client);
+        expect(result.error.find("CAMBI") != string::npos && result.scores.empty(), "invalid CAMBI reply accepted");
+      }
+    }
+  }
   // VMAF remains on the CPU even with a preferred learned accelerator.
   const auto options = metrics::parse({"vmaf"}, {"threads=2:device=cuda"}, {}, {path});
   string error;
@@ -797,10 +839,10 @@ void check_vmaf(const string& path, bool real) {
              "HDR-ChipQA preload capability");
     }
     scenario("vm-old");
-    Client old(metrics::parse({"vmaf,cvvdp,hdr-chipqa"}, {"vmaf-distance=5h"}, {}, {path}));
+    Client old(metrics::parse({"vmaf,cvvdp,hdr-chipqa,cambi"}, {"vmaf-distance=5h"}, {}, {path}));
     expect(old.submit(frames[0], frames[1], ctx, error), "old worker submit");
     const auto unavailable = wait_result(old);
-    expect(unavailable.error.empty() && unavailable.scores.size() == 3, "missing older worker result");
+    expect(unavailable.error.empty() && unavailable.scores.size() == 4, "missing older worker result");
     for (const auto& score : unavailable.scores)
       expect(score.unavailable == "update-pixvqa", "older worker substituted another model");
     for (const char* mode : {"vm-display", "vm-no-display"}) {

@@ -53,6 +53,17 @@ using each input's peak and system gamma. Preview exposure does not affect score
   interval. For short buffers, try
   `--metrics-options roi=full:cvqa-interval=0.25`.
 
+## Check for banding
+
+```sh
+video-compare --hdr --metrics cambi left-hlg.mkv right-pq.mkv
+```
+
+[CAMBI](PIXVQA_IPC.md#cambi) measures banding on each side. **Lower is better.**
+Use **M** for one frame or **Ctrl+M** and **Alt+M** for the average over
+the buffer or capture. It also works on SDR. Use
+`--metrics-options nr-sides=right` to measure just the encode.
+
 ## Compare HDR at other sizes
 
 ```sh
@@ -86,7 +97,7 @@ for help interpreting the two no-reference scores.
 
 ## Choose the area and save results
 
-By default, paired metrics use the visible overlap and no-reference models
+By default, paired metrics use the visible overlap and no-reference metrics
 use each video's full active picture. Choose `roi=visible` to score what you
 zoomed in on or `roi=full` to keep measurements independent of zoom.
 

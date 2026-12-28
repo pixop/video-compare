@@ -284,6 +284,11 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
   out.metadata("right", input(right, b, r.right_source, r.right, r.right_key), "input");
   out.end(false);
   out.begin("models", false);
+  if (!r.cambi.version.empty()) {
+    const auto& m = r.cambi;
+    out.metadata("cambi", {{"device", "cpu"}, {"libvmaf", m.version}, {"commit", m.commit}, {"zimg", m.zimg},
+                           {"depth", m.depth}, {"range", "limited"}, {"lower_is_better", true}}, "model");
+  }
   const auto& v = r.vmaf;
   if (!v.model.empty()) {
     out.metadata("vmaf", {{"id", v.model}, {"sha256", v.sha256}, {"device", "cpu"}, {"libvmaf", v.version},
@@ -317,7 +322,7 @@ const char* value_status(bool perfect, const string& reason) {
 }
 
 Value effective_transfer(const Result& r, const Score& s) {
-  if (s.name == "cvqa-hdr-nr") return optional(s.effective);
+  if (s.name == "cvqa-hdr-nr" || s.name == "cambi") return optional(s.effective);
   if (s.name == "cvvdp" && r.cvvdp_display == "standard_hdr_pq") return "pq";
   if (s.name == "vmaf" && !r.vmaf.model.empty()) return fipc::effective_transfer(r.left);
   if (!s.unavailable.empty()) return {};
@@ -332,9 +337,10 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
   const bool pooled_only = s.pooled_only();
   const bool trace = sequence && !pooled_only;
   const bool minimum = trace && !s.samples.empty();
-  const bool qcs = trace && o.qcs && valid && s.qcs_unavailable.empty() && s.samples.size() >= 2;
-  const auto qcs_status = !trace ? "not-applicable" : !o.qcs ? "disabled" : qcs ? "ok" : "unavailable";
-  const auto qcs_reason = !trace || !o.qcs || qcs ? Value{} : optional(s.qcs_unavailable.empty() ? s.unavailable : s.qcs_unavailable);
+  const bool applicable = sequence && s.supports_qcs();
+  const bool qcs = applicable && o.qcs && valid && s.qcs_unavailable.empty() && s.samples.size() >= 2;
+  const auto qcs_status = !applicable ? "not-applicable" : !o.qcs ? "disabled" : qcs ? "ok" : "unavailable";
+  const auto qcs_reason = !applicable || !o.qcs || qcs ? Value{} : optional(s.qcs_unavailable.empty() ? s.unavailable : s.qcs_unavailable);
   const auto range = o.ranges.find(s.name);
   const auto bounds = range == o.ranges.end() ? fipc::default_bounds(s.name) : range->second;
   const auto& device = simple ? r.simple_model.device : cvqa ? r.model.device :
@@ -354,7 +360,7 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
           {"worst_index", minimum ? Value(s.worst_index) : Value{}},
           {"worst_pts_us", minimum ? timestamp(r.timeline.at(s.worst_index).pts) : Value{}},
           {"qcs_status", qcs_status}, {"qcs_reason", qcs_reason}, {"qcs", qcs ? Value(s.qcs) : Value{}},
-          {"qcs_lower", trace ? Value(bounds.first) : Value{}}, {"qcs_upper", trace ? Value(bounds.second) : Value{}},
+          {"qcs_lower", applicable ? Value(bounds.first) : Value{}}, {"qcs_upper", applicable ? Value(bounds.second) : Value{}},
           {"clamp", optional(s.clamp)}};
 }
 

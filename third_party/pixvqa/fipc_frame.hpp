@@ -89,6 +89,15 @@ inline std::string nr_error(const Picture& p, int depth, Rect paired) {
   return {};
 }
 
+// CAMBI works on luma only. There is no chroma alignment or frame-rate constraint.
+inline std::string cambi_error(const Picture& p) {
+  if (std::min(p.nr.w, p.nr.h) < 216) return "cambi-needs-216x216";
+  if (!p.hdr() && p.primaries != "bt709") return "requires-bt709";
+  return {};
+}
+
+inline const char* cambi_eotf(const Picture& p) { return p.hdr() ? "pq" : "bt1886"; }
+
 inline std::string effective_transfer(const Picture& p) {
   return p.transfer == "hlg" ? "pq" : p.transfer;
 }

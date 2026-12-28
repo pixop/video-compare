@@ -42,7 +42,7 @@ int main() {
     expect(!parse({list}, {}, {}, {}).requires_sequence(), "frame metric or preset");
   for (const std::string side : {"both", "left", "right"})
     expect(parse({"nr"}, {"nr-sides=" + side}, {}, {}).nr_sides_name() == side, "side name");
-  for (const char* name : {"cvqa-hdr-nr", "simplevqa", "hdr-chipqa"})
+  for (const char* name : {"cambi", "cvqa-hdr-nr", "simplevqa", "hdr-chipqa"})
     expect(metrics::is_no_reference(name), "no-reference metric");
   for (const char* name : {"xpsnr", "cvvdp", "vmaf"})
     expect(!metrics::is_no_reference(name), "paired metric");
@@ -60,13 +60,17 @@ int main() {
              opts.duration == 0.125 && opts.cvqa_interval == 2 && opts.nr_sides == metrics::Sides::Right, "settings precedence");
   expect(opts.ranges.at("psnr").first == 25 && opts.ranges.at("ssim").first == -1, "range precedence");
   expect(parse({"simplevqa"}, {}, {}, {}).external(), "simplevqa without QCS ranges");
-  expect(parse({"all,pu21"}, {}, {"xpsnr=20:45,pu21-psnr=30:50"}, {}).expand(true, true).size() == 11, "all preset");
+  expect(parse({"all,pu21"}, {}, {"xpsnr=20:45,pu21-psnr=30:50"}, {}).expand(true, true).size() == 12, "all preset");
   const auto perceptual = parse({"cvvdp,hdr-chipqa"}, {"cvvdp-display=standard_hdr_pq"}, {"cvvdp=5:10"}, {});
   expect(perceptual.sequence_nr() && !perceptual.frame_nr() && perceptual.cvvdp_display == "standard_hdr_pq", "perceptual metrics");
-  expect(parse({"all"}, {}, {}, {}).expand(false, true).size() == 9, "all SDR sequence metrics");
+  expect(parse({"all"}, {}, {}, {}).expand(false, true).size() == 10, "all SDR sequence metrics");
   expect(parse({"nr"}, {}, {}, {}).expand(true, true) == Names{"cvqa-hdr-nr"}, "nr stays lightweight");
   invalid({"cvvdp"}, {"cvvdp-display=pq"});
   invalid({"auto"}, {"cvvdp-display=standard_fhd"});
+  const auto cambi = parse({"cambi"}, {"nr-sides=right"}, {}, {});
+  expect(!cambi.requires_sequence() && cambi.sequence_nr() && cambi.frame_nr() &&
+         cambi.expand(true, false) == Names{"cambi"}, "independent CAMBI in all modes");
+  invalid({"cambi"}, {}, {"cambi=0:10"});
   invalid({"all"}, {}, {"hdr-chipqa=0:10"});
   for (const char* value : {"", "auto,", ",auto", "psnr,,ssim", "unknown", "Auto", "builtin, vmaf"}) invalid({value});
   const auto sv = parse({"simplevqa"}, {"simplevqa-step=native"}, {"simplevqa=2.5:4"}, {});

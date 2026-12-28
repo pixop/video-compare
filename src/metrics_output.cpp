@@ -61,6 +61,7 @@ std::string reason_text(const std::string& reason) {
   if (reason == "vmaf-needs-1080p-or-2160p") return "requires 1920x1080 or 3840x2160";
   if (reason == "vmaf-distance-for-resolution") return "needs 3h or 5h at 1080p, 1.5h or 3h at 2160p";
   if (reason == "cvvdp-needs-16x16") return "needs at least 16x16 pixels";
+  if (reason == "cambi-needs-216x216") return "needs at least 216x216 pixels";
   if (reason == "chipqa-needs-52x52") return "needs at least 52x52 pixels";
   if (reason == "need-five-frames") return "needs at least five frames";
   if (reason == "incompatible-cvvdp-display") return "cannot use this display. Try cvvdp-display=auto";
@@ -122,7 +123,7 @@ void print_score(std::ostream& out, const Result& result, const Score& score, co
   } else if (!score.mos_unavailable.empty()) {
     out << ", MOS " << reason_text(score.mos_unavailable);
   }
-  if (!frame && options.qcs && !score.pooled_only()) {
+  if (!frame && options.qcs && score.supports_qcs()) {
     if (score.qcs_unavailable.empty()) out << string_sprintf(", QCS(%.1f%%)", score.qcs);
     else if (score.qcs_unavailable != "disabled") out << ", " << qcs_issue(result, score);
   }
@@ -235,7 +236,7 @@ void describe_sequence(std::ostream& out, const Result& result, const Options& o
           << " tail-frames=" << result.timeline.size() % step;
     }
   }
-  if (options.frame_nr()) {
+  if (std::any_of(result.scores.begin(), result.scores.end(), [](const Score& s) { return s.name == "cvqa-hdr-nr"; })) {
     out << " cvqa-interval=" << options.cvqa_interval;
     const auto step = ctx.rate.interval(options.cvqa_interval);
     if (step) {
@@ -251,10 +252,15 @@ void describe_consistency(std::ostream& out, const Result& result, const Score& 
   out << " samples=" << score.samples.size() << " excluded=" << score.excluded;
   if (!score.sample_error.empty()) out << " first-error=" << score.sample_error;
   if (!score.samples.empty()) {
-    out << " min=" << (score.minimum_perfect ? "inf" : fipc::decimal(score.minimum))
-        << " worst-index=" << score.worst_index << " worst-pts-us=" << time_text(result.timeline.at(score.worst_index).pts);
+    out << " min=" << (score.minimum_perfect ? "inf" : fipc::decimal(score.minimum));
+    if (score.name == "cambi") {
+      const auto peak = std::max_element(score.samples.begin(), score.samples.end(),
+          [](const pixvqa_ipc::Sample& a, const pixvqa_ipc::Sample& b) { return a.value < b.value; });
+      out << " max=" << fipc::decimal(peak->value);
+    }
+    out << " worst-index=" << score.worst_index << " worst-pts-us=" << time_text(result.timeline.at(score.worst_index).pts);
   }
-  if (score.qcs_unavailable != "disabled") {
+  if (score.supports_qcs() && score.qcs_unavailable != "disabled") {
     if (score.qcs_unavailable.empty()) out << " QCS=" << fipc::decimal(score.qcs) << "%";
     else out << " QCS=unavailable(" << score.qcs_unavailable << ")";
     out << " bounds=" << fipc::decimal(score.bounds.first) << ":" << fipc::decimal(score.bounds.second);
@@ -341,6 +347,9 @@ std::string diagnostics(const Result& result, const Options& options) {
   if (!result.chip_model.device.empty())
     out << " hdr-chipqa-device=cpu hdr-chipqa-revision=" << result.chip_model.revision
         << " hdr-chipqa-load=" << (result.chip_model.warm ? "warm" : "cold");
+  if (!result.cambi.version.empty())
+    out << " cambi-input=limited-luma" << result.cambi.depth << " libvmaf=" << result.cambi.version
+        << " commit=" << result.cambi.commit;
   const auto& vmaf = result.vmaf;
   if (!vmaf.model.empty()) {
     out << " vmaf-model=" << vmaf.model << " vmaf-input=";
@@ -383,7 +392,7 @@ std::string diagnostics(const Result& result, const Options& options) {
       }
       if (!score.side.empty()) {
         const auto& picture = score.side == "left" ? result.left : result.right;
-        out << (sequence ? " (pooled, " : " (single-frame estimate, ");
+        out << (sequence ? " (pooled, " : score.name == "cambi" ? " (" : " (single-frame estimate, ");
         if (picture.transfer == "hlg" && score.name == "hdr-chipqa") out << "experimental HLG";
         else if (picture.transfer == "hlg") out << "HLG → PQ, " << picture.peak << " nits";
         else out << (picture.transfer == "pq" ? "PQ" : "SDR");
@@ -391,6 +400,8 @@ std::string diagnostics(const Result& result, const Options& options) {
         if (score.name == "simplevqa") {
           out << ", spatial-samples=" << score.spatial_samples;
           if (score.windows && result.simple.fixed && score.spatial_samples == 1) out << ", single window";
+        } else if (score.name == "cambi") {
+          out << ", eotf=" << score.effective;
         } else if (score.name == "cvqa-hdr-nr") {
           out << ", raw=" << fipc::decimal(score.raw) << ", effective=" << score.effective;
         }

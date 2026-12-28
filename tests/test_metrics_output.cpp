@@ -123,6 +123,29 @@ void perceptual() {
   contains(metrics::preload_message(result, false), "ColorVideoVDP");
 }
 
+void banding() {
+  Result result;
+  result.scores = {{"cambi", 1.75}};
+  auto& score = result.scores.front();
+  score.side = "left";
+  score.effective = "pq";
+  result.left.transfer = "hlg";
+  const auto options = metrics::parse({"cambi"}, {}, {}, {});
+  contains(metrics::console_report(result, options, false), "Left   CAMBI(1.75) [HLG → PQ, 1000 nits]");
+  expect(metrics::result_message(result, options).find("estimate") == std::string::npos, "CAMBI is a frame score");
+  result.context.mode = Mode::Buffer;
+  result.timeline.resize(2);
+  score.samples = {{0, 1.0}, {1, 2.5}};
+  score.minimum = 1.0;
+  score.worst_index = 1;
+  const auto verbose = metrics::console_report(result, options, true);
+  contains(verbose, "min=1 max=2.5 worst-index=1");
+  expect(verbose.find("QCS") == std::string::npos && verbose.find("cvqa-interval") == std::string::npos &&
+         metrics::console_report(result, options, false).find("QCS") == std::string::npos, "unexpected CAMBI QCS");
+  score.unavailable = "cambi-needs-216x216";
+  contains(metrics::result_message(result, options), "CAMBI needs at least 216x216 pixels");
+}
+
 void errors() {
   Result result;
   result.context.mode = Mode::Buffer;
@@ -153,6 +176,7 @@ int main() {
     frame();
     sequence();
     perceptual();
+    banding();
     errors();
     std::cout << "PASS PixVQA console and display messages\n";
   } catch (const std::exception& e) {

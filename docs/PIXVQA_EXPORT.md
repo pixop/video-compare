@@ -118,7 +118,7 @@ to QCS. A failed or skipped score has `status=unavailable` and a `reason`.
 An indexed failure counts toward `excluded`. Numeric values retain the
 worker's precision. `minimum_status` and `qcs_status` describe those
 fields independently. `worst_pts_us` is the comparison time of the first
-minimum.
+worst sample. This is the minimum except for CAMBI.
 
 * Frame scores and single-frame estimates have neither a temporal minimum
   nor QCS. VMAF on a single frame has a different motion context from a
@@ -126,6 +126,11 @@ minimum.
 * For a sequence, VMAF reports the mean of per-frame scores. PSNR pools
   mean squared error before converting to decibels. See the [pooling
   rules](PIXVQA_IPC.md#how-to-read-qcs) for other paired metrics.
+* CAMBI measures banding on each selected side. `effective_transfer` is
+  `pq` for PQ and rendered HLG, or `bt1886` for SDR. A sequence reports
+  the mean and numerical minimum. Use `worst_index` to find the first
+  **maximum** in `samples`. `models.cambi` records the extractor build,
+  luma depth and `lower_is_better=true`. QCS is `not-applicable`.
 * ColorVideoVDP reports JOD. Sequence samples have `kind=jod-equivalent`
   and support QCS. The summary uses `pooling=cvvdp-jod` and comes from
   the model's temporal pooling. Use the summary for the video score.

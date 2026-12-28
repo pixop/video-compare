@@ -117,6 +117,11 @@ check-pixvqa-exports check-pixvqa-exports-uhd: $(integration_bin)
 	PIXVQA_BIN="$(PIXVQA_BIN)" python3 tests/check_metrics_exports.py --playback $<
 
 PIXVQA_TEST_PYTHON ?= python3
+.PHONY: check-pixvqa-cambi
+check-pixvqa-cambi: $(integration_bin)
+	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to PixVQA with libvmaf"; exit 1; }
+	PIXVQA_BIN="$(PIXVQA_BIN)" "$(PIXVQA_TEST_PYTHON)" tests/check_cambi.py $<
+
 .PHONY: check-pixvqa-perceptual
 check-pixvqa-perceptual: $(integration_bin)
 	@test -n "$(PIXVQA_BIN)" || { echo "Set PIXVQA_BIN to PixVQA with ColorVideoVDP configured"; exit 1; }

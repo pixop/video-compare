@@ -95,6 +95,7 @@ struct Score {
   std::string qcs_unavailable, sample_error;
 
   bool pooled_only() const { return name == "hdr-chipqa" || (name == "simplevqa" && !windows); }
+  bool supports_qcs() const { return name != "cambi" && !pooled_only(); }
   const char* kind(Mode mode) const;
   const char* pooling() const;
 };
@@ -107,6 +108,11 @@ struct ModelInfo {
 
 struct VmafInfo {
   std::string model, sha256, version, commit, zimg, color_ref, color_dist;
+  int depth{0};
+};
+
+struct CambiInfo {
+  std::string version, commit, zimg;
   int depth{0};
 };
 
@@ -130,6 +136,7 @@ struct Result {
   ModelInfo model, simple_model, cvvdp_model, chip_model;
   std::string cvvdp_display;
   VmafInfo vmaf;
+  CambiInfo cambi;
   std::vector<Score> scores;
   std::vector<Timing> timeline;
   uint64_t span_us{0};
