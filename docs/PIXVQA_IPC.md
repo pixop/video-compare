@@ -733,28 +733,29 @@ must agree over the same interval. Validate physical HDR output separately.
 
 ### Single-pair performance
 
-The standalone scalar worker ran on Ubuntu 24.04 with an i7-13700K,
+The standalone PixVQA worker (`f556ae9`) ran on Ubuntu 24.04 with an i7-13700K,
 SDL 3.4.20 and automatic worker thread selection. The benchmark uses
 preallocated pictures and excludes decode and presentation. Each cell
 shows **mean / p95 in milliseconds** over 20 warm requests. The pipe test
-transfers the same volume of data to a process that acknowledges receipt. The HDR tests use
-unequal HLG and PQ ramps. VMAF includes a flush for each pair.
+transfers the same volume of data to a process that acknowledges receipt.
+The HDR tests use unequal HLG and PQ ramps. VMAF flushes on every request.
 
 | Work | 1920 × 1080 | 3840 × 2160 |
 |---|---:|---:|
-| Pipe only, RGB24 | 2.3 / 2.9 | 11.4 / 12.9 |
-| Pipe only, RGB48 | 5.4 / 5.8 | 25.6 / 27.6 |
-| RGB24 and PSNR | 17.0 / 19.0 | 67.4 / 70.5 |
-| RGB24 and PSNR, SSIM, MS-SSIM | 213.2 / 218.9 | 1356.5 / 1405.8 |
-| RGB24 and VMAF | 58.7 / 66.4 | 205.9 / 219.6 |
-| RGB48 and PU21-PSNR | 82.7 / 99.6 | 411.0 / 436.3 |
-| RGB48 and all three PU21 scores | 111.9 / 124.6 | 563.9 / 600.8 |
-| RGB48 and HDR VMAF | 126.8 / 139.5 | 456.9 / 490.7 |
+| Pipe only, RGB24 | 2.6 / 3.0 | 11.7 / 13.0 |
+| Pipe only, RGB48 | 6.0 / 6.4 | 22.3 / 24.2 |
+| RGB24 and PSNR | 16.4 / 17.0 | 67.6 / 70.6 |
+| RGB24 and PSNR, SSIM, MS-SSIM | 48.1 / 55.0 | 197.7 / 206.1 |
+| RGB24 and VMAF | 55.8 / 62.3 | 204.0 / 222.0 |
+| RGB48 and PU21-PSNR | 106.3 / 117.1 | 414.4 / 438.2 |
+| RGB48 and all three PU21 scores | 146.3 / 167.1 | 558.0 / 573.3 |
+| RGB48 and HDR VMAF | 119.9 / 132.1 | 449.5 / 484.6 |
 
-The first 4K PU21 group took 556 ms, including process startup. The
-caller's warm p95 for submitting that job was 26 µs. Scoring takes
-place asynchronously. The full PixVQA CPU build can also use its
-AVX2 implementation for SDR SSIM and MS-SSIM on supported machines.
+The first 4K PU21 group took 606 ms, including process startup. The
+caller's warm p95 for submitting that job was 25 µs. Scoring takes
+place asynchronously. For SDR, the worker used AVX2 and FMA. With
+scalar kernels the same 4K PSNR, SSIM and MS-SSIM group took 1,406 ms
+at p95.
 
 The [color sweep](../tests/test_hlg_pq.cpp) checks 696,440 samples against
 [shared Decimal anchors](../tests/fixtures/hlg_pq.tsv) and inverse PQ
@@ -783,15 +784,27 @@ with generated data or a supplied HLG frame.
 
 On the same host with one RTX 5080, `bench-pixvqa-cvqa` timed 40 warm
 pairs per case. The first request including model initialization took
-3.8–4.0 seconds. Warm p95 covers submission through receipt of both
+3.8–3.9 seconds. Warm p95 covers submission through receipt of both
 estimates with `--metrics nr`. Decode, presentation and paired metrics
 are outside this timing.
 
 | Transfer | 1920 × 1080 p95 | 3840 × 2160 p95 |
 |---|---:|---:|
-| SDR | 31 ms | 63 ms |
-| PQ | 41 ms | 100 ms |
-| HLG | 70 ms | 215 ms |
+| SDR | 31.7 ms | 60.0 ms |
+| PQ | 40.2 ms | 96.2 ms |
+| HLG | 73.0 ms | 215.5 ms |
+
+### Sequence performance
+
+On that host the 1080p30 benchmark with VMAF, CVQA every 0.25 seconds
+and fixed-step SimpleVQA processed 11.4–11.8 pairs/s on CPU and
+25.3–26.2 pairs/s with CUDA for the learned models. The warm captures
+used 32 to 256 buffered pairs. At 256 pairs the combined resident memory
+of the player and its workers peaked at 5.5 GiB on CPU and 6.4 GiB with
+CUDA, plus 1.6 GiB of device memory. Allow time for analysis when
+playback is faster than processing.
+
+### Protocol compatibility
 
 PixVQA maintains the protocol in `docs/FRAME_IPC.md`. After changing
 the protocol, check the vendored headers, golden exchanges and HLG
