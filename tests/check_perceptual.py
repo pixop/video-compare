@@ -84,7 +84,8 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
         assert job["mode"] == mode and job["pairs"] == n, job
         assert [f["pts_us"] for f in result["timeline"]] == [round(i * 1000/fps)*1000 for i in range(n)]
         model = result["models"]["cvvdp"]
-        assert model["display"] == display and model["device"] == device and len(model["revision"]) == 40
+        assert model["device"] == device and model["fallback"] == "none", model
+        assert model["display"] == display and len(model["revision"]) == 40
         if vmaf:
             assert model["warm"]
             variant = "hfr_3d0h_2160" if vmaf == "uhd" else "5d0h"
@@ -95,7 +96,8 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
         summary, = [s for s in result["summaries"] if s["metric"] == "cvvdp"]
         assert summary["device"] == device and summary["effective_transfer"] == display.split("_")[-1]
         scores = [s["value"] for s in result["samples"] if s["metric"] == "cvvdp"]
-        jod, expected = predict(prepared[0][:n], prepared[1][:n], display, device, fps)
+        reference = "cpu" if device == "mps" else device
+        jod, expected = predict(prepared[0][:n], prepared[1][:n], display, reference, fps)
         np.testing.assert_allclose(scores + [summary["value"]], expected + [jod], atol=1e-4, rtol=0)
         if n > 1:
             assert summary["kind"] == "jod-equivalent" and summary["pooling"] == "cvvdp-jod"
@@ -119,7 +121,7 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
-    parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--device", choices=["cpu", "cuda", "mps"], default="cpu")
     parser.add_argument("--chipqa", action="store_true")
     parser.add_argument("--vmaf", choices=["hd", "uhd"], help="use 1080p30 or 2160p60 fixtures and the alternate VMAF models")
     args = parser.parse_args()

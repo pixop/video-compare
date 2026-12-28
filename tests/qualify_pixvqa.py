@@ -38,6 +38,10 @@ class Case:
     missing: bool = False
     exposure: bool = False
 
+    @property
+    def learned(self):
+        return not self.missing and bool({"nr", CVQA, "simplevqa"}.intersection(self.metrics.split(",")))
+
 
 SMOKE = [
     Case("sdr-short", "sdr", "sdr", "auto", 6),
@@ -129,6 +133,8 @@ def check_job(case, report, mode, n, device):
             continue
         assert s["status"] == "ok", s
         assert s["device"] == (device if metric in (CVQA, "simplevqa") else "cpu"), s
+        if metric in (CVQA, "simplevqa"):
+            assert report["models"][metric]["fallback"] == "none"
         rows = [r for r in report["samples"] if r["metric"] == metric and r["side"] == s["side"]]
         step, offset = 1, 0
         if metric == CVQA:
@@ -155,6 +161,22 @@ def check_job(case, report, mode, n, device):
 def compare(first, second):
     for key in ("timeline", "samples", "summaries"):
         assert first[key] == second[key], (key, first["job"]["mode"], second["job"]["mode"])
+
+
+def compare_cpu(actual, cpu):
+    assert actual["timeline"] == cpu["timeline"]
+    deltas = {}
+    for group in ("samples", "summaries"):
+        assert len(actual[group]) == len(cpu[group])
+        for row, ref in zip(actual[group], cpu[group]):
+            metric = row["metric"]
+            assert all(row.get(k) == ref.get(k) for k in ("metric", "side", "index", "status"))
+            if metric in (CVQA, "simplevqa") and row["status"] == "ok":
+                delta = abs(row["value"] - ref["value"])
+                assert delta < 1e-4, (metric, row, ref)
+                deltas[metric] = max(deltas.get(metric, 0), delta)
+    assert deltas, "no learned scores to compare"
+    return deltas
 
 
 def measure(command, env, folder):
@@ -211,8 +233,7 @@ def run(case, root, media, app, backend, worker):
     print("Running", case.name, flush=True)
     inputs = [fixture(media, trc, side, case.height, case.rate, max(10, case.frames + 4))
               for trc, side in ((case.left, "ref"), (case.right, "test"))]
-    learned = {"nr", CVQA, "simplevqa"}.intersection(case.metrics.split(","))
-    device = backend if learned and not case.missing else "cpu"
+    device = backend if case.learned else "cpu"
     # Rounding 32/30 up to 1.066667 would wait for a 33rd frame while paused.
     seconds = (case.frames * 1000000 // Fraction(case.rate)) / 1000000
     settings = f"duration={seconds:.6f}:threads=8:device={device}:roi=full"
@@ -265,7 +286,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
     parser.add_argument("--suite", choices=["smoke", "release", "benchmark"], default="smoke")
-    parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
+    parser.add_argument("--device", choices=["cpu", "cuda", "mps"], default="cpu")
+    parser.add_argument("--compare-cpu", action="store_true", help="repeat learned cases on CPU and compare capture scores")
     parser.add_argument("--output", type=Path, help="new directory for exports, logs and measurements")
     parser.add_argument("--case", action="append", choices=[c.name for c in SMOKE + RELEASE + BENCH],
                         help="run a named case instead of the suite, repeatable")
@@ -276,6 +298,13 @@ def main():
         parser.error("set PIXVQA_BIN to the installed worker executable")
     worker = Path(os.environ["PIXVQA_BIN"]).resolve(strict=True)
     app = args.app.resolve(strict=True)
+    cases = {"smoke": SMOKE, "release": SMOKE + RELEASE, "benchmark": BENCH}[args.suite]
+    if args.case:
+        cases = [c for c in SMOKE + RELEASE + BENCH if c.name in args.case]
+    if args.compare_cpu and args.device == "cpu":
+        parser.error("--compare-cpu requires --device cuda or mps")
+    if args.device != "cpu" and not any(c.learned for c in cases):
+        parser.error("select a case with learned models, e.g. --case fixed-64")
     if args.output:
         root = args.output.resolve()
         root.mkdir(parents=True)
@@ -284,9 +313,8 @@ def main():
     print("Results in", root, flush=True)
     if psutil is None:
         print("Install psutil to sample process memory and check worker shutdown.", flush=True)
-    cases = {"smoke": SMOKE, "release": SMOKE + RELEASE, "benchmark": BENCH}[args.suite]
-    if args.case:
-        cases = [c for c in SMOKE + RELEASE + BENCH if c.name in args.case]
+    if args.compare_cpu:
+        (root / "cpu").mkdir()
     result = dict(system=platform.platform(), cpu=platform.processor(), logical_cpus=os.cpu_count(),
                   total_ram_bytes=psutil.virtual_memory().total if psutil else None, cases={},
                   worker_sha256=digest(worker), player_test_sha256=digest(app), suite=args.suite,
@@ -297,6 +325,10 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for case in cases:
             stats, capture = run(case, root, Path(tmp).resolve(), app, args.device, worker)
+            if args.compare_cpu and case.learned:
+                _, cpu = run(case, root / "cpu", Path(tmp).resolve(), app, "cpu", worker)
+                stats["max_cpu_delta"] = compare_cpu(capture, cpu)
+                print("Maximum score differences from CPU", stats["max_cpu_delta"], flush=True)
             if case.name in ("mixed-short", "sdr", "mixed", "pq"):
                 reference[case.name] = capture
             baseline = baselines.get(case.name)

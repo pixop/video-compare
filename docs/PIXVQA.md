@@ -100,6 +100,20 @@ Use `--metrics simplevqa` for SimpleVQA alone or `--metrics vmaf,nr` to
 include VMAF. See [how to compare CVQA estimated MOS with SimpleVQA](PIXVQA_IPC.md#comparing-cvqa-estimated-mos-with-simplevqa)
 for help interpreting the two no-reference scores.
 
+## Try MPS on Apple Silicon
+
+The default `device=auto` uses CPU on Apple Silicon. For experimental
+[GPU acceleration](PIXVQA_IPC.md#device-selection) with native macOS
+PyTorch, run the short SDR comparison with `device=mps`.
+
+```sh
+video-compare -v -f 64 -a on --metrics nr \
+  --metrics-options device=mps:cvqa-interval=0.25 reference.mp4 encode.mp4
+```
+
+Press **Ctrl+M** once the buffer fills. Look for `cvqa-device=mps` and
+`simplevqa-device=mps` in the console. ColorVideoVDP also accepts `device=mps`.
+
 ## Choose the area and save results
 
 By default, paired metrics use the visible overlap and no-reference metrics

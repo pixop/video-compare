@@ -99,7 +99,7 @@ the next 10 seconds. Press the same shortcut again to cancel.
   cvqa-interval=1      Seconds between samples (two intervals required)
   simplevqa-step=32    One score per 32 frames, or 'native' for original timing
   qcs=on               Set to 'off' to skip quality consistency scores
-  device=auto          Use 'cpu' or 'cuda' to run models on a specific device
+  device=auto          Select 'cpu', 'cuda' or experimental 'mps' for learned models
   threads=0            CPU threads (0 selects automatically)
   preload=off          Set to 'on' to load models at startup
 

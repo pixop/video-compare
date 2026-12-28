@@ -47,9 +47,12 @@ int hang() {
 
 // Exercise a worker with optional models independently of the Python stack.
 int learned_worker(const string& mode) {
-  const string memory = " rss=1024 allocated=256 reserved=512";
+  const bool mps = mode == "nr-mps" || mode == "nr-mps-fallback";
+  const string device = mps ? "mps" : mode == "nr-cuda" ? "cuda" : "cpu";
+  const string fallback = mode == "nr-mps-fallback" ? "no-accelerator" : "none";
+  const string memory = mps ? " rss=1024 allocated=0 reserved=0" : " rss=1024 allocated=256 reserved=512";
   const auto loaded = [&](const string& id, const string& warm) {
-    emit("FIPC/3 LOADED" + id + " metric=cvqa-hdr-nr device=cpu warm=" + warm + " fallback=none revision=" +
+    emit("FIPC/3 LOADED" + id + " metric=cvqa-hdr-nr device=" + device + " warm=" + warm + " fallback=" + fallback + " revision=" +
          string(40, '1') + " checkpoint=" + string(64, 'a') + " profile=" + string(64, 'b') + memory);
   };
   for (;;) {
@@ -970,6 +973,26 @@ void check_learned(const string& path) {
       }
     }
   }
+  for (const string device : {"mps", "gpu"}) {
+    scenario(device == "mps" ? "nr-mps" : "nr-cuda");
+    Client client(metrics::parse({"cvqa-hdr-nr"}, {"device=" + device + ":preload=on"}, {}, {path}));
+    const auto preload = wait_result(client);
+    expect(preload.error.empty() && preload.model.device == (device == "mps" ? "mps" : "cuda"), "wrong preload device");
+    submit_golden48(client, true);
+    expect(success(client).model.device == preload.model.device, "wrong inference device");
+  }
+  struct InvalidDevice {
+    const char* mode;
+    string requested;
+  };
+  for (const auto& test : {InvalidDevice{"nr-mps", "auto"}, {"nr-mps", "gpu"}, {"nr-mps-fallback", "mps"},
+                           {"nr-device", "mps"}, {"nr-device", "gpu"}}) {
+    scenario(test.mode);
+    Client client(metrics::parse({"cvqa-hdr-nr"}, {"device=" + test.requested}, {}, {path}));
+    submit_golden48(client, true);
+    const auto result = wait_result(client);
+    expect(result.error.find("device") != string::npos && result.scores.empty(), "invalid device reply for " + test.requested);
+  }
   scenario("nr-oom");
   {
     Client client(metrics::parse({"cvqa-hdr-nr"}, {}, {}, {path}));
@@ -978,9 +1001,9 @@ void check_learned(const string& path) {
     expect(result.scores.size() == 2 && result.scores[0].unavailable == "out-of-memory" && result.scores[1].value == 7.4,
            "failed side hid valid estimate");
   }
-  for (const string mode : {"nr-device", "nr-region", "nr-transfer", "nr-duplicate", "nr-nan"}) {
+  for (const string mode : {"nr-region", "nr-transfer", "nr-duplicate", "nr-nan"}) {
     scenario(mode.c_str());
-    Client client(metrics::parse({"nr"}, {mode == "nr-device" ? "device=gpu" : "device=auto"}, {}, {path}));
+    Client client(metrics::parse({"nr"}, {}, {}, {path}));
     submit_golden48(client, true);
     const auto result = wait_result(client);
     expect(!result.error.empty() && result.scores.empty(), mode + " accepted invalid NR negotiation or estimates");

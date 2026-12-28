@@ -136,8 +136,9 @@ void model(const Record& reply, ModelInfo& model, const std::string& metric, con
   }
   const auto& device = reply.get("device");
   if (metric == "hdr-chipqa") require(device == "cpu", "HDR-ChipQA requires CPU");
-  else require((device == "cpu" || device == "cuda" || device == "mps") &&
-               (requested == "auto" || requested == device || (requested == "gpu" && device != "cpu")),
+  else require((device == "cpu" && (requested == "cpu" || requested == "auto")) ||
+               (device == "cuda" && (requested == "cuda" || requested == "gpu" || requested == "auto")) ||
+               (device == "mps" && requested == "mps" && reply.get("fallback") == "none"),
                "unexpected learned device");
   require(reply.get("warm") == "yes" || reply.get("warm") == "no", "invalid model state");
   for (const auto* key : {"revision", "checkpoint", asset}) {

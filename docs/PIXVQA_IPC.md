@@ -48,7 +48,7 @@ or point `PIXVQA_LEARNED_CONFIG` at a trusted configuration. Use the adapter
 shipped with this version of PixVQA. The model runs in a separate process
 on demand. Neither the video-compare build nor the native PixVQA scores
 require Python, PyTorch or a GPU. A CPU PixVQA executable can also use
-a CUDA-enabled PyTorch environment.
+a [CUDA or MPS PyTorch environment](#device-selection).
 
 Press **M** for a single-frame estimate on each side. The same neutral
 patch in HLG on the left and PQ on the right can give
@@ -263,8 +263,8 @@ For a common PQ rendering across a benchmark, set
 `--metrics-options cvvdp-display=standard_hdr_pq`. This also works for
 two HLG inputs. An incompatible display skips ColorVideoVDP. The worker
 keeps HDR RGB at 16 bits per channel and uses the paired crop at its
-actual size. Both dimensions must be at least 16 pixels. The model
-runs on CUDA or CPU. Its temporal filter can use several GiB at 4K.
+actual size. Both dimensions must be at least 16 pixels. The temporal
+filter can use several GiB at 4K.
 
 **HDR-ChipQA** returns one raw regression score per selected side. Use
 `nr-sides` and `roi` as for CVQA. Choose at least five regularly spaced
@@ -458,6 +458,20 @@ a 1,000-nit peak and 137.95 nits at 600. The nearest 16-bit HLG sample
 full-range RGB8 values 148 and 138. Both `source=hlg` and `effective=pq`
 travel with each HLG estimate.
 
+## Device selection
+
+`device=auto` tries CUDA then CPU for CVQA-HDR-NR, SimpleVQA and
+ColorVideoVDP. Choose `cpu` to force CPU or `cuda` (alias `gpu`) to
+require CUDA. Native metrics and HDR-ChipQA run on CPU.
+
+On Apple Silicon, use `--metrics-options device=mps` with a PixVQA
+worker that supports experimental MPS. Use native arm64 Python with
+MPS-enabled PyTorch and leave `PYTORCH_ENABLE_MPS_FALLBACK` unset or set
+it to `0` before launch. The worker tests MPS inference on model load.
+If it fails, the model is unavailable for that request. To verify the
+device, use `-v` or check the exported model's `device` and `fallback`
+fields for `mps` and `none`.
+
 ## Options and profiles
 
 | Argument | Behavior |
@@ -479,7 +493,7 @@ a mixed pair. `--libvmaf-options` controls the built-in FFmpeg filter.
 
 | Setting | Default | Scope |
 |---|---|---|
-| `device` | `auto` | Learned models prefer CUDA and can fall back to CPU in `auto`. `cpu` forces CPU, `gpu` or `cuda` require an accelerator. `mps` is unqualified. In mixed jobs native scores stay on CPU. CAMBI, VMAF and HDR-ChipQA always use CPU. Use `auto` or `cpu` for other native-only jobs. |
+| `device` | `auto` | [Model device](#device-selection). Choose `cpu`, `cuda` (`gpu`) or experimental `mps`. For native-only jobs use `auto` or `cpu`. |
 | `threads` | `0` | Automatic up to four logical CPUs for RGB24 conversion and eight for RGB48LE. The temporal meters default to at most four. An explicit integer from 1 to 256 also sets the model's CPU thread budget. |
 | `roi` | `auto` | `auto` and `visible` compare the visible overlap. `full` uses the complete comparison area. NR uses each full active picture except with `visible`. All exclude known native-fit padding. |
 | `preload` | `off` | `on` starts the worker after the first synchronized pair and warms selected models. Older workers may load HDR-ChipQA on the first sequence. |
@@ -623,7 +637,8 @@ The perceptual test drives **M**, **Ctrl+M** and **Alt+M** on HLG and PQ
 motion clips, including both mixed orders and explicit PQ rendering.
 It compares the exports with an independent full-video prediction, checks
 QCS and continues a 12-pair capture beyond the six-pair buffer. Omit
-`--chipqa` to test ColorVideoVDP alone. Use `--device cuda` for CUDA.
+`--chipqa` to test ColorVideoVDP alone. Use `--device cuda` for CUDA or
+`--device mps` to compare MPS results with an independent CPU prediction.
 For the combined VMAF and ColorVideoVDP tests set `PIXVQA_TEST_ARGS`
 to `"--device cuda --vmaf hd"` (1080p30 at 5H) or
 `"--device cuda --vmaf uhd"` (2160p60 at 3H).
@@ -704,14 +719,22 @@ the calibration to the raw mean.
 Point the test suite at the extracted executable. Use Python 3 and FFmpeg
 with 10-bit libx264. Install `psutil` to sample host memory and check for
 worker processes after shutdown. The smoke suite needs VMAF and CAMBI.
-The other suites also need CVQA-HDR-NR and SimpleVQA.
+The other suites also need CVQA-HDR-NR and SimpleVQA. To test an
+accelerator, select a case or suite that runs learned models.
 
 ```sh
 export PIXVQA_BIN="/path/to/bin/pixvqa"
 make qualify-pixvqa
 make qualify-pixvqa PIXVQA_TEST_ARGS="--suite release --device cpu --output /tmp/qa-cpu"
 make qualify-pixvqa PIXVQA_TEST_ARGS="--suite benchmark --device cuda --output /tmp/qa-cuda"
+# Apple Silicon, 64 SDR frames with CVQA and SimpleVQA
+make qualify-pixvqa PIXVQA_TEST_ARGS="--case fixed-64 --device mps --compare-cpu"
 ```
+
+With `--device mps` or `--device cuda`, add `--compare-cpu` to repeat
+learned cases on CPU. The test compares capture samples and pooled scores
+on the same timeline and requires absolute differences below 0.0001.
+See `max_cpu_delta` in `results.json` and the reference exports under `cpu/`.
 
 Each run creates a new directory and prints its path. Keep `results.json`,
 the player logs and both report formats together. Add `--case live` to
