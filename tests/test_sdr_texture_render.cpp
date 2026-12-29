@@ -140,7 +140,7 @@ int main(int argc, char** argv) {
   }
 
   const int sdl_version = SDL_GetVersion();
-  std::printf("SDL version: %d.%d.%d (pinned via CI prefix)\n", SDL_VERSIONNUM_MAJOR(sdl_version), SDL_VERSIONNUM_MINOR(sdl_version), SDL_VERSIONNUM_MICRO(sdl_version));
+  std::printf("SDL version: %d.%d.%d\n", SDL_VERSIONNUM_MAJOR(sdl_version), SDL_VERSIONNUM_MINOR(sdl_version), SDL_VERSIONNUM_MICRO(sdl_version));
 
   SDL_Texture* rgb = create_streaming_texture(renderer, SDL_PIXELFORMAT_RGB24, kWidth, kHeight, SDL_COLORSPACE_SRGB, true);
 

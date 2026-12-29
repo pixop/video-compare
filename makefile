@@ -74,13 +74,13 @@ endif
 USE_PKG_CONFIG ?= 0
 
 ifeq ($(USE_PKG_CONFIG),1)
-  SDL3_CFLAGS := $(shell pkg-config --cflags sdl3 sdl3-ttf 2>/dev/null)
-  SDL3_LIBS := $(shell pkg-config --libs sdl3 sdl3-ttf 2>/dev/null)
-  ifeq ($(SDL3_LIBS),)
-    $(error SDL3 pkg-config modules sdl3 and sdl3-ttf are required; set SDL3_PREFIX or install SDL3 development packages)
+  modules := libavformat libavcodec libavfilter libavutil libswscale libswresample sdl3 sdl3-ttf
+  module_libs := $(shell pkg-config --libs $(modules))
+  ifeq ($(module_libs),)
+    $(error FFmpeg, SDL3 and SDL3_ttf development packages are required; check PKG_CONFIG_PATH)
   endif
-  CXXFLAGS += $(SDL3_CFLAGS)
-  LDLIBS += $(shell pkg-config --libs libavformat libavcodec libavfilter libavutil libswscale libswresample) $(SDL3_LIBS)
+  CXXFLAGS := $(shell pkg-config --cflags $(modules)) $(CXXFLAGS)
+  LDLIBS := $(module_libs) $(LDLIBS)
 else
   LDLIBS += -lavformat -lavcodec -lavfilter -lavutil -lswscale -lswresample -lSDL3_ttf -lSDL3
 endif

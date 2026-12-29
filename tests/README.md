@@ -6,6 +6,8 @@ Headless regression suite (also run by GitHub Actions on Linux, macOS, and Windo
 make check
 ```
 
+By default, `make check` uses four jobs to build and run independent tests. Use `make -j2 check` to limit concurrency or `make check CHECK_JOBS=1` for a serial run. On failure, Make reports the failing target immediately, stops scheduling new tests and waits for running jobs to finish.
+
 The suite also runs `tests/check_input_options.sh` against the built executable to check per-input options, omitted sides, malformed values and right-file overrides before playback.
 
 One suite:
@@ -20,7 +22,7 @@ Other targets (not part of `check`):
 - `make integration` — real `VideoCompare` compare loop under SDL dummy/software. Uses ffmpeg-generated clips and the existing JPEG stills. Needs the `ffmpeg` CLI.
 - `make stress` — same binary as integration. Runs `seek-burst-forward` and `seek-burst-mixed` on longer GOP-1 clips, 20 times each by default (`STRESS_RUNS=100 make stress`). Not part of `integration` either.
 
-GitHub Actions runs `make`, `make check`, and `make integration` on Ubuntu 24.04, macOS 15 (Apple Silicon), and Windows/MSYS2 UCRT64.
+GitHub Actions runs `make`, `make check`, and `make integration` on Ubuntu 26.04, macOS 15 (Apple Silicon), and Windows/MSYS2 UCRT64. Both Linux jobs use Ubuntu's `libsdl3-dev` and `libsdl3-ttf-dev` packages. The [Linux setup action](../.github/actions/setup-linux/action.yml) pins the FFmpeg 9.1 headers, libraries and CLI together because Ubuntu's FFmpeg 8.0.1 fails the HDR YUV color check.
 
 `make integration` runs three groups of scenarios in parallel by default, both locally and in CI. The groups share read-only fixtures and print their logs in order after all three finish. Use `make integration INTEGRATION_PARALLEL=0` to run scenarios in sequence with live output.
 

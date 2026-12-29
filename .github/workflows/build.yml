@@ -233,7 +233,7 @@ jobs:
           gh release upload "$tag" -R "$repo" sbom.spdx.json --clobber=false
 
   build-linux:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
 
@@ -242,50 +242,13 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            cmake \
-            git \
-            pkg-config \
-            libavformat-dev \
-            libavcodec-dev \
-            libavfilter-dev \
-            libavutil-dev \
-            libswscale-dev \
-            libswresample-dev \
-            libfreetype-dev \
-            libharfbuzz-dev \
-            libx11-dev \
-            libxext-dev \
-            libxcursor-dev \
-            libxi-dev \
-            libxfixes-dev \
-            libxrandr-dev \
-            libxss-dev \
-            libgl-dev \
-            xvfb \
-            xauth \
-            libgl1-mesa-dri
-
-      - name: Build pinned SDL3 prefix
-        env:
-          SDL3_PREFIX: ${{ github.workspace }}/.cache/sdl3-prefix
-          JOBS: 4
-        run: |
-          set -euo pipefail
-          chmod +x scripts/build_sdl3_prefix.sh
-          scripts/build_sdl3_prefix.sh "${SDL3_PREFIX}"
-          echo "SDL3_PREFIX=${SDL3_PREFIX}" >> "${GITHUB_ENV}"
-          echo "PKG_CONFIG_PATH=${SDL3_PREFIX}/lib/pkgconfig" >> "${GITHUB_ENV}"
-          echo "LD_LIBRARY_PATH=${SDL3_PREFIX}/lib" >> "${GITHUB_ENV}"
+        uses: ./.github/actions/setup-linux
 
       - name: Build
-        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" -j$(nproc)
+        run: make USE_PKG_CONFIG=1 -j$(nproc)
 
       - name: Run unit tests
-        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" -j$(nproc) check
+        run: make USE_PKG_CONFIG=1 -j$(nproc) check
 
       - name: Verify build output
         run: |

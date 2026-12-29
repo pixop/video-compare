@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   integration-linux:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
@@ -21,45 +21,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            cmake \
-            git \
-            ffmpeg \
-            libavformat-dev \
-            libavcodec-dev \
-            libavfilter-dev \
-            libavutil-dev \
-            libswscale-dev \
-            libswresample-dev \
-            libfreetype-dev \
-            libharfbuzz-dev \
-            libx11-dev \
-            libxext-dev \
-            libxcursor-dev \
-            libxi-dev \
-            libxfixes-dev \
-            libxrandr-dev \
-            libxss-dev \
-            libgl-dev \
-            pkg-config \
-            xvfb \
-            xauth \
-            libgl1-mesa-dri
-
-      - name: Build pinned SDL3 prefix
-        env:
-          SDL3_PREFIX: ${{ github.workspace }}/.cache/sdl3-prefix
-          JOBS: 4
-        run: |
-          set -euo pipefail
-          chmod +x scripts/build_sdl3_prefix.sh
-          scripts/build_sdl3_prefix.sh "${SDL3_PREFIX}"
-          echo "SDL3_PREFIX=${SDL3_PREFIX}" >> "${GITHUB_ENV}"
-          echo "PKG_CONFIG_PATH=${SDL3_PREFIX}/lib/pkgconfig" >> "${GITHUB_ENV}"
-          echo "LD_LIBRARY_PATH=${SDL3_PREFIX}/lib" >> "${GITHUB_ENV}"
+        uses: ./.github/actions/setup-linux
 
       - name: Environment
         run: |
@@ -71,18 +33,21 @@ jobs:
           command -v timeout
 
       - name: Build
-        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" -j"$(nproc)"
+        run: make USE_PKG_CONFIG=1 -j"$(nproc)"
 
       - name: Unit tests
-        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" -j"$(nproc)" check check-pixvqa-extension
+        run: make USE_PKG_CONFIG=1 -j"$(nproc)" check check-pixvqa-extension
 
       - name: Accelerated progress rendering equivalence (Mesa OpenGL)
+        env:
+          SDL_VIDEO_FORCE_EGL: '1'
+          SDL_RENDER_DRIVER: opengl
         run: |
-          xvfb-run -a -s '-screen 0 1280x720x24 +extension GLX' ./tests/test_progress_dots --accelerated
-          SDL_RENDER_LINE_METHOD=2 xvfb-run -a -s '-screen 0 1280x720x24 +extension GLX' ./tests/test_progress_dots --accelerated
+          xvfb-run -a -s '-screen 0 1280x720x24' ./tests/test_progress_dots --accelerated
+          SDL_RENDER_LINE_METHOD=2 xvfb-run -a -s '-screen 0 1280x720x24' ./tests/test_progress_dots --accelerated
 
       - name: Integration tests
-        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" integration
+        run: make USE_PKG_CONFIG=1 integration
 
   integration-macos:
     runs-on: macos-15 # Apple Silicon; Intel Homebrew bottles are no longer maintained

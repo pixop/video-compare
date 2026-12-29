@@ -270,10 +270,41 @@ endif
 $(integration_bin): $(integration_obj) $(integration_app_obj)
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(integration_wrap_seek) $(LDLIBS)
 
-.PHONY: check
-check: $(test_bin) $(target) check-metrics-exports
+test_runs = $(patsubst tests/test_%.cpp,run-test-%,$(test_src))
+CHECK_JOBS ?= 4
+
+# Keep each test's diagnostics together on Make versions that support it.
+ifneq ($(filter check check-unit,$(MAKECMDGOALS)),)
+  MAKEFLAGS += $(if $(filter output-sync,$(.FEATURES)),--output-sync=target)
+endif
+
+.PHONY: check check-unit $(test_runs)
+# Older Make versions only expose -j when expanding recipes. Inherit the
+# jobserver when present and keep multi-goal builds in one dependency graph.
+ifeq ($(MAKECMDGOALS),check)
+check:
+	@$(MAKE) $(if $(filter -j%,$(MFLAGS)),,-j$(CHECK_JOBS)) check-unit
+else
+check: check-unit
+endif
+
+# Give the longest tests a head start. Make runs each prerequisite once.
+check-unit: run-test-pixvqa_client run-test-hdr_native_upload_staging \
+	check-input-options check-metrics-exports check-pixvqa-preview check-pixvqa-discovery \
+	$(test_runs) check-textures
+
+$(test_runs): run-test-%: tests/test_%$(EXE)
+	@echo "Running $<"
+	@./$<
+
+.PHONY: check-input-options check-pixvqa-preview check-pixvqa-discovery check-textures
+check-input-options: $(target)
 	sh tests/check_input_options.sh ./$(target)
+
+check-pixvqa-preview: run-test-hdr_preview_display tests/test_pixvqa_client$(EXE)
 	PIXVQA_TEST_SCENARIO=preview ./tests/test_hdr_preview_display$(EXE) ./tests/test_pixvqa_client$(EXE)
+
+check-pixvqa-discovery: tests/test_pixvqa_client$(EXE)
 	@set -e; temp=$$(mktemp -d); trap 'rm -rf "$$temp"' EXIT; \
 	mkdir -p "$$temp/worker bin"; \
 	cp ./tests/test_pixvqa_client$(EXE) "$$temp/worker bin/pixvqa$(EXE)"; \
@@ -281,20 +312,18 @@ check: $(test_bin) $(target) check-metrics-exports
 	if grep -q 'Test worker quiet' "$$temp/stderr" || ! grep -q 'Test worker verbose' "$$temp/stderr"; then \
 		echo "Unexpected PixVQA diagnostics"; cat "$$temp/stderr"; exit 1; \
 	fi
-	@set -e; \
-	for test in $(test_bin); do \
-		echo "Running $$test"; \
-		./$$test; \
-	done
+
+# SDL 3.4.2 can fall back to software when Xvfb has no matching GLX visual.
+check-textures: run-test-sdr_texture_render run-test-split_texture_upload_cache
 	./tests/test_split_texture_upload_cache$(EXE) --10-bpc
 	@set -e; if command -v xvfb-run >/dev/null 2>&1; then \
-		echo "Running tests/test_sdr_texture_render under Xvfb (GLX)"; \
-		xvfb-run -a -s '-screen 0 1280x720x24 +extension GLX' ./tests/test_sdr_texture_render --accelerated; \
+		export SDL_VIDEO_FORCE_EGL=1 SDL_RENDER_DRIVER=opengl; \
+		echo "Running tests/test_sdr_texture_render under Xvfb (OpenGL)"; \
+		xvfb-run -a -s '-screen 0 1280x720x24' ./tests/test_sdr_texture_render --accelerated; \
 		echo "Running tests/test_split_texture_upload_cache --10-bpc --accelerated"; \
-		xvfb-run -a -s '-screen 0 1280x720x24 +extension GLX' ./tests/test_split_texture_upload_cache --10-bpc --accelerated; \
+		xvfb-run -a -s '-screen 0 1280x720x24' ./tests/test_split_texture_upload_cache --10-bpc --accelerated; \
 	else \
 		echo "SKIP accelerated SDR/10-bpc pixel tests (xvfb-run not available)"; \
-		./tests/test_sdr_texture_render; \
 	fi
 
 .PHONY: integration
