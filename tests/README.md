@@ -28,7 +28,9 @@ Each job strips the player before `make check`, so the CLI tests exercise the ex
 
 The [Linux setup action](../.github/actions/setup-linux/action.yml) installs Ubuntu's `libsdl3-dev` and `libsdl3-ttf-dev` packages. It pins the FFmpeg 9.1 headers, libraries and CLI together because Ubuntu's FFmpeg 8.0.1 fails the HDR YUV color check.
 
-Windows installs the current MSYS2 UCRT64 compiler and checks for GCC 16.2 before building. If MSYS2 changes versions, benchmark the new compiler before updating the check. The job sets `USE_PINNED_WINDOWS_DEPS=1` for the Gyan FFmpeg and SDL versions in [windows_deps.mk](../windows_deps.mk). Native `mingw32-make` builds the binaries and runs the unit tests. MSYS2's `make` runs the longer integration recipe using the bundled FFmpeg CLI.
+Windows caches the installed MSYS2 UCRT64 toolchain in `C:/msys64/ucrt64`. A cache miss triggers an MSYS2 update and a fresh toolchain installation. Every run checks that the active compiler is UCRT64 GCC 16.2. Bump the cache key in `build.yml` to refresh the compiler packages or pick up runtime fixes. When changing GCC versions, update both the key and version check.
+
+The job sets `USE_PINNED_WINDOWS_DEPS=1` for the Gyan FFmpeg and SDL versions in [windows_deps.mk](../windows_deps.mk). Native `mingw32-make` builds the binaries and runs the unit tests. MSYS2's `make` runs the longer integration recipe using the bundled FFmpeg CLI.
 
 The Windows job copies `libgcc_s_seh-1.dll`, `libstdc++-6.dll` and `libwinpthread-1.dll` from the directory containing the active `g++`. It checks both executables and all three DLLs for x64 UCRT linkage and tests the stripped player with only Windows directories on `PATH`. SHA-256 checks compare the DLLs with the compiler's originals after copying and again before packaging the release ZIP.
 
