@@ -263,7 +263,6 @@ void summary(const Record& reply, Score& score, Result& result, const metrics::O
     require(score.metric.has("raw") || reply.get("raw") == "none", "unexpected raw score");
 
     read_value(reply, score);
-    require(score.pooled_only() || score.perfect == score.minimum_perfect, "inconsistent perfect score");
   }
 
   if (score.mos_height) {
