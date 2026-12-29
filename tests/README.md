@@ -22,13 +22,15 @@ Other targets (not part of `check`):
 - `make integration` — real `VideoCompare` compare loop under SDL dummy/software. Uses ffmpeg-generated clips and the existing JPEG stills. Needs the `ffmpeg` CLI.
 - `make stress` — same binary as integration. Runs `seek-burst-forward` and `seek-burst-mixed` on longer GOP-1 clips, 20 times each by default (`STRESS_RUNS=100 make stress`). Not part of `integration` either.
 
-GitHub Actions runs `make`, `make check`, and `make integration` on Ubuntu 26.04, macOS 15 (Apple Silicon), and Windows/MSYS2 UCRT64. Both Linux jobs use Ubuntu's `libsdl3-dev` and `libsdl3-ttf-dev` packages. The [Linux setup action](../.github/actions/setup-linux/action.yml) pins the FFmpeg 9.1 headers, libraries and CLI together because Ubuntu's FFmpeg 8.0.1 fails the HDR YUV color check.
+The [build and test workflow](../.github/workflows/build.yml) runs one job per platform on Ubuntu 26.04, macOS 26 (Apple Silicon) and Windows Server 2025. Each job builds the player and integration harness together with `DEBUG_FLAGS=-g0`. The harness links the same application objects with its own test entry point in place of `main.o`. Local builds retain the `-g3` default.
 
-Both Windows workflows use UCRT and set `USE_PINNED_WINDOWS_DEPS=1` for the Gyan FFmpeg and SDL versions in [windows_deps.mk](../windows_deps.mk). Integration uses the runner's MinGW compiler and Python. Native `mingw32-make` builds the player and integration executable together and runs the unit tests. MSYS2's `make` runs the longer integration recipe using the bundled FFmpeg CLI.
+Each job strips the player before `make check`, so the CLI tests exercise the executable uploaded as the build artifact. Integration runs after upload. On release tags, the Windows draft release waits for all three jobs to pass.
 
-The Windows release job installs the MSYS2 UCRT64 compiler and copies `libgcc_s_seh-1.dll`, `libstdc++-6.dll` and `libwinpthread-1.dll` from the directory containing the active `g++`. It checks the player and all three DLLs for x64 UCRT linkage, then tests the stripped executable with only Windows directories on `PATH`. SHA-256 checks compare the DLLs with the compiler's originals after copying and again before packaging the release ZIP.
+The [Linux setup action](../.github/actions/setup-linux/action.yml) installs Ubuntu's `libsdl3-dev` and `libsdl3-ttf-dev` packages. It pins the FFmpeg 9.1 headers, libraries and CLI together because Ubuntu's FFmpeg 8.0.1 fails the HDR YUV color check.
 
-Release builds and Windows integration use `DEBUG_FLAGS=-g0`. Local builds and the integration jobs on Linux and macOS retain the `-g3` default.
+Windows installs the current MSYS2 UCRT64 compiler and checks for GCC 16.2 before building. If MSYS2 changes versions, benchmark the new compiler before updating the check. The job sets `USE_PINNED_WINDOWS_DEPS=1` for the Gyan FFmpeg and SDL versions in [windows_deps.mk](../windows_deps.mk). Native `mingw32-make` builds the binaries and runs the unit tests. MSYS2's `make` runs the longer integration recipe using the bundled FFmpeg CLI.
+
+The Windows job copies `libgcc_s_seh-1.dll`, `libstdc++-6.dll` and `libwinpthread-1.dll` from the directory containing the active `g++`. It checks both executables and all three DLLs for x64 UCRT linkage and tests the stripped player with only Windows directories on `PATH`. SHA-256 checks compare the DLLs with the compiler's originals after copying and again before packaging the release ZIP.
 
 `make integration` runs three groups of scenarios in parallel by default, both locally and in CI. The groups share read-only fixtures and print their logs in order after all three finish. Use `make integration INTEGRATION_PARALLEL=0` to run scenarios in sequence with live output.
 
