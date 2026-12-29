@@ -1,5 +1,6 @@
 #include <SDL3/SDL_rect.h>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -29,18 +30,34 @@ uint16_t pq_sample(const float nits) {
   return static_cast<uint16_t>(std::lround(hdr_color::linear_nits_to_pq_signal(nits) * 65535.0F));
 }
 
+template <size_t N>
+std::array<uint16_t, N> pq_ramp(const float base_nits) {
+  std::array<uint16_t, N> samples{};
+
+  for (size_t i = 0; i < N; ++i) {
+    samples[i] = pq_sample(base_nits + static_cast<float>(i) * 0.1F);
+  }
+
+  return samples;
+}
+
 struct Frame {
   std::vector<uint16_t> pixels;
   AVFrame av{};
 
   Frame(int w, int h, AVColorTransferCharacteristic trc) {
+    // The 4K fixtures reuse the same 1,200 channel levels across all frames.
+    static const auto red = pq_ramp<500>(20.0F);
+    static const auto green = pq_ramp<400>(40.0F);
+    static const auto blue = pq_ramp<300>(60.0F);
+
     pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 3U);
 
     for (size_t i = 0; i < pixels.size(); i += 3U) {
       const uint16_t v = static_cast<uint16_t>((i / 3U * 19U + 11U) & 0xffffU);
-      pixels[i] = pq_sample(20.0F + static_cast<float>(v % 500U) * 0.1F);
-      pixels[i + 1] = pq_sample(40.0F + static_cast<float>((v >> 3) % 400U) * 0.1F);
-      pixels[i + 2] = pq_sample(60.0F + static_cast<float>((v >> 5) % 300U) * 0.1F);
+      pixels[i] = red[v % red.size()];
+      pixels[i + 1] = green[(v >> 3) % green.size()];
+      pixels[i + 2] = blue[(v >> 5) % blue.size()];
     }
 
     av.width = w;
@@ -51,6 +68,20 @@ struct Frame {
     av.color_primaries = AVCOL_PRI_BT2020;
   }
 };
+
+void test_frame_samples() {
+  // One complete period of the 16-bit fixture pattern.
+  const Frame frame(256, 256, AVCOL_TRC_SMPTE2084);
+
+  for (size_t pixel = 0; pixel < 65536; ++pixel) {
+    const uint16_t v = static_cast<uint16_t>(pixel * 19U + 11U);
+    const auto* rgb = frame.pixels.data() + 3 * pixel;
+
+    check(rgb[0] == pq_sample(20.0F + static_cast<float>(v % 500U) * 0.1F), "red PQ ramp mismatch");
+    check(rgb[1] == pq_sample(40.0F + static_cast<float>((v >> 3) % 400U) * 0.1F), "green PQ ramp mismatch");
+    check(rgb[2] == pq_sample(60.0F + static_cast<float>((v >> 5) % 300U) * 0.1F), "blue PQ ramp mismatch");
+  }
+}
 
 struct UploadCtxHolder {
   RowWorkers workers;
@@ -515,6 +546,7 @@ int main() {
     hdr_color::ensure_pq_rgb48_lut_initialized();
     hdr_color::ensure_hlg_rgb48_lut_initialized();
 
+    test_frame_samples();
     test_fp16_halved_offset_regression_on_fresh_buffer();
     test_split_uploads();
     test_small_canvas_stacked_upload_boundary();
