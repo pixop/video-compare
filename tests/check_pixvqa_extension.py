@@ -31,6 +31,7 @@ def catalog():
 
 def sparse():
     # A worker can accept only one side and ask for pixels just once.
+    # This metric caps the pooled result at 10 even for a perfect sample.
     for line in Path("tests/fixtures/fipc35.golden").read_text().splitlines():
         if line.startswith("#"):
             continue
@@ -39,7 +40,7 @@ def sparse():
             yield line
         elif op == "ENDINFO":
             yield ("< FIPC/3 METRIC name=probe-sparse label=Sparse brief=Sparse unit=none decimals=2 "
-                   "kind=sampled pooling=mean delivery=live model=none flags=sdr,side lower=none upper=none min=0 max=10")
+                   "kind=sampled pooling=capped-mean delivery=live model=none flags=sdr,side,perfect lower=none upper=none min=0 max=10")
             yield "< FIPC/3 PRESET name=probes sdr=probe-sparse hdr=probe-sparse help=Run_sparse_probe"
             yield "< FIPC/3 OPTION name=probe-mode metric=probe-sparse type=choice default=quick choices=quick,full help=Accuracy"
             yield line
@@ -56,11 +57,11 @@ def sparse():
             else:
                 yield line.replace("left-bytes=12", "left-bytes=0")
                 yield "# " + "00"*12
-                yield "< FIPC/3 SCORE id=1 index=1 metric=probe-sparse side=right value=6"
+                yield "< FIPC/3 SCORE id=1 index=1 metric=probe-sparse side=right value=inf"
                 yield "< FIPC/3 ACK id=1 index=1 next=none"
         elif op == "DONE":
-            yield ("< FIPC/3 SUMMARY id=1 metric=probe-sparse side=right samples=1 excluded=0 value=6 raw=none reason=none "
-                   "minimum=6 worst-index=1 qcs=none qcs-reason=not-applicable lower=none upper=none")
+            yield ("< FIPC/3 SUMMARY id=1 metric=probe-sparse side=right samples=1 excluded=0 value=10 raw=none reason=none "
+                   "minimum=inf worst-index=1 qcs=none qcs-reason=not-applicable lower=none upper=none")
             yield line.replace("status=ok", "status=partial")
 
 
@@ -130,6 +131,8 @@ if __name__ == "__main__":
     assert report["job"]["status"] == "partial" and report["summaries"][0]["reason"] == "unsupported"
     assert report["sampling"]["probe-sparse"]["strategy"] == "stride"
     assert [(s["index"], s["side"]) for s in report["samples"]] == [(1, "right")]
+    score = report["summaries"][1]
+    assert score["minimum_status"] == "positive-infinity" and score["status"] == "ok" and score["value"] == 10
     print("PASS worker-selected sparse input with one accepted side")
 
     report = run("extension", exchange())
