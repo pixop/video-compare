@@ -287,14 +287,16 @@ Scores exercise_preview(hdr_output::Mode mode, const char* worker, bool nr) {
         check(start_pos != std::string::npos, "missing independent estimate");
 
         const auto value_start = start_pos + name.size();
-        const auto annotation = report.find(" (single-frame estimate, " + label, value_start);
-        check(annotation == report.find(' ', value_start) && annotation != std::string::npos, "wrong CVQA transfer or peak");
+        const auto annotation = report.find("effective=pq" + label, value_start);
+        const auto next = report.find(" cvqa-hdr-nr[", value_start);
+
+        check(annotation < next && report.find("(single-frame estimate)", annotation) < next, "wrong CVQA transfer or peak");
 
         return std::stod(report.substr(value_start));
       };
 
-      scores[1] = estimate(!swapped, "PQ");
-      scores[2] = estimate(swapped, index ? "HLG → PQ, 1000 nits" : "HLG → PQ, 600 nits");
+      scores[1] = estimate(!swapped, " ");
+      scores[2] = estimate(swapped, index ? " (HLG → PQ, 1000 nits)" : " (HLG → PQ, 600 nits)");
       check(report.find("mos=") == std::string::npos, "MOS conversion on a single frame");
     }
 

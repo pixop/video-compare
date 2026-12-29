@@ -1,16 +1,16 @@
 #include "metrics_options.h"
 
 #include <algorithm>
+#include <iomanip>
+#include <sstream>
 #include <stdexcept>
-#include "pixvqa/fipc_sequence.hpp"
+#include "pixvqa/fipc_catalog.hpp"
 #include "string_utils.h"
 
 namespace metrics {
 namespace {
 
-bool contains(const std::vector<std::string>& names, const std::string& value) {
-  return std::find(names.begin(), names.end(), value) != names.end();
-}
+using fipc::contains;
 
 std::vector<std::string> split(const std::string& flag, const std::string& text, char delimiter) {
   auto parts = string_split(text, delimiter);
@@ -50,21 +50,15 @@ double decimal(const std::string& flag, const std::string& value) {
 }
 
 void set_option(Options& out, const std::string& key, const std::string& value) {
-  if (key == "duration" || key == "cvqa-interval") {
+  if (key == "duration") {
     const auto seconds = decimal("--metrics-options " + key, value);
     if (seconds <= 0) {
       throw std::logic_error("--metrics-options " + key + " must be positive");
     }
 
-    (key == "duration" ? out.duration : out.cvqa_interval) = seconds;
+    out.duration = seconds;
   } else if (key == "threads" && value.find_first_not_of("0123456789") == std::string::npos && value.size() <= 3 && std::stoi(value) <= 256) {
     out.threads = std::stoi(value);
-  } else if (key == "cvvdp-display" && contains({"auto", "standard_fhd", "standard_4k", "standard_hdr_pq", "standard_hdr_hlg"}, value)) {
-    out.cvvdp_display = value;
-  } else if (key == "vmaf-distance" && contains({"auto", "1.5h", "3h", "5h"}, value)) {
-    out.vmaf_distance = value;
-  } else if (key == "simplevqa-step" && (value == "32" || value == "native")) {
-    out.simple_step = value;
   } else if (key == "device" && contains({"auto", "cpu", "gpu", "cuda", "mps"}, value)) {
     out.device = value;
   } else if ((key == "qcs" || key == "preload") && (value == "on" || value == "off")) {
@@ -75,6 +69,8 @@ void set_option(Options& out, const std::string& key, const std::string& value) 
     out.roi = value == "auto" ? Region::Auto : value == "visible" ? Region::Visible : Region::Full;
   } else if (key == "nr-sides" && contains({"both", "left", "right"}, value)) {
     out.nr_sides = value == "both" ? Sides::Both : value == "left" ? Sides::Left : Sides::Right;
+  } else if (!contains({"threads", "device", "preload", "qcs", "export", "roi", "nr-sides"}, key) && fipc::identifier(key) && fipc::Option::value_token(value)) {
+    out.settings[key] = value;
   } else {
     throw std::logic_error("Invalid --metrics-options setting '" + key + "=" + value + "'. See --metrics help.");
   }
@@ -82,62 +78,94 @@ void set_option(Options& out, const std::string& key, const std::string& value) 
 
 }  // namespace
 
-std::string help() {
-  std::vector<std::string> frame, hdr, sequence;
+std::string help(const fipc::Catalog* catalog) {
+  std::ostringstream out;
 
-  for (const auto& metric : fipc::metric_contracts()) {
-    auto& names = metric.sequence_only() ? sequence : metric.supports_picture(false) ? frame : hdr;
-    names.emplace_back(metric.name);
-  }
-
-  return string_sprintf(
-      R"(Press M to print frame metrics. The default is 'builtin'.
+  out << R"(Press M to print frame metrics. The default is 'builtin'.
 
 With PixVQA, press Ctrl+M to measure the buffer or Alt+M to measure
 the next 10 seconds. Press the same shortcut again to cancel.
 
 --metrics  Choose one or more names, separated by commas
-  builtin   Built-in frame metrics
-  auto      PSNR, SSIM, MS-SSIM and VMAF for SDR, PU21 and VMAF for HDR
-  pu21      PU21-PSNR, PU21-SSIM and PU21-MS-SSIM for HDR
-  nr        No-reference scores (CVQA-HDR-NR and, for SDR, SimpleVQA)
-  all       All applicable PixVQA metrics
+  builtin    Built-in frame metrics
+)";
 
-  Individual metrics
-    %s
-    %s (HDR only)
-    %s (buffer or timed capture only)
+  if (catalog) {
+    for (const auto& entry : catalog->presets) {
+      out << "  " << std::left << std::setw(10) << entry.first << " " << fipc::display_text(entry.second.help) << "\n";
+    }
 
-  cvvdp is ColorVideoVDP. For banding (cambi), lower is better.
+    out << "\n  Individual metrics\n";
 
+    for (const auto& entry : catalog->metrics) {
+      const auto& m = entry.second;
+
+      out << "    " << std::left << std::setw(16) << m.name << " " << m.label;
+
+      if (m.independent()) {
+        out << ", no reference";
+      }
+
+      if (m.has("sequence")) {
+        out << ", buffer or capture";
+      }
+
+      if (!m.has("hdr") || !m.has("sdr")) {
+        out << (m.has("hdr") ? ", HDR only" : ", SDR only");
+      }
+
+      if (m.has("lower")) {
+        out << ", lower is better";
+      }
+
+      if (m.has("unavailable") || m.has("unconfigured")) {
+        out << (m.has("unavailable") ? " (unavailable)" : " (not configured)");
+      }
+
+      out << "\n";
+    }
+  } else {
+    out << "  auto      Use PixVQA for the current inputs\n\n"
+        << "Install PixVQA or add --pixvqa PATH to list its metrics and options.\n";
+  }
+
+  out << R"(
 --metrics-options  Separate settings with a colon
   duration=10          Seconds to capture
   roi=auto             Visible overlap, full picture for no-reference metrics
                        Use 'visible' or 'full' to override both
   export=off           Save 'csv', 'json' or 'both' in the current directory
   nr-sides=both        Score 'left', 'right' or 'both' without a reference
-  cvvdp-display=auto   standard_fhd, standard_4k, standard_hdr_pq or standard_hdr_hlg
-  vmaf-distance=auto   Viewing distance in picture heights (1.5h, 3h or 5h)
-  cvqa-interval=1      Seconds between samples (two intervals required)
-  simplevqa-step=32    One score per 32 frames, or 'native' for original timing
   qcs=on               Set to 'off' to skip quality consistency scores
   device=auto          Select 'cpu', 'cuda' or experimental 'mps' for learned models
   threads=0            CPU threads (0 selects automatically)
   preload=off          Set to 'on' to load models at startup
+)";
 
---qcs-range  Set lower and upper limits, e.g. 'vmaf=70:100,simplevqa=1:5'
+  if (catalog) {
+    for (const auto& entry : catalog->options) {
+      const auto& opt = entry.second;
+      out << "  " << std::left << std::setw(20) << opt.name + "=" + opt.initial << " " << fipc::display_text(opt.help);
+
+      if (opt.type == "choice") {
+        out << " (" << string_join(opt.choices, ", ") << ")";
+      }
+
+      out << "\n";
+    }
+  }
+
+  out << R"(
+--qcs-range  Set limits as metric=lower:upper, separated by commas
 --pixvqa     Path to PixVQA if it is outside PATH
 
-VMAF requires 1920x1080 or 3840x2160. Configure learned models in PixVQA.
 Use -v for individual samples and model details.
 
-Examples
-  video-compare --hdr --metrics vmaf,nr reference.mkv encode.mkv
-  video-compare --metrics nr --metrics-options duration=5:export=csv a.mp4 b.mp4
-)",
-      string_join(frame, ", ").c_str(),
-      string_join(hdr, ", ").c_str(),
-      string_join(sequence, ", ").c_str());
+Example
+  video-compare --hdr --metrics auto --metrics-options duration=5:export=csv a.mkv b.mkv
+)";
+
+  return out.str();
 }
 
 void validate_auto_profile(const std::vector<std::string>& options, const std::string& path) {
@@ -167,99 +195,71 @@ void validate_auto_profile(const std::vector<std::string>& options, const std::s
   }
 }
 
-bool is_no_reference(const std::string& metric) {
-  const auto* contract = fipc::find_metric(metric);
-  return contract && contract->independent();
-}
-
 const char* Options::nr_sides_name() const {
   return nr_sides == Sides::Left ? "left" : nr_sides == Sides::Right ? "right" : "both";
 }
 
-bool Options::requires_sequence() const {
-  // All presets include at least one frame metric.
-  return external() && std::all_of(selections.begin(), selections.end(), [](const std::string& name) {
-           const auto* metric = fipc::find_metric(name);
-           return metric && metric->sequence_only();
-         });
-}
+std::vector<std::string> Options::expand(const fipc::Catalog& catalog, bool hdr, bool sequence) const {
+  std::vector<std::string> names;
 
-bool Options::frame_nr() const {
-  const auto selected = expand(false, false);
-
-  return std::any_of(selected.begin(), selected.end(), [](const std::string& name) {
-    const auto& metric = fipc::contract(name);
-    return metric.independent() && !metric.sequence_only();
-  });
-}
-
-bool Options::sequence_nr() const {
-  const auto selected = expand(false, true);
-
-  return std::any_of(selected.begin(), selected.end(), is_no_reference);
-}
-
-std::vector<std::string> Options::expand(bool hdr, bool sequence) const {
-  std::vector<std::string> result;
-
-  const auto add = [&](const std::string& metric) {
-    if (!contains(result, metric)) {
-      result.push_back(metric);
+  const auto add = [&](const std::string& name) {
+    if (!contains(names, name)) {
+      names.push_back(name);
     }
   };
 
-  for (const auto& selection : selections) {
-    if (selection == "all") {
-      // Keep frame comparisons first in reports, followed by independent
-      // frame scores, sequence metrics and finally interval samples.
-      std::vector<std::string> sides, temporal, sampled;
+  for (const auto& name : selections) {
+    const auto preset = catalog.presets.find(name);
 
-      for (const auto& metric : fipc::metric_contracts()) {
-        if (!metric.supports_picture(hdr) || (!sequence && metric.sequence_only())) {
-          continue;
-        }
-
-        if (metric.interval_samples()) {
-          sampled.emplace_back(metric.name);
-        } else if (metric.sequence_only()) {
-          temporal.emplace_back(metric.name);
-        } else if (metric.independent()) {
-          sides.emplace_back(metric.name);
-        } else {
-          add(metric.name);
+    if (preset != catalog.presets.end()) {
+      for (const auto& member : hdr ? preset->second.hdr : preset->second.sdr) {
+        if (sequence || !catalog.metrics.at(member).has("sequence")) {
+          add(member);
         }
       }
-
-      for (const auto* group : {&sides, &temporal, &sampled}) {
-        for (const auto& name : *group) {
-          add(name);
-        }
-      }
-
-      continue;
-    }
-
-    if (selection == "auto" || selection == "pu21") {
-      const bool display_light = hdr || selection == "pu21";
-      add(display_light ? "pu21-psnr" : "psnr");
-      add(display_light ? "pu21-ssim" : "ssim");
-      add(display_light ? "pu21-msssim" : "msssim");
-
-      if (selection == "auto") {
-        add("vmaf");
-      }
-    } else if (selection == "nr") {
-      add("cvqa-hdr-nr");
-
-      if (sequence && !hdr) {
-        add("simplevqa");
-      }
+    } else if (catalog.metrics.count(name)) {
+      add(name);
     } else {
-      add(selection);
+      throw std::logic_error("Unknown metric '" + name + "'. See --metrics help.");
     }
   }
 
-  return result;
+  // Keep explicit sequence metrics in mixed requests so the worker
+  // can explain each omission. A sequence-only selection needs a shortcut hint.
+  if (!sequence && std::none_of(names.begin(), names.end(), [&](const std::string& name) { return !catalog.metrics.at(name).has("sequence"); })) {
+    names.clear();
+  }
+
+  return names;
+}
+
+void Options::validate(const fipc::Catalog& catalog) const {
+  const auto sdr = expand(catalog, false, true);
+  const auto hdr = expand(catalog, true, true);
+
+  const auto selected = [&](const std::string& name) { return contains(sdr, name) || contains(hdr, name); };
+
+  for (const auto& setting : settings) {
+    const auto option = catalog.options.find(setting.first);
+
+    if (option == catalog.options.end() || !option->second.accepts(setting.second)) {
+      throw std::logic_error("Invalid --metrics-options setting '" + setting.first + "=" + setting.second + "'. See --metrics help.");
+    }
+
+    if (!selected(option->second.metric)) {
+      throw std::logic_error("--metrics-options " + setting.first + " requires " + catalog.metrics.at(option->second.metric).label);
+    }
+  }
+
+  for (const auto& range : ranges) {
+    if (!selected(range.first)) {
+      throw std::logic_error("--qcs-range requires a selected metric. Check '" + range.first + "' with --metrics help.");
+    }
+
+    if (!catalog.metrics.at(range.first).supports_qcs()) {
+      throw std::logic_error("--qcs-range is not available for " + range.first);
+    }
+  }
 }
 
 Options parse(const std::vector<std::string>& selections, const std::vector<std::string>& settings, const std::vector<std::string>& ranges, const std::vector<std::string>& executables) {
@@ -285,7 +285,7 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
     for (const auto& token : split("--metrics", list, ',')) {
       if (token == "builtin") {
         out.builtin = true;
-      } else if (fipc::find_metric(token) || contains({"auto", "pu21", "nr", "all"}, token)) {
+      } else if (fipc::identifier(token)) {
         if (!contains(out.selections, token)) {
           out.selections.push_back(token);
         }
@@ -309,27 +309,16 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
     throw std::logic_error("--qcs-range conflicts with qcs=off");
   }
 
-  const auto sdr = out.expand(false, true);
-  const auto hdr = out.expand(true, true);
-
-  if (out.cvvdp_display != "auto" && !contains(sdr, "cvvdp")) {
-    throw std::logic_error("--metrics-options cvvdp-display requires ColorVideoVDP");
-  }
-
-  if (out.vmaf_distance != "auto" && !contains(sdr, "vmaf")) {
-    throw std::logic_error("--metrics-options vmaf-distance requires VMAF");
+  if ((!out.settings.empty() || !ranges.empty()) && !out.external()) {
+    throw std::logic_error("Metric settings and QCS ranges require PixVQA. Try --metrics auto.");
   }
 
   for (const auto& text : ranges) {
     for (const auto& pair : assignments("--qcs-range", text, ',')) {
       const auto& metric = pair.first;
 
-      if (!contains(sdr, metric) && !contains(hdr, metric)) {
-        throw std::logic_error("--qcs-range requires a selected metric. Check '" + metric + "' with --metrics help.");
-      }
-
-      if (!fipc::supports_qcs(metric, true)) {
-        throw std::logic_error("--qcs-range is not available for " + metric);
+      if (!fipc::identifier(metric)) {
+        throw std::logic_error("Invalid --qcs-range metric '" + metric + "'");
       }
 
       const auto bounds = split("--qcs-range", pair.second, ':');
@@ -347,6 +336,10 @@ Options parse(const std::vector<std::string>& selections, const std::vector<std:
 
       out.ranges[metric] = {lower, upper};
     }
+  }
+
+  if (out.settings.size() > fipc::max_options || out.ranges.size() > fipc::max_metrics || out.selections.size() > fipc::max_metrics + fipc::max_presets) {
+    throw std::logic_error("Too many metrics or settings");
   }
 
   return out;

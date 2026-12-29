@@ -74,10 +74,10 @@ bench-pixvqa-ipc: tests/benchmark_pixvqa_ipc$(EXE)
 check-pixvqa-contract:
 	python3 tests/check_pixvqa_contract.py "$(PIXVQA_SOURCE)"
 
-# Compile a test-only copy of the contract. Keep synthetic metrics out of release builds.
+# Advertise new metrics to the same executable used by the client tests.
 .PHONY: check-pixvqa-extension
-check-pixvqa-extension:
-	python3 tests/check_pixvqa_extension.py $(CXX) $(CXXFLAGS) -O0 -g0 tests/test_pixvqa_client.cpp src/metrics_output.cpp $(pixvqa_test_objects:.o=.cpp) $(LDLIBS)
+check-pixvqa-extension: tests/test_pixvqa_client$(EXE)
+	python3 tests/check_pixvqa_extension.py $<
 
 ifneq ($(strip $(PIXVQA_SOURCE)),)
 check-pixvqa-ipc: check-pixvqa-contract

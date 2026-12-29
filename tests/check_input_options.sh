@@ -46,13 +46,13 @@ case "$help" in
     *) echo "Missing metrics help hint" >&2; exit 1 ;;
 esac
 metrics_help=$("$app" --no-auto-options-file --metrics help)
-for item in Ctrl+M Alt+M cvqa-hdr-nr simplevqa-step roi= export= --qcs-range; do
+for item in Ctrl+M Alt+M --pixvqa roi= export= --qcs-range; do
     case "$metrics_help" in
         *"$item"*) ;;
         *) echo "Missing $item in --metrics help" >&2; exit 1 ;;
     esac
 done
-expect_error "Unknown metric 'nope'" --metrics nope left right
+expect_error "Unknown metric 'bad/name'" --metrics bad/name left right
 expect_error '--metrics-options duration expects a finite number' --metrics-options duration=NaN left right
 expect_error '--qcs-range requires lower < upper' --metrics auto --qcs-range psnr=50:30 left right
 expect_error '--qcs-range conflicts' --metrics psnr --metrics-options qcs=off --qcs-range psnr=1:2 left right
@@ -82,7 +82,7 @@ expect_profile() {
     esac
 }
 expect_profile 'Left: --hdr requires -T off' -o first.opt -o second.opt --metrics-options device=cpu
-expect_profile '--qcs-range requires a selected' -o first.opt -o second.opt --metrics ssim
+expect_profile '--qcs-range requires lower < upper' -o first.opt -o second.opt --qcs-range psnr=10:5
 expect_profile '--qcs-range conflicts' -o first.opt -o second.opt --metrics-options qcs=off
 for option in '--pixvqa /tmp/disallowed' '--pixvqa=/tmp/disallowed'; do
     echo "$option" > video-compare.opt

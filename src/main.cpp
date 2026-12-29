@@ -15,6 +15,7 @@
 #include "argagg.h"
 #include "controls.h"
 #include "hdr_native.h"
+#include "pixvqa_client.h"
 #include "runtime_notes.h"
 #include "side_aware_logger.h"
 #include "string_utils.h"
@@ -807,7 +808,8 @@ int main(int argc, char** argv) {
     } else if (args["find-hwaccels"]) {
       find_matching_hw_accels(args["find-hwaccels"]);
     } else if (!metric_names.empty() && metric_names.back() == "help") {
-      std::cout << metrics::help();
+      const auto paths = option_values(args["pixvqa"]);
+      std::cout << pixvqa_ipc::metric_help(metrics::parse({}, {}, {}, paths).executable);
     } else if (args["help"] || args.count() == 0) {
       std::ostringstream usage;
       usage << "video-compare " << VersionInfo::version << " " << VersionInfo::copyright << std::endl << std::endl;

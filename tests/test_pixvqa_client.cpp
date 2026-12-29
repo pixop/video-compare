@@ -14,6 +14,7 @@ extern "C" {
 #include <fcntl.h>
 #include <io.h>
 #endif
+#include "fipc_fixture.h"
 #include "frame_metadata.h"
 #include "metrics_export.h"
 #include "metrics_history.h"
@@ -50,345 +51,224 @@ int hang() {
   return 3;
 }
 
-// Exercise a worker with optional models independently of the Python stack.
-int learned_worker(const string& mode) {
-  const bool mps = mode == "nr-mps" || mode == "nr-mps-fallback";
-  const string device = mps ? "mps" : mode == "nr-cuda" ? "cuda" : "cpu";
-  const string fallback = mode == "nr-mps-fallback" ? "no-accelerator" : "none";
-  const string memory = mps ? " rss=1024 allocated=0 reserved=0" : " rss=1024 allocated=256 reserved=512";
+string payload(size_t n) {
+  string bytes(n, '\0');
+  if (n) {
+    expect(bool(std::cin.read(&bytes[0], static_cast<std::streamsize>(n))), "truncated frame");
+  }
 
-  const auto loaded = [&](const string& id, const string& warm) {
-    emit("FIPC/3 LOADED" + id + " metric=cvqa-hdr-nr device=" + device + " warm=" + warm + " fallback=" + fallback + " revision=" + string(40, '1') + " checkpoint=" + string(64, 'a') + " profile=" + string(64, 'b') + memory);
-  };
+  return bytes;
+}
 
-  bool cancelled = false;
+// Replay the same exchange as the worker tests. Change just one field
+// or record at a time to exercise validation without a second encoder.
+int replay(const string& mode) {
+  for (const auto& row : fixture::transcript()) {
+    string data = row.substr(2);
 
-  for (;;) {
-    const auto begin = fipc::parse(line());
-    if (begin.op == "QUIT") {
-      return 0;
-    }
+    if (row.front() == '>') {
+      const auto request = fipc::parse(line());
 
-    const auto id = " id=" + begin.get("id");
-
-    if (begin.op == "PRELOAD") {
-      expect(begin.get("metric") == "cvqa-hdr-nr" && begin.get("id") == "0", "wrong preload");
-
-      if (mode == "nr-stall") {
-        return hang();
+      if (request.op == "QUIT") {
+        return 0;
       }
 
-      loaded(id, "no");
+      const auto expected = fipc::parse(data);
+      expect(request.op == expected.op && request.fields == expected.fields, "wrong " + expected.op + " request");
       continue;
     }
 
-    expect(begin.op == "BEGIN" && begin.get("metrics") == "cvqa-hdr-nr", "wrong NR request");
-
-    const auto& sides = begin.get("nr-sides");
-
-    const bool before_frames = !cancelled && mode == "nr-mos-start";
-    const bool mid_buffer = !cancelled && mode == "nr-mos-cancel";
-    const bool after_end = !cancelled && mode == "nr-mos-finish";
-
-    if (before_frames) {
-      SDL_Delay(200);
+    if (row.front() == '#') {
+      expect(payload(data.size() / 2) == string(data.size() / 2, '\0'), "wrong RGB24 data");
+      continue;
     }
 
-    loaded(id, before_frames || mid_buffer || after_end ? "no" : "yes");
+    const auto replace = [&](const char* scenario, const string& before, const string& after) {
+      const auto pos = data.find(before);
 
-    if (mode == "nr-duplicate-load") {
-      loaded(id, "yes");
-      return 0;
+      if (mode == scenario && pos != string::npos) {
+        data.replace(pos, before.size(), after);
+      }
+    };
+
+    replace("old", "minor=5", "minor=4");
+    replace("future", "minor=5", "minor=6");
+    replace("limits", "max-side=8192", "max-side=0");
+    replace("bad-flags", "flags=sdr,hdr,perfect", "flags=sdr,hdr,mystery");
+    replace("bad-preset", "sdr=psnr,", "sdr=missing,");
+    replace("bad-option", "default=32", "default=3");
+    replace("bad-choices", "choices=32,native", "choices=32,,native");
+    replace("bad-bounds", "lower=30", "lower=60");
+
+    if (mode == "duplicate" && data.find("METRIC name=psnr ") != string::npos) {
+      emit(data);
     }
 
-    if (mode == "nr-device") {
-      return 0;
-    }
-
-    if (mode.compare(0, 7, "nr-mos-") == 0) {
-      const bool legacy = mode == "nr-mos-old";
-      expect(legacy ? !begin.fields.count("mos-left-height") && !begin.fields.count("mos-right-height") : begin.get("mos-left-height") == "720" && begin.get("mos-right-height") == "1440", "MOS negotiation");
-
-      emit(
-          "FIPC/3 ACCEPT" + id +
-          " metrics=cvqa-hdr-nr device=none nr-sides=right"
-          " left-region=0:0:0:0 right-region=0:0:2:2 cvqa-step=1");
-
-      auto request = fipc::parse(line());
-      int consumed = 0;
-
-      while (request.op == "FRAME") {
-        expect(request.integer("index") == unsigned(consumed) && request.integer("left-bytes") == 0 && request.integer("right-bytes") == 12, "wrong MOS payload");
-
-        char pixels[12];
-        expect(bool(std::cin.read(pixels, sizeof(pixels))), "truncated MOS pixels");
-
-        // Hold the second reply in flight while the client cancels the buffer.
-        if (mid_buffer && consumed) {
-          SDL_Delay(200);
-        }
-
-        const auto index = " index=" + std::to_string(consumed++);
-        const auto score = mid_buffer ? " raw=0.1 value=1" : " raw=0.25 value=7.5";
-
-        emit("FIPC/3 SCORE" + id + index + " metric=cvqa-hdr-nr side=right kind=sample source=bt709 effective=bt709" + score + memory);
-        emit("FIPC/3 ACK" + id + index);
-
-        request = fipc::parse(line());
+    if (data == "FIPC/3 ENDINFO") {
+      if (mode == "empty") {
+        return 0;
       }
 
-      expect(request.get("id") == begin.get("id"), "wrong MOS job");
+      emit(data);
 
-      if (before_frames || mid_buffer) {
-        expect(request.op == "CANCEL" && (before_frames ? consumed == 0 : consumed > 0 && consumed <= 2), "expected cancellation at a frame boundary");
-        emit("FIPC/3 DONE" + id + " count=" + std::to_string(consumed) + " span-us=" + std::to_string(consumed * 40000) + " status=cancelled");
+      if (mode.compare(0, 3, "seq") != 0) {
+        return 1;
+      }
 
-        cancelled = true;
+      continue;
+    }
+
+    replace("seq-schedule", "step=1", "step=0");
+    replace("seq-next", "next=none", "next=left");
+    replace("seq-count", "samples=2", "samples=1");
+    replace("seq-range", "qcs-reason=none lower=30", "qcs-reason=none lower=31");
+    replace("seq-index", "index=1 metric=psnr", "index=0 metric=psnr");
+    replace("seq-worst", "worst-index=0", "worst-index=1");
+    replace("seq-qcs", "qcs=100", "qcs=101");
+    replace("seq-qcs-count", "qcs=100 qcs-reason=none", "qcs=none qcs-reason=need-two-samples");
+    replace("seq-qcs-applicable", "qcs=100 qcs-reason=none", "qcs=none qcs-reason=not-applicable");
+    replace("seq-end-index", "index=0 metric=xpsnr", "index=1 metric=xpsnr");
+    replace("seq-end-metric", "index=0 metric=xpsnr", "index=0 metric=psnr");
+    replace("seq-phase", "index=0 metric=psnr", "index=0 metric=xpsnr");
+
+    if (mode == "seq-end-partial" && data.find("SCORE id=1 index=1 metric=xpsnr") != string::npos) {
+      data = "FIPC/3 ERROR id=1 index=1 metric=xpsnr side=pair reason=evaluation-failed";
+    }
+
+    if (data.find("SCORE id=1 index=0 metric=psnr") != string::npos) {
+      if (mode == "seq-missing") {
         continue;
       }
 
-      expect(request.op == "END" && request.integer("count") == 2 && consumed == 2, "incorrect MOS end");
+      if (mode == "seq-extra") {
+        emit(data);
+      }
+    }
 
-      if (after_end) {
+    if ((mode == "seq-plan" && data.find(" PLAN ") != string::npos) || (mode == "seq-summary" && data.find(" SUMMARY ") != string::npos)) {
+      emit(data);
+    }
+
+    emit(data);
+  }
+
+  return 0;
+}
+
+void model(const fipc::Record& request, const string& name, const string& mode, bool warm) {
+  const string device = mode == "nr-cuda" ? "cuda" : mode.compare(0, 6, "nr-mps") == 0 ? "mps" : "cpu";
+  const auto fallback = mode == "nr-mps-fallback" ? "cpu" : "none";
+
+  string line = "FIPC/3 MODEL id=" + request.get("id") + " metric=" + name + " device=" + device + " warm=" + (warm ? "yes" : "no") + " fallback=" + fallback + " revision=" + string(40, 'a') + " rss=1024 allocated=256 reserved=512";
+
+  if (mode == "nr-digest") {
+    line += " hash-checkpoint=123";
+  } else if (mode == "nr-metadata") {
+    line += " uint-weight=42 text-weight=duplicate";
+  } else if (mode == "nr-reserved") {
+    line += " text-device=cpu";
+  }
+
+  if (mode == "nr-duplicate-load") {
+    emit(line);
+  }
+
+  emit(line);
+}
+
+void sequence_job(const fipc::Record& begin, const string& mode) {
+  const auto id = " id=" + begin.get("id");
+  const auto key = id + " metric=" + begin.get("metrics") + " side=right";
+  const bool delayed = mode.compare(0, 3, "sv-") == 0;
+  const bool native = delayed && begin.get("count") == "8";
+  const bool failed = mode == "sv-failed";
+
+  if (mode == "nr-mos-start" && id == " id=1") {
+    SDL_Delay(200);
+  }
+
+  if (native) {
+    expect(begin.get("opt-simplevqa-step") == "native" && begin.get("qcs") == "off", "missing sampling options");
+  } else if (!delayed) {
+    expect(begin.get("opt-cvqa-interval") == "0.04" && begin.get("right-height") == "1440", "lost sample interval or source height");
+  }
+
+  const auto sampling = native ? "native step=1 offset=0 minimum=8 window=32" : delayed ? "fixed step=32 offset=0 minimum=1 window=32" : "interval step=1 offset=0 minimum=2 window=0";
+
+  emit("FIPC/3 PLAN" + key + " input=rgb effective=bt709 experimental=no sampling=" + sampling);
+  emit("FIPC/3 ACCEPT" + id + " next=right");
+
+  const auto count = begin.integer("count");
+  uint64_t span = 0;
+
+  for (uint64_t i = 0; i <= count; ++i) {
+    const auto request = fipc::parse(line());
+    const auto index = std::to_string(i);
+
+    if (request.op == "CANCEL") {
+      emit("FIPC/3 DONE" + id + " count=" + index + " span-us=" + std::to_string(span) + " status=cancelled");
+      return;
+    }
+
+    if (i == count) {
+      expect(request.op == "END", "missing sequence end");
+      break;
+    }
+
+    expect(request.get("left-bytes") == "0" && request.get("right-bytes") == "12", "wrong independent crop");
+    payload(12);
+
+    span += request.integer("duration");
+
+    if (!delayed) {
+      if (mode == "nr-mos-cancel" && i == 1 && id == " id=1") {
         SDL_Delay(200);
       }
 
-      string mos;
-
-      if (mode == "nr-mos-unavailable") {
-        mos = " estimated-mos=none mos-version=none mos-height=1440 mos-method=none mos-reason=calibration-unavailable";
-      } else if (!legacy && mode != "nr-mos-missing") {
-        mos = string(" estimated-mos=") + (mode == "nr-mos-range" ? "5.01" : "3.25") + " mos-height=" + (mode == "nr-mos-height" ? "1080" : "1440") + " mos-method=" + (mode == "nr-mos-method" ? "anchor" : "interpolated") +
-              " mos-version=fixture mos-reason=none";
-      }
-
-      emit(
-          "FIPC/3 SUMMARY" + id +
-          " metric=cvqa-hdr-nr side=right samples=2 excluded=0 raw=0.25 value=7.5"
-          " reason=none minimum=7.5 worst-index=0 qcs=75 qcs-reason=none lower=0 upper=10" +
-          mos);
-
-      emit("FIPC/3 DONE" + id + " count=2 span-us=80000 status=ok");
-
-      if (after_end) {
-        cancelled = true;
-        continue;
-      }
-
-      return 0;
+      emit("FIPC/3 SCORE" + key + " index=" + index + " value=7.5 raw=0.5");
     }
 
-    const auto left = sides == "right" ? "0:0:0:0" : begin.get("left-nr");
-    const auto right = sides == "left" ? "0:0:0:0" : begin.get("right-nr");
+    emit("FIPC/3 ACK" + id + " index=" + index + " next=" + (i + 1 == count ? "none" : "right"));
+  }
 
-    emit("FIPC/3 ACCEPT" + id + " metrics=cvqa-hdr-nr device=none nr-sides=" + sides + " left-region=" + (mode == "nr-region" ? "0:0:7:5" : left) + " right-region=" + right);
+  if (mode == "nr-mos-finish" && id == " id=1") {
+    SDL_Delay(200);
+  }
 
-    if (mode == "nr-region") {
-      return 0;
-    }
+  const auto summary = "FIPC/3 SUMMARY" + key;
 
-    const auto frame = fipc::parse(line());
+  if (delayed) {
+    for (int i = 0; i < (native ? 8 : 2); ++i) {
+      const auto index = std::to_string(native ? i : i * (mode == "sv-index" ? 33 : 32));
 
-    for (const auto& side : {string("left"), string("right")}) {
-      const auto n = frame.integer(side + "-bytes");
-      const bool selected = sides == "both" || sides == side;
-      expect(n == (selected ? (side == "left" ? 5 * 5 : 7 * 3) * 6 : 0), "wrong one-sided packing");
-
-      if (!selected) {
-        continue;
-      }
-
-      string bytes(n, '\0');
-      expect(bool(std::cin.read(&bytes[0], static_cast<std::streamsize>(n))), "truncated NR pixels");
-
-      // The first black pixel is at canvas (2,1) in both input pictures.
-      const size_t offset = side == "left" ? 6 * 6 : 2 * 6;
-      expect(bytes[offset] == 0 && bytes[offset + 6] == (side == "left" ? 1 : 26), "wrong origin or pitch for NR");
-    }
-
-    for (const auto& side : {string("left"), string("right")}) {
-      if (sides != "both" && sides != side) {
-        continue;
-      }
-
-      const auto predicted = mode == "nr-duplicate" ? "left" : side;
-      const auto source = begin.get(side + "-trc");
-      const auto effective = mode == "nr-transfer" ? "hlg" : "pq";
-      const auto raw = mode == "nr-nan" ? "nan" : "-0.05";
-      const auto value = side == "left" ? "10.13" : "7.4";
-
-      if (mode == "nr-oom" && side == "left") {
-        emit("FIPC/3 ERROR" + id + " index=0 metric=cvqa-hdr-nr side=left reason=out-of-memory");
+      if (failed) {
+        emit("FIPC/3 ERROR" + key + " index=" + index + " reason=out-of-memory");
       } else {
-        emit("FIPC/3 SCORE" + id + " index=0 metric=cvqa-hdr-nr side=" + predicted + " kind=single-frame source=" + source + " effective=" + effective + " raw=" + raw + " value=" + value + memory);
+        const auto value = native ? "2.75" : mode == "sv-nan" ? "nan" : i ? "2.25" : "4.25";
+        emit("FIPC/3 SCORE" + key + " index=" + index + " value=" + value);
       }
     }
 
-    if (mode == "nr-transfer" || mode == "nr-duplicate" || mode == "nr-nan") {
-      return 0;
+    if (failed) {
+      emit(summary + " samples=0 excluded=2 value=none raw=none reason=out-of-memory minimum=none worst-index=none qcs=none qcs-reason=out-of-memory lower=1 upper=5");
+    } else if (native) {
+      emit(summary + " samples=" + (mode == "sv-count" ? "7" : "8") + " excluded=0 value=2.75 raw=none reason=none minimum=2.75 worst-index=0 qcs=none qcs-reason=disabled lower=1 upper=5");
+    } else {
+      emit(summary + " samples=2 excluded=0 value=" + (mode == "sv-mean" ? "3.75" : "3.25") + " raw=none reason=none minimum=2.25 worst-index=32 qcs=56.25 qcs-reason=none lower=1 upper=5");
+    }
+  } else {
+    string mos = mode == "nr-mos-height" ? " mos-height=720" : " mos-height=1440";
+
+    if (mode == "nr-mos-unavailable") {
+      mos += " estimated-mos=none mos-method=none mos-version=none mos-reason=calibration-unavailable";
+    } else if (mode != "nr-mos-missing") {
+      mos += string(" estimated-mos=") + (mode == "nr-mos-range" ? "6" : "3.25") + " mos-method=" + (mode == "nr-mos-method" ? "none" : "interpolated") + " mos-version=fixture mos-reason=none";
     }
 
-    emit("FIPC/3 ACK" + id + " index=0");
-    expect(line() == "FIPC/3 END" + id + " count=1", "expected END");
-
-    emit("FIPC/3 DONE" + id + " count=1 span-us=40000 status=" + (mode == "nr-oom" ? "partial" : "ok"));
-  }
-}
-
-// The same test executable is a small out-of-process worker. Use real pipes
-// to exercise SDL's partial I/O, process exit, back pressure and reaping.
-// Test both the original pooled-only greeting and the window extension.
-int simple_worker(const string& mode) {
-  const string memory = " rss=1024 allocated=256 reserved=512";
-
-  const auto loaded = [&](const string& id, const string& warm) {
-    emit("FIPC/3 LOADED id=" + id + " metric=simplevqa device=cpu warm=" + warm + " fallback=none revision=" + string(40, '1') + " checkpoint=" + string(64, 'a') + " backbone=" + string(64, 'b') + memory);
-  };
-
-  const auto preload = fipc::parse(line());
-  expect(preload.op == "PRELOAD" && preload.get("metric") == "simplevqa", "missing SimpleVQA preload");
-
-  loaded("0", "no");
-
-  const auto begin = fipc::parse(line());
-  const bool trace = mode != "sv-ok" && mode != "sv-count";
-
-  const int count = trace ? 65 : 8;
-  expect(begin.get("metrics") == "simplevqa" && begin.get("deferred") == "on" && begin.get("qcs") == (trace ? "on" : "off") && begin.get("nr-sides") == "right", "incorrect SimpleVQA selection");
-  expect(trace ? begin.get("simple-step") == "32" : !begin.fields.count("simple-step"), "wrong SimpleVQA cadence");
-
-  loaded("1", "yes");
-
-  const string accepted =
-      "FIPC/3 ACCEPT id=1 metrics=simplevqa device=none nr-sides=none left-region=0:0:0:0"
-      " right-region=0:0:2:2 cvqa-step=0 simple-sides=right";
-
-  emit(accepted + (trace ? mode == "sv-step" ? " simple-step=30" : " simple-step=32" : ""));
-
-  if (mode == "sv-step") {
-    return 0;
+    emit(summary + " samples=2 excluded=0 value=7.5 raw=0.5 reason=none minimum=7.5 worst-index=0 qcs=75 qcs-reason=none lower=0 upper=10" + mos);
   }
 
-  for (int i = 0; i < count; ++i) {
-    const auto frame = fipc::parse(line());
-    expect(frame.integer("left-bytes") == 0 && frame.integer("right-bytes") == 12, "incorrect motion payload");
-
-    for (int j = 0; j < 12; ++j) {
-      expect(std::cin.get() == 0, "unexpected motion pixels");
-    }
-
-    emit("FIPC/3 ACK id=1 index=" + std::to_string(i));
-  }
-
-  expect(line() == "FIPC/3 END id=1 count=" + std::to_string(count), "incorrect SimpleVQA end");
-
-  if (mode == "sv-failed") {
-    for (const int index : {0, 32}) {
-      emit("FIPC/3 ERROR id=1 index=" + std::to_string(index) + " metric=simplevqa side=right reason=out-of-memory");
-    }
-
-    emit(
-        "FIPC/3 SUMMARY id=1 metric=simplevqa side=right samples=0 excluded=2 raw=none value=none reason=out-of-memory minimum=none worst-index=none"
-        " qcs=none qcs-reason=out-of-memory lower=1 upper=5 rss=0 allocated=0 reserved=0");
-    emit("FIPC/3 DONE id=1 count=65 span-us=2600000 status=partial");
-    return 0;
-  }
-
-  if (trace) {
-    emit("FIPC/3 SCORE id=1 index=0 metric=simplevqa side=right value=4.25");
-    emit("FIPC/3 SCORE id=1 index=" + string(mode == "sv-index" ? "31" : "32") + " metric=simplevqa side=right value=2.25");
-
-    emit(
-        "FIPC/3 SUMMARY id=1 metric=simplevqa side=right samples=2 excluded=0 value=" +
-        string(
-            mode == "sv-mean"  ? "3.75"
-            : mode == "sv-nan" ? "nan"
-                               : "3.25") +
-        " raw=none reason=none minimum=2.25 worst-index=32"
-        " qcs=56.25 qcs-reason=none lower=1 upper=5" +
-        memory);
-
-    emit("FIPC/3 DONE id=1 count=65 span-us=2600000 status=ok");
-
-    return mode != "sv-trace" || line() == "FIPC/3 QUIT" ? 0 : 1;
-  }
-
-  emit("FIPC/3 POOLED id=1 metric=simplevqa side=right samples=" + string(mode == "sv-count" ? "9" : "8") + " value=2.75 reason=none" + memory);
-  emit("FIPC/3 DONE id=1 count=8 span-us=8000000 status=ok");
-
-  return mode == "sv-count" || line() == "FIPC/3 QUIT" ? 0 : 1;
-}
-
-// Only the selected, visible HLG crop may leave the player.
-int invalid_cambi(const string& mode) {
-  const auto begin = fipc::parse(line());
-  expect(begin.get("metrics") == "cambi" && begin.get("nr-sides") == "left", "wrong CAMBI request");
-
-  emit("FIPC/3 CAMBI id=1 libvmaf=74f930d commit=74f930d zimg=3.0.6 depth=10");
-  const string sides = mode == "vm-cambi-side" ? "both" : "left";
-
-  emit("FIPC/3 ACCEPT id=1 metrics=cambi device=cpu nr-sides=none left-region=13:25:217:219 right-region=0:0:0:0 cambi-sides=" + sides);
-
-  if (mode == "vm-cambi-side") {
-    return std::cin.get() == EOF ? 0 : 1;
-  }
-
-  const auto frame = fipc::parse(line());
-  expect(frame.integer("left-bytes") == 217 * 219 * 6 && !frame.integer("right-bytes"), "unexpected CAMBI pixels");
-
-  string data(217 * 219 * 6, '\0');
-  expect(bool(std::cin.read(&data[0], static_cast<std::streamsize>(data.size()))), "truncated CAMBI pixels");
-
-  emit("FIPC/3 SCORE id=1 index=0 metric=cambi side=left source=hlg effective=hlg value=2.5");
-
-  return std::cin.get() == EOF ? 0 : 1;
-}
-
-// Check metadata before transferring any picture. Model identifiers are opaque.
-int paired_model(const string& mode) {
-  const auto begin = fipc::parse(line());
-
-  if (mode == "vm-display" || mode == "vm-no-display") {
-    expect(begin.get("metrics") == "cvvdp" && begin.get("cvvdp-display") == "auto", "missing display negotiation");
-
-    if (mode == "vm-display") {
-      // The submitted pair contains two default HLG pictures.
-      emit("FIPC/3 CVVDP id=1 display=standard_hdr_pq device=cpu warm=no fallback=none revision=" + string(40, 'b') + " rss=1024 allocated=0 reserved=0");
-    }
-
-    emit("FIPC/3 ACCEPT id=1 metrics=cvvdp device=cpu");
-
-    return std::cin.get() == EOF ? 0 : 1;
-  }
-
-  expect(begin.get("metrics") == "vmaf" && begin.get("deferred") == "on", "missing VMAF negotiation");
-
-  const string color = mode == "vm-sdr" ? "unset" : "limited:bt2020:pq:bt2020nc";
-
-  if (mode != "vm-missing") {
-    const string digest(64, mode == "vm-hash" ? 'z' : '1');
-    const string rate = mode == "vm-rate" ? "24" : "30";
-
-    emit("FIPC/3 VMAF id=1 model=new-revision sha256=" + digest + " libvmaf=74f930d commit=74f930d zimg=3.0.6 fps-num=" + rate + " fps-den=1 depth=10 chroma=420 color-ref=" + color + " color-dist=" + (mode == "vm-color" ? "unset" : color));
-  }
-
-  emit("FIPC/3 ACCEPT id=1 metrics=vmaf device=cpu");
-
-  if (mode == "vm-revision") {
-    const auto frame = fipc::parse(line());
-    const auto bytes = frame.integer("left-bytes") + frame.integer("right-bytes");
-    string pixels(bytes, '\0');
-    expect(bool(std::cin.read(&pixels[0], static_cast<std::streamsize>(bytes))), "truncated VMAF input");
-
-    emit("FIPC/3 ACK id=1 index=0");
-    expect(line() == "FIPC/3 END id=1 count=1", "expected VMAF end");
-
-    emit("FIPC/3 SCORE id=1 index=0 metric=vmaf value=105");
-    emit("FIPC/3 DONE id=1 count=1 span-us=33333 status=ok");
-    return 0;
-  }
-
-  return std::cin.get() == EOF ? 0 : 1;
+  emit("FIPC/3 DONE" + id + " count=" + std::to_string(count) + " span-us=" + std::to_string(span) + (failed ? " status=partial" : " status=ok"));
 }
 
 int worker() {
@@ -410,285 +290,99 @@ int worker() {
     return hang();
   }
 
-  if (mode == "old") {
-    emit("FIPC/2 READY");
-    return 0;
-  }
-
   if (mode == "oversized") {
     emit(string(5000, 'x'));
     return 0;
   }
 
-  const bool golden48 = mode == "golden48" || mode == "bad-clamp" || mode == "bad-domain";
-  const bool learned = mode.compare(0, 3, "nr-") == 0;
-  const bool sequence = mode.compare(0, 3, "seq") == 0;
-
-  const bool golden = sequence || mode == "golden" || golden48 || mode == "golden-nr";
-  const bool deferred = mode.compare(0, 7, "seq-end") == 0;
-  const bool sv = mode.compare(0, 3, "sv-") == 0;
-  const bool vm = mode.compare(0, 3, "vm-") == 0;
-  const bool mos = mode.compare(0, 7, "nr-mos-") == 0;
-  const bool extension = mode == "future" || mode == "capability";
-
-  std::ifstream fixture(
-      deferred || sv || vm || mos || extension ? "tests/fixtures/fipc34.golden"
-      : sequence                               ? "tests/fixtures/fipc33.golden"
-      : learned || mode == "golden-nr"         ? "tests/fixtures/fipc32.golden"
-      : golden48 || mode == "preview"          ? "tests/fixtures/fipc31.golden"
-                                               : "tests/fixtures/fipc3.golden");
-
-  expect(bool(fixture), "cannot open shared FIPC/3 fixture");
-
-  string record;
-
-  while (std::getline(fixture, record)) {
-    if (!record.empty() && record.back() == '\r') {
-      record.pop_back();
-    }
-
-    auto body = record.substr(2);
-
-    if (mode == "future") {
-      body.replace(body.find("minor=4"), 7, "minor=5");
-    }
-    if (mode == "capability") {
-      body.insert(body.find("modes=") + 6, "optional,");
-    }
-    if (mode == "nr-mos-old") {
-      body.erase(body.find(",cvqa-mos"), string(",cvqa-mos").size());
-    }
-
-    if (mode == "sv-ok" || mode == "sv-count") {
-      // A 3.4 worker without the optional trace capability.
-      body.erase(body.find(",simplevqa", body.find(" qcs=")), string(",simplevqa").size());
-    }
-
-    if (mode == "vm-chip-old") {
-      body.erase(body.find(",chipqa-preload"), string(",chipqa-preload").size());
-    }
-
-    if (mode == "vm-old") {
-      for (const string token : {",vmaf-distance", ",cambi", ",cvvdp,hdr-chipqa", ",cvvdp"}) {
-        body.erase(body.find(token), token.size());
-      }
-    }
-
-    if (sequence && record[0] == '<') {
-      const auto replace = [&](const string& from, const string& to) {
-        if (body.find(from) != string::npos) {
-          body.replace(body.find(from), from.size(), to);
-        }
-      };
-
-      if (mode == "seq-end-index") {
-        replace("index=1 metric=xpsnr", "index=0 metric=xpsnr");
-      }
-      if (mode == "seq-end-metric") {
-        replace("index=1 metric=xpsnr", "index=1 metric=psnr");
-      }
-
-      if (mode == "seq-end-partial") {
-        replace("SCORE id=1 index=1 metric=xpsnr value=inf", "ERROR id=1 index=1 metric=xpsnr reason=irregular-cadence");
-        replace(
-            "metric=xpsnr side=pair samples=2 excluded=0 value=inf raw=none reason=none minimum=inf worst-index=0 qcs=100 qcs-reason=none",
-            "metric=xpsnr side=pair samples=1 excluded=1 value=none raw=none reason=irregular-cadence minimum=inf worst-index=0 qcs=none qcs-reason=irregular-cadence");
-        replace("status=ok", "status=partial");
-      }
-
-      if (mode == "seq-count") {
-        replace("samples=2", "samples=1");
-      }
-      if (mode == "seq-range") {
-        replace("lower=30", "lower=31");
-      }
-      if (mode == "seq-index") {
-        replace("ACK id=1 index=1", "ACK id=1 index=0");
-      }
-
-      if (mode == "seq-worst") {
-        replace("worst-index=0", "worst-index=1");
-      }
-      if (mode == "seq-qcs") {
-        replace("qcs=100", "qcs=101");
-      }
-
-      if (mode == "seq-qcs-count" || mode == "seq-qcs-applicable") {
-        replace("qcs=100 qcs-reason=none", mode == "seq-qcs-count" ? "qcs=none qcs-reason=need-two-samples" : "qcs=none qcs-reason=not-applicable");
-      }
-
-      if (mode == "seq-schedule") {
-        replace("cvqa-step=0", "cvqa-step=1");
-      }
-      if (mode == "seq-missing") {
-        replace(" cvqa-step=0", "");
-      }
-      if (mode == "seq-extra") {
-        replace("cvqa-step=0", "cvqa-step=0 simple-step=0");
-      }
-    }
-
-    if (learned && body.find("models=none") != string::npos) {
-      body.replace(body.find("models=none"), 11, "models=cvqa-hdr-nr");
-    }
-
-    if (record[0] == '<') {
-      if (mode == "bad-clamp" && body.find(" SCORE ") != string::npos) {
-        emit("FIPC/3 SCORE id=1 index=0 metric=pu21-psnr value=inf clamp=invalid");
-        return 0;
-      }
-
-      if (mode == "bad-domain" && body.find(" SKIP ") != string::npos) {
-        emit("FIPC/3 ACCEPT id=1 metrics=psnr,pu21-psnr,pu21-ssim device=cpu");
-
-        // The client must reject the plan before sending the FRAME record.
-        return std::cin.get() == EOF ? 0 : 1;
-      }
-
-      if (mode == "limits") {
-        auto copy = body;
-        copy.replace(copy.find("26542080"), 8, "3");
-        emit(copy);
-      } else {
-        emit(body);
-      }
-    } else if (record[0] == '>') {
-      const auto received = line();
-      expect(received == body, "wrong control record for golden exchange " + received);
-    } else {
-      expect(record[0] == '#', "unknown fixture entry");
-
-      for (size_t i = 0; i < body.size(); i += 2) {
-        expect(std::cin.get() == std::stoi(body.substr(i, 2), nullptr, 16), "incorrect pixel or row padding");
-      }
-    }
-
-    if (!golden) {
-      break;
-    }
-  }
-
-  if (golden) {
+  if (!replay(mode)) {
     return 0;
-  }
-
-  if (learned) {
-    return learned_worker(mode);
-  }
-
-  if (sv) {
-    return simple_worker(mode);
-  }
-
-  if (mode == "vm-preload") {
-    for (;;) {
-      const auto request = fipc::parse(line());
-
-      if (request.op == "QUIT") {
-        return 0;
-      }
-
-      expect(request.op == "PRELOAD", "unexpected command during preload");
-      emit("FIPC/3 SKIP id=0 metric=" + request.get("metric") + " reason=missing-runtime");
-    }
-  }
-
-  if (mode == "vm-chip" || mode == "vm-chip-old") {
-    if (mode == "vm-chip") {
-      const auto preload = fipc::parse(line());
-      expect(preload.op == "PRELOAD" && preload.get("metric") == "hdr-chipqa" && preload.get("nr-sides") == "right" && preload.get("device") == "cpu" && preload.get("threads") == "3", "wrong HDR-ChipQA preload");
-
-      emit("FIPC/3 LOADED id=0 metric=hdr-chipqa device=cpu warm=no fallback=none revision=" + string(40, '1') + " checkpoint=" + string(64, '2') + " scaler=" + string(64, '3') + " rss=123 allocated=0 reserved=0");
-    }
-
-    expect(fipc::parse(line()).op == "QUIT", "unexpected HDR-ChipQA command");
-    return 0;
-  }
-
-  if (mode == "vm-old") {
-    return 0;
-  }
-  if (mode == "vm-cambi-side" || mode == "vm-cambi-trc") {
-    return invalid_cambi(mode);
-  }
-
-  if (vm) {
-    return paired_model(mode);
   }
 
   int serial = 0;
+  bool warm = false;
 
   for (;;) {
     const auto begin = fipc::parse(line());
+
     if (begin.op == "QUIT") {
       return mode == "ignore-quit" ? hang() : 0;
+    }
+
+    if (begin.op == "PRELOAD") {
+      if (mode == "nr-stall") {
+        return hang();
+      }
+
+      begin.check("PRELOAD", {"id", "metric", "nr-sides", "device", "threads"});
+      model(begin, begin.get("metric"), mode, false);
+      warm = true;
+      continue;
     }
 
     expect(begin.op == "BEGIN", "expected BEGIN");
 
     const auto id = " id=" + begin.get("id");
+    const auto& name = begin.get("metrics");
+    const auto& sides = begin.get("nr-sides");
+    const bool independent = sides != "none";
+    const bool preview = mode == "preview";
 
-    if (mode == "preview") {
-      expect(begin.get("format") == "rgb48le" && begin.get("roi") == "0:0:320:180", "preview changed format or geometry");
+    if (independent) {
+      model(begin, name, mode, warm);
+      warm = true;
 
-      emit("FIPC/3 ACCEPT" + id + " metrics=pu21-psnr device=cpu");
-
-      const auto frame = fipc::parse(line());
-
-      for (const auto& side : {string("left"), string("right")}) {
-        const auto n = frame.integer(side + "-bytes");
-        expect(n == 320 * 180 * 6, "unexpected preview payload length");
-
-        string bytes(n, '\0');
-        expect(bool(std::cin.read(&bytes[0], static_cast<std::streamsize>(n))), "truncated preview frame");
-
-        const auto expected = begin.get(side + "-trc") == "pq" ? 38060 : 49151;
-
-        for (size_t i = 0; i < n; i += 2) {
-          expect(AV_RL16(bytes.data() + i) == expected, "display leaked into RGB48");
-        }
+      if (begin.get("mode") != "frame") {
+        sequence_job(begin, mode);
+        continue;
       }
-
-      const auto value = begin.get("left") == "right-2" ? "2" : "1";
-      emit("FIPC/3 SCORE" + id + " index=0 metric=pu21-psnr value=" + value + " clamp=none");
-      emit("FIPC/3 ACK" + id + " index=0");
-
-      expect(line() == "FIPC/3 END" + id + " count=1", "expected END");
-
-      emit("FIPC/3 DONE" + id + " count=1 span-us=unknown status=ok");
-      continue;
     }
 
-    if (mode == "wrong-id") {
-      emit("FIPC/3 ACCEPT id=42 metrics=psnr device=cpu");
-      return 0;
-    }
-
-    if (mode == "wrong-plan") {
-      emit("FIPC/3 ACCEPT" + id + " metrics=vmaf device=cpu");
-      return 0;
-    }
+    const auto key = (mode == "wrong-id" ? " id=42" : id) + " metric=" + (mode == "wrong-plan" ? "ssim" : name);
 
     if (mode == "skip") {
-      emit("FIPC/3 SKIP" + id + " metric=psnr reason=unsupported-device");
+      emit("FIPC/3 SKIP" + key + " side=pair reason=unsupported-device hint=Try_the_CPU retry=none");
       emit("FIPC/3 DONE" + id + " count=0 span-us=0 status=unavailable");
       continue;
     }
 
-    emit("FIPC/3 ACCEPT" + id + " metrics=psnr device=cpu");
+    const std::vector<string> inputs = sides == "both" ? std::vector<string>{"left", "right"} : std::vector<string>{independent ? sides : "pair"};
+
+    for (const auto& side : inputs) {
+      const auto sampling = mode == "nr-mismatch" && side == "right" ? "other" : "frame";
+      emit("FIPC/3 PLAN" + key + " side=" + side + " input=rgb effective=" + (independent || preview ? "pq" : "bt709") + " experimental=no sampling=" + sampling + " step=1 offset=0 minimum=1 window=0");
+    }
+
+    emit("FIPC/3 ACCEPT" + id + " next=" + sides);
 
     if (mode == "stall") {
       return hang();
     }
+
     if (mode == "exit") {
       return 0;
     }
 
     const auto frame = fipc::parse(line());
-    const auto n = frame.integer("left-bytes") + frame.integer("right-bytes");
 
-    string pixels(n, '\0');
-    expect(bool(std::cin.read(&pixels[0], static_cast<std::streamsize>(n))), "truncated frame");
+    for (const string side : {"left", "right"}) {
+      const auto bytes = payload(frame.integer(side + "-bytes"));
+
+      if (preview) {
+        expect(begin.get("format") == "rgb48le" && begin.get("roi") == "0:0:320:180" && bytes.size() == 320 * 180 * 6, "wrong preview geometry");
+        const auto expected = begin.get(side + "-trc") == "pq" ? 38060 : 49151;
+
+        for (size_t i = 0; i < bytes.size(); i += 2) {
+          expect(AV_RL16(bytes.data() + i) == expected, "display leaked into RGB48");
+        }
+      } else if (independent) {
+        const auto expected = side == "left" ? 5 * 5 * 6 : 7 * 3 * 6;
+        expect(bytes.size() == (sides == side || sides == "both" ? expected : 0u), "wrong independent crop");
+      } else if (mode == "golden") {
+        const uint8_t sample[] = {0, 10, 13, 26, 255, 128, 4, 5, 6, 7, 8, 9};
+        expect(bytes.size() == sizeof(sample) && !std::memcmp(bytes.data(), sample, sizeof(sample)), "wrong RGB24 crop");
+      }
+    }
 
     if (mode == "inference") {
       return hang();
@@ -698,22 +392,41 @@ int worker() {
       SDL_Delay(250);
     }
 
-    const string index = mode == "wrong-index" ? "1" : "0";
+    const bool failed = mode == "error" || mode == "error-none" || mode == "nr-oom";
 
-    const bool failed = mode == "error" || mode == "error-none";
+    for (const auto& side : inputs) {
+      const auto target = key + " side=" + side + (mode == "wrong-index" ? " index=1" : " index=0");
 
-    if (failed) {
-      emit("FIPC/3 ERROR" + id + " index=0 metric=psnr reason=" + (mode == "error" ? "evaluation-failed" : "none"));
-    } else {
-      const auto score = mode == "nan" ? "nan" : mode == "negative" ? "-1" : std::to_string(++serial);
-      emit("FIPC/3 SCORE" + id + " index=" + index + " metric=psnr value=" + score);
+      if (failed && side != "right") {
+        emit("FIPC/3 ERROR" + target + " reason=" + (independent ? "out-of-memory" : mode == "error" ? "evaluation-failed" : "none"));
+        continue;
+      }
+
+      string value;
+      if (preview) {
+        value = begin.get("left") == "right-2" ? "2 clamp=none" : "1 clamp=none";
+      } else if (independent) {
+        value = side == "left" ? "10.13" : "7.4";
+
+        if (mode != "nr-missing") {
+          value += mode == "nr-nan" ? " raw=nan" : " raw=-0.05";
+        }
+
+        if (mode == "nr-memory") {
+          value += " rss=1024 allocated=256 reserved=0";
+        }
+      } else {
+        value = mode == "nan" ? "nan" : mode == "negative" ? "-1" : std::to_string(++serial);
+      }
+
+      emit("FIPC/3 SCORE" + target + " value=" + value);
+
+      if (mode == "nr-duplicate") {
+        emit("FIPC/3 SCORE" + target + " value=" + value);
+      }
     }
 
-    emit("FIPC/3 ACK" + id + " index=0");
-
-    if (mode == "wrong-index" || mode == "nan") {
-      return 0;
-    }
+    emit("FIPC/3 ACK" + id + " index=0 next=none");
 
     expect(line() == "FIPC/3 END" + id + " count=1", "expected END");
 
@@ -777,17 +490,6 @@ void submit(Client& client, int side = 32, bool test_invalid = false) {
   Error error;
 
   if (test_invalid) {
-    ref->color_trc = AVCOL_TRC_SMPTE2084;
-    expect(!client.submit(ref, test, context, error) && error.code == ErrorCode::ReferenceColor, "accepted PQ");
-
-    ref->color_trc = AVCOL_TRC_ARIB_STD_B67;
-    expect(!client.submit(ref, test, context, error), "accepted HLG");
-
-    ref->color_trc = AVCOL_TRC_BT709;
-    test->color_trc = AVCOL_TRC_SMPTE2084;
-    expect(!client.submit(ref, test, context, error) && error.code == ErrorCode::TestColor, "wrong test color error");
-
-    test->color_trc = AVCOL_TRC_UNSPECIFIED;
     ref->format = AV_PIX_FMT_RGB48LE;
     expect(!client.submit(ref, test, context, error), "accepted RGB48");
 
@@ -824,7 +526,7 @@ Result success(Client& client) {
   return result;
 }
 
-void submit_golden48(Client& client, bool nr = false) {
+void submit_golden48(Client& client) {
   VideoFrameBufferPool pool;
   AVFrame* ref = av_frame_alloc();
   AVFrame* test = av_frame_alloc();
@@ -868,17 +570,6 @@ void submit_golden48(Client& client, bool nr = false) {
 
   expect(!client.submit(ref, test, bad, error), "accepted canvas bars");
 
-  if (!nr) {
-    test->color_primaries = AVCOL_PRI_BT709;
-    expect(!client.submit(ref, test, context, error), "accepted incorrect PQ primaries");
-
-    test->color_primaries = AVCOL_PRI_BT2020;
-    test->color_range = AVCOL_RANGE_MPEG;
-    expect(!client.submit(ref, test, context, error), "accepted unexpanded limited RGB");
-
-    test->color_range = AVCOL_RANGE_JPEG;
-  }
-
   const int pitch = ref->linesize[0];
   ref->linesize[0] = 41;
   expect(!client.submit(ref, test, context, error), "short RGB48 pitch");
@@ -898,7 +589,7 @@ void check_golden48(const string& path) {
   submit_golden48(client);
 
   const auto reply = success(client);
-  expect(reply.scores.size() == 3 && reply.scores[0].unavailable == "different-sample-domains" && reply.scores[1].unavailable == "requires-11x11" && reply.scores[2].perfect && reply.scores[2].clamp == "both", "mixed-domain golden scores");
+  expect(reply.scores.size() == 3 && reply.scores[0].unavailable == "different-sample-domains" && reply.scores[1].perfect && reply.scores[1].clamp == "both" && reply.scores[2].unavailable == "requires-11x11", "mixed-domain golden scores");
   expect(reply.left.active.str() == "1:0:5:5" && reply.right.active.str() == "0:1:7:3" && reply.left.nr.str() == reply.left.active.str() && reply.right.nr.str() == reply.right.active.str(), "paired and independent content geometry");
 }
 
@@ -958,7 +649,7 @@ void check_levels(const string& path) {
       expect(result.error.empty() && result.context.right_index == rendition, "lost settings: " + result.error.detail);
       expect(result.left.nr.str() == (swap ? "0:2:20:18" : "2:2:18:19") && result.right.nr.str() == (swap ? "3:0:18:20" : "3:1:19:19"), "independent visible crops");
       expect(
-          result.scores.size() == 4 && result.scores[0].name == "vmaf" && result.scores[1].name == "pu21-psnr" && std::abs(result.scores[1].value - test.second) < 0.00001 && result.scores[1].clamp == "none",
+          result.scores.size() == 4 && result.scores[3].metric.name == "vmaf" && result.scores[0].metric.name == "pu21-psnr" && std::abs(result.scores[0].value - test.second) < 0.00001 && result.scores[0].clamp == "none",
           "incorrect post-gain HLG/PQ result");
     }
   }
@@ -977,7 +668,7 @@ void check_levels(const string& path) {
   }
 
   const auto sdr = wait_result(client);
-  expect(sdr.error.empty() && sdr.scores.size() == 4 && sdr.scores[1].name == "psnr" && sdr.scores[1].value > 0 && sdr.left.white == 203 && sdr.right.white == 100, "SDR RGB48 was treated as HDR");
+  expect(sdr.error.empty() && sdr.scores.size() == 4 && sdr.scores[0].metric.name == "psnr" && sdr.scores[0].value > 0 && sdr.left.white == 203 && sdr.right.white == 100, "SDR RGB48 was treated as HDR");
 
   av_frame_free(&hlg);
   av_frame_free(&pq);
@@ -1003,7 +694,7 @@ void check_sequence(const string& path, bool real) {
   ctx.rate = {25, 1, 1};
 
   const PairView p{a, a, 0, 40000, 0}, q{b, b, 40000, 40000, 0};
-  const auto options = metrics::parse({"psnr"}, {"device=cpu:threads=1"}, {}, {path});
+  const auto options = metrics::parse({"psnr,xpsnr"}, {"device=cpu:threads=1"}, {}, {path});
   Error error;
 
   // Finalize only after a catch-up replacement. A held source frame
@@ -1057,7 +748,7 @@ void check_sequence(const string& path, bool real) {
     expect(result.error.empty() && result.scores.size() == 2, "wrong deferred exchange " + result.error.detail);
 
     const auto& score = result.scores.back();
-    expect(score.name == "xpsnr" && score.perfect && score.samples.size() == 2 && score.qcs == 100 && score.samples.front().index == 0 && score.samples.back().index == 1, "wrong deferred score");
+    expect(score.metric.name == "xpsnr" && score.perfect && score.samples.size() == 2 && score.qcs == 100 && score.samples.front().index == 0 && score.samples.back().index == 1, "wrong deferred score");
   }
 
   if (!real) {
@@ -1100,7 +791,7 @@ void check_sequence(const string& path, bool real) {
       expect(retry.scores.at(0).value == 7.5 && retry.scores.at(0).samples.size() == 2 && retry.scores.at(0).minimum == 7.5, "cancelled scores leaked into retry");
     }
 
-    for (const string mode : {"nr-mos-ok", "nr-mos-old", "nr-mos-unavailable", "nr-mos-height", "nr-mos-range", "nr-mos-method", "nr-mos-missing"}) {
+    for (const string mode : {"nr-mos-ok", "nr-mos-unavailable", "nr-mos-height", "nr-mos-range", "nr-mos-method", "nr-mos-missing"}) {
       scenario(mode.c_str());
 
       Client client(metrics::parse({"cvqa-hdr-nr"}, {"nr-sides=right:cvqa-interval=0.04"}, {}, {path}));
@@ -1108,7 +799,7 @@ void check_sequence(const string& path, bool real) {
 
       const auto result = wait_result(client);
 
-      if (mode != "nr-mos-ok" && mode != "nr-mos-old" && mode != "nr-mos-unavailable") {
+      if (mode != "nr-mos-ok" && mode != "nr-mos-unavailable") {
         expect(!result.error.empty() && result.scores.empty(), "invalid MOS accepted " + mode);
         continue;
       }
@@ -1121,7 +812,7 @@ void check_sequence(const string& path, bool real) {
       if (mode == "nr-mos-ok") {
         expect(score.mos_height == 1440 && score.estimated_mos == 3.25 && score.mos_method == "interpolated" && score.mos_version == "fixture" && score.mos_unavailable.empty(), "lost MOS estimate");
       } else {
-        expect(score.mos_method.empty() && score.mos_unavailable == (mode == "nr-mos-old" ? "worker-unsupported" : "calibration-unavailable"), "missing MOS diagnostic");
+        expect(score.mos_method.empty() && score.mos_unavailable == "calibration-unavailable", "missing MOS diagnostic");
       }
     }
 
@@ -1129,12 +820,12 @@ void check_sequence(const string& path, bool real) {
       FrameMetadata::set_original_dimensions(frame, 2, 2);
     }
 
-    for (const string mode : {"sv-ok", "sv-count", "sv-trace", "sv-index", "sv-mean", "sv-nan", "sv-step"}) {
+    for (const string mode : {"sv-ok", "sv-count", "sv-trace", "sv-index", "sv-mean", "sv-nan"}) {
       const bool trace = mode != "sv-ok" && mode != "sv-count";
 
       scenario(mode.c_str());
 
-      Client client(metrics::parse({"simplevqa"}, {"preload=on:nr-sides=right"}, {}, {path}));
+      Client client(metrics::parse({"simplevqa"}, {trace ? "preload=on:nr-sides=right" : "preload=on:nr-sides=right:simplevqa-step=native:qcs=off"}, {}, {path}));
       const auto preload = wait_result(client);
       expect(!preload.id && preload.models.at("simplevqa").device == "cpu", "SimpleVQA preload");
 
@@ -1158,13 +849,13 @@ void check_sequence(const string& path, bool real) {
         expect(result.error.empty() && result.scores.size() == 1, "SimpleVQA trace " + result.error.detail);
 
         const auto& score = result.scores.front();
-        expect(score.windows && score.samples.size() == 2 && score.samples.back().index == 32 && score.worst_index == 32 && score.qcs == 56.25, "wrong window summary");
+        expect(score.sampling.window == 32 && score.samples.size() == 2 && score.samples.back().index == 32 && score.worst_index == 32 && score.qcs == 56.25, "wrong window summary");
         expect(score.value == (mode == "sv-mean" ? 3.75 : 3.25), "player replaced the worker's pooled value");
       } else {
         expect(result.error.empty() && result.scores.size() == 1 && result.models.at("simplevqa").warm, "SimpleVQA " + result.error.detail);
 
         const auto& score = result.scores.front();
-        expect(score.name == "simplevqa" && score.side == "right" && score.value == 2.75 && score.samples.empty() && score.spatial_samples == 8, "wrong pooled SimpleVQA score");
+        expect(score.metric.name == "simplevqa" && score.side == "right" && score.value == 2.75 && score.samples.size() == 8 && score.sampling.strategy == "native" && score.qcs_unavailable == "disabled", "wrong pooled SimpleVQA score");
       }
     }
   }
@@ -1243,7 +934,7 @@ void check_sequence(const string& path, bool real) {
       expect(av_buffer_get_ref_count(a->buf[0]) == before, "capture retained frames after cancellation");
     }
 
-    for (const auto* mode : {"seq-count", "seq-range", "seq-index", "seq-worst", "seq-qcs", "seq-qcs-count", "seq-qcs-applicable", "seq-schedule", "seq-missing", "seq-extra", "preview"}) {
+    for (const auto* mode : {"seq-count", "seq-range", "seq-index", "seq-worst", "seq-qcs", "seq-qcs-count", "seq-qcs-applicable", "seq-schedule", "seq-missing", "seq-extra", "seq-next", "seq-plan", "seq-summary", "seq-phase"}) {
       scenario(mode);
 
       Client client(options);
@@ -1251,10 +942,6 @@ void check_sequence(const string& path, bool real) {
 
       const auto result = wait_result(client);
       expect(!result.error.empty() && result.scores.empty(), string("invalid sequence accepted ") + mode);
-
-      if (string(mode) == "preview") {
-        expect(result.error.code == ErrorCode::IncompatibleWorker && result.error.detail.find("FIPC/3.3") != string::npos, "missing version guidance");
-      }
     }
   } else {
     ctx.mode = Mode::Capture;
@@ -1300,7 +987,17 @@ void check_sequence(const string& path, bool real) {
   av_frame_free(&b);
 }
 
-void check_vmaf(const string& path, bool real) {
+string property(const ModelInfo& model, const string& name) {
+  for (const auto& field : model.properties) {
+    if (field.name == name) {
+      return field.value;
+    }
+  }
+
+  throw std::runtime_error("Missing property " + name);
+}
+
+void check_vmaf(const string& path) {
   // Gray ramp in HLG and its independently rendered PQ16 codes at 1000 nits.
   // Put the supported scoring region inside a larger, padded RGB48 canvas.
   const unsigned pq[] = {0, 7107, 12571, 16792, 20238, 23154, 25683, 27915, 29971, 32222, 34699, 37368, 40192, 43138, 46173, 49271};
@@ -1347,29 +1044,17 @@ void check_vmaf(const string& path, bool real) {
 
     Error why;
 
-    if (real) {
-      Client client(metrics::parse({"cambi"}, {"roi=visible"}, {}, {path}));
-      expect(client.submit(frames[0], frames[3], crop, why), "independent CAMBI submit");
+    Client client(metrics::parse({"cambi"}, {"roi=visible"}, {}, {path}));
+    expect(client.submit(frames[0], frames[3], crop, why), "independent CAMBI submit");
 
-      const auto result = wait_result(client);
-      expect(result.error.empty() && !result.scores.empty(), "invalid CAMBI result " + result.error.detail);
+    const auto result = wait_result(client);
+    expect(result.error.empty() && !result.scores.empty(), "invalid CAMBI result " + result.error.detail);
 
-      if (result.scores.front().unavailable != "libvmaf-unavailable") {
-        expect(
-            result.scores.size() == 2 && result.scores.front().side == "right" && result.scores.front().unavailable == "cambi-needs-216x216" && result.scores.back().side == "left" && result.scores.back().effective == "pq" &&
-                result.device == "cpu",
-            "independent CAMBI crop handling");
-      }
-    } else {
-      for (const char* mode : {"vm-cambi-side", "vm-cambi-trc"}) {
-        scenario(mode);
-
-        Client client(metrics::parse({"cambi"}, {"roi=visible:nr-sides=left"}, {}, {path}));
-        expect(client.submit(frames[0], frames[3], crop, why), "CAMBI validation submit");
-
-        const auto result = wait_result(client);
-        expect(result.error.detail.find("CAMBI") != string::npos && result.scores.empty(), "invalid CAMBI reply accepted");
-      }
+    if (result.scores.front().unavailable != "libvmaf-unavailable") {
+      expect(
+          result.scores.size() == 2 && result.scores[1].side == "right" && result.scores[1].unavailable == "cambi-needs-216x216" && result.scores.front().side == "left" && result.scores.front().effective == "pq" &&
+              result.models.at("cambi").device == "cpu",
+          "independent CAMBI crop handling");
     }
   }
 
@@ -1377,56 +1062,7 @@ void check_vmaf(const string& path, bool real) {
   const auto options = metrics::parse({"vmaf"}, {"threads=2:device=cuda"}, {}, {path});
   Error error;
 
-  if (!real) {
-    for (const string mode : {"vm-chip", "vm-chip-old"}) {
-      scenario(mode.c_str());
-
-      Client client(metrics::parse({"hdr-chipqa"}, {"preload=on:nr-sides=right:device=cuda:threads=3"}, {}, {path}));
-      const auto result = wait_result(client);
-      expect(!result.id && result.error.empty() && (mode == "vm-chip" ? result.models.at("hdr-chipqa").device == "cpu" : result.models.empty()), "HDR-ChipQA preload capability");
-    }
-
-    scenario("vm-old");
-
-    Client old(metrics::parse({"vmaf,cvvdp,hdr-chipqa,cambi"}, {"vmaf-distance=5h"}, {}, {path}));
-    expect(old.submit(frames[0], frames[1], ctx, error), "old worker submit");
-
-    const auto unavailable = wait_result(old);
-    expect(unavailable.error.empty() && unavailable.scores.size() == 4, "missing older worker result");
-
-    for (const auto& score : unavailable.scores) {
-      expect(score.unavailable == "update-pixvqa", "older worker substituted another model");
-    }
-
-    for (const char* mode : {"vm-display", "vm-no-display"}) {
-      scenario(mode);
-
-      Client client(metrics::parse({"cvvdp"}, {"device=cpu"}, {}, {path}));
-      expect(client.submit(frames[0], frames[1], ctx, error), "ColorVideoVDP metadata test submit");
-
-      const auto reply = wait_result(client);
-      expect(reply.error.detail.find("ColorVideoVDP") != string::npos && reply.scores.empty(), "invalid display accepted");
-      expect(reply.cvvdp_display.empty() && !reply.has_model("cvvdp"), "rejected ColorVideoVDP metadata retained for export");
-    }
-
-    // A worker can introduce a model for a different geometry.
-    ctx.region = {2, 1, 32, 32};
-
-    for (const string mode : {"vm-missing", "vm-sdr", "vm-color", "vm-rate", "vm-hash", "vm-revision"}) {
-      scenario(mode.c_str());
-
-      Client client(options);
-      expect(client.submit(frames[0], frames[1], ctx, error), "VMAF metadata test submit");
-
-      const auto reply = wait_result(client);
-      if (mode == "vm-revision") {
-        expect(reply.error.empty() && reply.vmaf.model == "new-revision" && reply.scores.at(0).value == 105, "player assumed a particular VMAF revision or range");
-      } else {
-        expect(reply.error.detail.find("VMAF") != string::npos && reply.scores.empty(), "invalid VMAF metadata accepted");
-        expect(reply.vmaf.model.empty(), "rejected VMAF metadata retained for export");
-      }
-    }
-  } else {
+  {
     Client client(options);
     double expected = -1;
 
@@ -1444,11 +1080,11 @@ void check_vmaf(const string& path, bool real) {
         break;  // portable build
       }
 
-      const auto& meta = frame.vmaf;
+      const auto& meta = frame.models.at("vmaf");
 
       expect(
-          frame.device == "cpu" && meta.model == "hdr_vmaf_v1.1.8_3d0h" && meta.depth == 10 && meta.color_ref == "limited:bt2020:pq:bt2020nc" && meta.color_dist == meta.color_ref &&
-              meta.sha256 == "10c9ad02b10ebf77507cf2ba5825c9b60d0a1d95c811e5f382085bb9f26103ad",
+          meta.device == "cpu" && property(meta, "id") == "hdr_vmaf_v1.1.8_3d0h" && property(meta, "depth") == "10" && property(meta, "color-ref") == "limited:bt2020:pq:bt2020nc" &&
+              property(meta, "color-dist") == property(meta, "color-ref") && property(meta, "sha256") == "10c9ad02b10ebf77507cf2ba5825c9b60d0a1d95c811e5f382085bb9f26103ad",
           "incorrect VMAF model " + frame.scores.front().unavailable);
 
       const auto value = frame.scores.front().value;
@@ -1473,7 +1109,7 @@ void check_vmaf(const string& path, bool real) {
         }
 
         const auto result = wait_result(client, 30000);
-        expect(result.error.empty() && result.vmaf.sha256 == meta.sha256 && result.scores.size() == 1, "VMAF sequence response " + result.error.detail);
+        expect(result.error.empty() && property(result.models.at("vmaf"), "sha256") == property(meta, "sha256") && result.scores.size() == 1, "VMAF sequence response " + result.error.detail);
 
         const auto& score = result.scores.front();
 
@@ -1491,7 +1127,7 @@ void check_vmaf(const string& path, bool real) {
       expect(alternate.submit(frames[0], frames[1], ctx, error), "5H VMAF frame submit");
 
       const auto frame = wait_result(alternate, 30000);
-      expect(frame.error.empty() && frame.vmaf.model == "hdr_vmaf_v1.1.8_5d0h", "wrong VMAF viewing distance");
+      expect(frame.error.empty() && property(frame.models.at("vmaf"), "id") == "hdr_vmaf_v1.1.8_5d0h", "wrong VMAF viewing distance");
     }
   }
 
@@ -1502,7 +1138,7 @@ void check_vmaf(const string& path, bool real) {
 
 void check_real(const string& path) {
   check_sequence(path, true);
-  check_vmaf(path, true);
+  check_vmaf(path);
   check_golden48(path);
   check_levels(path);
 
@@ -1511,10 +1147,10 @@ void check_real(const string& path) {
     submit(client, 64, true);
 
     const auto reply = success(client);
-    expect(reply.scores.size() == 3, "missing mixed single-frame results");
+    expect(reply.scores.size() == 4, "missing mixed single-frame results");
 
     for (const auto& score : reply.scores) {
-      expect(score.name == "psnr" ? score.perfect : score.unavailable == "requires-sequence", "single-frame request lost PSNR or the sequence-only diagnostic");
+      expect(score.metric.name == "psnr" ? score.perfect : score.unavailable == "requires-sequence", "single-frame request lost PSNR or the sequence-only diagnostic");
     }
   }
 
@@ -1524,12 +1160,12 @@ void check_real(const string& path) {
     submit(client, 64, true);
 
     const auto reply = success(client);
-    expect(reply.id == i && reply.device == "cpu" && reply.scores.size() == 4, "real CPU report");
+    expect(reply.id == i && reply.scores.size() == 4, "real CPU report");
 
     for (const auto& score : reply.scores) {
-      if (score.name == "psnr") {
+      if (score.metric.name == "psnr") {
         expect(score.perfect, "perfect PSNR");
-      } else if (score.name == "vmaf") {
+      } else if (score.metric.name == "vmaf") {
         expect(score.unavailable == "unknown-cadence" || score.unavailable == "vmaf-needs-1080p-or-2160p", "invalid VMAF inputs");
       } else {
         expect(score.value > 0.99999, "identical pair similarity");
@@ -1539,16 +1175,6 @@ void check_real(const string& path) {
 }
 
 void check_learned(const string& path) {
-  scenario("golden-nr");
-
-  {
-    Client client(metrics::parse({"psnr,pu21-psnr,pu21-ssim,nr"}, {}, {}, {path}));
-    submit_golden48(client, true);
-
-    const auto reply = success(client);
-    expect(reply.scores.size() == 5 && reply.scores[2].side == "left" && reply.scores[3].side == "right" && reply.scores[3].unavailable == "cvqa-not-configured" && reply.scores.back().perfect, "lost native result or NR setup diagnostic");
-  }
-
   for (const string sides : {"both", "left", "right"}) {
     scenario("nr-ok");
 
@@ -1557,7 +1183,7 @@ void check_learned(const string& path) {
     expect(!preload.id && !preload.models.at("cvqa-hdr-nr").warm && preload.models.at("cvqa-hdr-nr").device == "cpu", "model not preloaded");
 
     for (int i = 0; i < 2; ++i) {
-      submit_golden48(client, true);
+      submit_golden48(client);
 
       const auto result = success(client);
       const auto& model = result.models.at("cvqa-hdr-nr");
@@ -1578,7 +1204,7 @@ void check_learned(const string& path) {
     const auto preload = wait_result(client);
     expect(preload.error.empty() && preload.models.at("cvqa-hdr-nr").device == (device == "mps" ? "mps" : "cuda"), "wrong preload device");
 
-    submit_golden48(client, true);
+    submit_golden48(client);
     expect(success(client).models.at("cvqa-hdr-nr").device == preload.models.at("cvqa-hdr-nr").device, "wrong inference device");
   }
 
@@ -1597,7 +1223,7 @@ void check_learned(const string& path) {
     scenario(test.mode);
 
     Client client(metrics::parse({"cvqa-hdr-nr"}, {"device=" + test.requested}, {}, {path}));
-    submit_golden48(client, true);
+    submit_golden48(client);
 
     const auto result = wait_result(client);
     expect(result.error.detail.find("device") != string::npos && result.scores.empty(), "invalid device reply for " + test.requested);
@@ -1607,20 +1233,20 @@ void check_learned(const string& path) {
 
   {
     Client client(metrics::parse({"cvqa-hdr-nr"}, {}, {}, {path}));
-    submit_golden48(client, true);
+    submit_golden48(client);
 
     const auto result = success(client);
     expect(result.scores.size() == 2 && result.scores[0].unavailable == "out-of-memory" && result.scores[1].value == 7.4, "failed side hid valid estimate");
   }
 
-  for (const string mode : {"nr-region", "nr-transfer", "nr-duplicate", "nr-duplicate-load", "nr-nan"}) {
+  for (const string mode : {"nr-reserved", "nr-metadata", "nr-mismatch", "nr-missing", "nr-memory", "nr-digest", "nr-duplicate", "nr-duplicate-load", "nr-nan"}) {
     scenario(mode.c_str());
 
     Client client(metrics::parse({"nr"}, {}, {}, {path}));
-    submit_golden48(client, true);
+    submit_golden48(client);
 
     const auto result = wait_result(client);
-    expect(!result.error.empty() && result.scores.empty(), mode + " accepted invalid NR negotiation or estimates");
+    expect(!result.error.empty() && result.scores.empty() && result.models.empty(), mode + " accepted invalid NR negotiation or estimates");
   }
 
   scenario("nr-stall");
@@ -1648,16 +1274,25 @@ void export_case(const string& path, const string& name) {
   const auto worker = name == "cancel" ? "silent" : name == "failed" ? "seq-end-index" : "seq-end";
   scenario(frame ? "nr-oom" : name == "failed-windows" ? "sv-failed" : trace ? "sv-trace" : simple ? "sv-ok" : worker);
 
-  const auto selection = name == "extension" ? "probe-frame,probe-late,probe-side,probe-pool" : "psnr,xpsnr";
-  auto options = metrics::parse({frame ? "cvqa-hdr-nr" : simple ? "simplevqa" : selection}, {"device=cpu:threads=1:export=" + format + (simple ? ":preload=on:nr-sides=right" : "")}, {}, {path});
+  const bool extension = name == "extension" || name == "sparse";
+  const auto selection = frame ? "cvqa-hdr-nr" : simple ? "simplevqa" : extension ? "probes" : "psnr,xpsnr";
+  string settings = "device=cpu:threads=1:export=" + format;
 
-  if (name == "extension") {
-    const auto all = metrics::parse({"all"}, {}, {}, {}).expand(false, true);
+  if (simple) {
+    settings += ":preload=on:nr-sides=right";
 
-    for (const auto& metric : options.selections) {
-      expect(std::find(all.begin(), all.end(), metric) != all.end() && metrics::help().find(metric) != string::npos, "metric missing from all or help");
+    if (!trace) {
+      settings += ":simplevqa-step=native:qcs=off";
     }
   }
+
+  if (extension) {
+    const auto help = metric_help(path);
+    expect(help.find("probes") != string::npos && help.find("probe-mode=quick") != string::npos, "installed worker missing from help");
+    settings += ":probe-mode=full";
+  }
+
+  auto options = metrics::parse({selection}, {settings}, {}, {path});
 
   if (name == "disabled") {
     options.qcs = false;
@@ -1666,7 +1301,7 @@ void export_case(const string& path, const string& name) {
   Client client(options);
 
   if (frame) {
-    submit_golden48(client, true);
+    submit_golden48(client);
   } else {
     if (simple) {
       expect(!wait_result(client).id, "expected preload");
@@ -1797,8 +1432,8 @@ void check_preload_inputs(const string& path) {
     Client client(options, {}, inputs);
     const auto result = wait_result(client);
 
-    expect(result.error.empty() && result.has_model("cvqa-hdr-nr"), "missing CVQA preload");
-    expect(result.has_model("simplevqa") == (sides != "left"), "wrong SimpleVQA preload for " + sides);
+    expect(result.error.empty() && result.models.count("cvqa-hdr-nr"), "missing CVQA preload");
+    expect(result.models.count("simplevqa") == (sides != "left"), "wrong SimpleVQA preload for " + sides);
   }
 }
 
@@ -1810,38 +1445,21 @@ void check_fake(const string& path) {
   check_preload_inputs(path);
   check_sequence(path, false);
   check_learned(path);
-  check_vmaf(path, false);
-
-  scenario("golden48");
-  check_golden48(path);
-
-  for (const string mode : {"bad-clamp", "bad-domain"}) {
-    scenario(mode.c_str());
-
-    Client client(metrics::parse({"psnr,pu21-psnr,pu21-ssim"}, {}, {}, {path}), deadlines);
-    submit_golden48(client);
-
-    const auto failed = wait_result(client);
-    const auto expected = mode == "bad-clamp" ? "invalid PU21 clamp" : "incompatible sample domain";
-    expect(failed.scores.empty() && failed.error.detail.find(expected) != string::npos, "accepted invalid RGB48 response " + failed.error.detail);
-  }
-
-  {
-    scenario("reuse");
-
-    Client client(options);
-    submit_golden48(client);
-    expect(wait_result(client).error.detail.find("FIPC/3.1") != string::npos, "sent RGB48 to old worker");
-  }
 
   {
     scenario("golden");
 
-    Client client(metrics::parse({"psnr,ssim"}, {}, {}, {path}));
+    Client client(options);
     submit(client, 2, true);
+    expect(success(client).scores.at(0).value == 1, "wrong golden score");
+  }
 
-    const auto result = success(client);
-    expect(result.scores.size() == 2 && result.scores[0].unavailable == "requires-22x22" && result.scores[1].perfect, "wrong golden scores");
+  for (const auto* selection : {"missing", "simplevqa"}) {
+    scenario("reuse");
+    Client client(metrics::parse({selection}, {}, {}, {path}));
+    submit(client);
+
+    expect(wait_result(client).error.code == ErrorCode::Selection, "invalid frame selection accepted");
   }
 
   {
@@ -1904,33 +1522,14 @@ void check_fake(const string& path) {
     expect(wait_result(missing).error.code == ErrorCode::Launch, "missing executable");
   }
 
-  {
-    scenario("capability");
-
-    Client client(options);
-    submit(client);
-    expect(success(client).scores.at(0).value == 1, "unknown capability changed the exchange");
-  }
-
   for (const string mode : {
-           "silent",
-           "old",
-           "future",
-           "oversized",
-           "limits",
+           "silent",     "old",        "future",      "oversized", "limits",
 
-           "wrong-id",
-           "wrong-plan",
-           "wrong-index",
-           "nan",
-           "negative",
-           "error-none",
-           "bad-done",
+           "bad-preset", "bad-bounds", "bad-choices", "bad-flags", "bad-option", "duplicate",  "empty",
 
-           "exit",
-           "stall",
-           "inference",
-           "cancel",
+           "wrong-id",   "wrong-plan", "wrong-index", "nan",       "negative",   "error-none", "bad-done",
+
+           "exit",       "stall",      "inference",   "cancel",
        }) {
     scenario(mode == "cancel" ? "stall" : mode.c_str());
 

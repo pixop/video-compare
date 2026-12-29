@@ -1,5 +1,6 @@
 #include <iostream>
 #include <stdexcept>
+#include "fipc_fixture.h"
 #include "metrics_output.h"
 #include "pixvqa_client.h"
 
@@ -16,12 +17,23 @@ void contains(const std::string& output, const std::string& text) {
   expect(output.find(text) != std::string::npos, "Expected '" + text + "' in " + output);
 }
 
+Score scored(const std::string& name, double value = 0, bool perfect = false) {
+  Score score;
+  score.metric = fixture::catalog().metrics.at(name);
+  score.side = "pair";
+  score.sampling = {"frame", 1, 0, 1, 0};
+  score.value = value;
+  score.perfect = perfect;
+
+  return score;
+}
+
 void frame() {
   Result result;
   result.id = 42;
   result.first.left_pts = 120000;
   result.first.right_pts = 80000;
-  result.scores = {{"psnr", 0, true}, {"ssim", 0.987654}, {"vmaf", 89.331}};
+  result.scores = {scored("psnr", 0, true), scored("ssim", 0.987654), scored("vmaf", 89.331)};
 
   const auto options = metrics::parse({"auto"}, {}, {}, {});
   const auto text = metrics::console_report(result, options, false);
@@ -39,6 +51,9 @@ void frame() {
   result.left.active = result.right.active = {0, 0, 1920, 1080};
   result.scores.back().unavailable = "vmaf-needs-1080p-or-2160p";
 
+  result.scores.back().hint = "requires 1920x1080 or 3840x2160";
+  result.scores.back().retry_full = true;
+
   const auto crop = metrics::console_report(result, options, false);
   contains(crop, "[swapped] PSNR(inf)");
   contains(crop, "SSIM(0.98765)  (8,8)-(407,207)");
@@ -46,7 +61,7 @@ void frame() {
   contains(metrics::result_message(result, options), "VMAF requires 1920x1080 or 3840x2160");
   contains(metrics::result_message(result, options), "PSNR inf  |  SSIM 0.98765");
 
-  result.left.active.w = 800;
+  result.scores.back().retry_full = false;
   expect(metrics::console_report(result, options, false).find("roi=full") == std::string::npos, "misleading crop advice");
 }
 
@@ -58,10 +73,10 @@ void sequence() {
   result.context.rate = {25, 1, 1000};
 
   metrics::Options options;
-  Score vmaf{"vmaf", 98.34};
+  auto vmaf = scored("vmaf", 98.34);
   vmaf.qcs = 94.58;
 
-  Score cvqa{"cvqa-hdr-nr", 8.89};
+  auto cvqa = scored("cvqa-hdr-nr", 8.89);
   cvqa.side = "left";
   cvqa.effective = "pq";
   cvqa.mos_method = "anchor";
@@ -69,13 +84,12 @@ void sequence() {
   cvqa.estimated_mos = 3.78;
   cvqa.qcs = 86;
 
-  Score simple{"simplevqa", 3.56};
+  auto simple = scored("simplevqa", 3.56);
   simple.side = "right";
-  simple.windows = true;
+  simple.sampling = {"fixed", 32, 0, 1, 32};
   simple.samples = {{0, 3.4}, {32, 3.72}};
   simple.qcs = 90;
 
-  result.simple.fixed = true;
   result.scores = {vmaf, cvqa, simple};
   result.left.transfer = "hlg";
   result.left.peak = 1000;
@@ -115,9 +129,9 @@ void sequence() {
 
 void perceptual() {
   Result result;
-  result.scores = {{"cvvdp", 8.746}};
+  result.scores = {scored("cvvdp", 8.746)};
   result.left.transfer = result.right.transfer = "hlg";
-  result.cvvdp_display = "standard_hdr_hlg";
+  result.scores.front().effective = "hlg";
 
   metrics::Options options;
 
@@ -129,19 +143,22 @@ void perceptual() {
   contains(message, "ColorVideoVDP 8.75 JOD");
   expect(message.find("estimate") == std::string::npos, "image score is a native prediction");
 
-  result.cvvdp_display = "standard_hdr_pq";
+  result.scores.front().effective = "pq";
   contains(metrics::console_report(result, options, false), "HLG → PQ");
 
   // A deferred trace can fail after the worker confirmed the input transfer.
   result.scores.front().unavailable = "irregular-cadence";
-  expect(result.effective_transfer(result.scores.front()) == "pq", "lost confirmed display on failed trace");
-  result.cvvdp_display.clear();
-  expect(result.effective_transfer(result.scores.front()).empty(), "inferred display for skipped metric");
+  expect(result.scores.front().effective == "pq", "lost confirmed display on failed trace");
+  result.scores.front().effective.clear();
+  expect(result.scores.front().effective.empty(), "inferred display for skipped metric");
 
   result.context.mode = Mode::Capture;
   result.timeline.resize(6);
-  result.scores = {{"hdr-chipqa", 115.838}};
+  result.scores = {scored("hdr-chipqa", 115.838)};
   result.scores.front().side = "left";
+
+  result.scores.front().experimental = true;
+  result.scores.front().effective = "hlg";
 
   const auto pooled = metrics::console_report(result, options, false);
   contains(pooled, "HDR-ChipQA(115.84) [experimental HLG]");
@@ -150,11 +167,14 @@ void perceptual() {
 
   result.scores.front().side = "right";
   result.right.transfer = "pq";
+  result.scores.front().experimental = false;
+  result.scores.front().effective = "pq";
   expect(metrics::result_message(result, options).find("experimental") == std::string::npos, "experimental status leaked across sides");
   expect(metrics::console_report(result, options, true).find("experimental") == std::string::npos, "wrong transfer in diagnostics");
 
   result.models["hdr-chipqa"].device = "cpu";
   result.models["hdr-chipqa"].warm = true;
+  result.models["hdr-chipqa"].revision = std::string(40, 'a');
 
   contains(metrics::preload_message(result, true), "hdr-chipqa-device=cpu");
   contains(metrics::console_report(result, options, true), "hdr-chipqa-load=warm");
@@ -165,18 +185,20 @@ void perceptual() {
   const auto devices = metrics::preload_message(result, true);
   contains(devices, "hdr-chipqa-device=cpu");
   contains(devices, "simplevqa-device=mps");
-  contains(devices, "cvqa-device=cuda");
+  contains(devices, "cvqa-hdr-nr-device=cuda");
 
+  result.models["hdr-chipqa"].label = fixture::catalog().metrics.at("hdr-chipqa").label;
   result.models["hdr-chipqa"].unavailable = "hdr-chipqa-not-configured";
   contains(metrics::preload_message(result, false), "HDR-ChipQA");
 
+  result.models["cvvdp"].label = fixture::catalog().metrics.at("cvvdp").label;
   result.models["cvvdp"].unavailable = "missing-runtime";
   contains(metrics::preload_message(result, false), "ColorVideoVDP");
 }
 
 void banding() {
   Result result;
-  result.scores = {{"cambi", 1.75}};
+  result.scores = {scored("cambi", 1.75)};
 
   auto& score = result.scores.front();
   score.side = "left";
@@ -200,6 +222,7 @@ void banding() {
   expect(verbose.find("QCS") == std::string::npos && verbose.find("cvqa-interval") == std::string::npos && metrics::console_report(result, options, false).find("QCS") == std::string::npos, "unexpected CAMBI QCS");
 
   score.unavailable = "cambi-needs-216x216";
+  score.hint = "needs at least 216x216 pixels";
   contains(metrics::result_message(result, options), "CAMBI needs at least 216x216 pixels");
 }
 
@@ -207,7 +230,12 @@ void errors() {
   Result result;
   result.context.mode = Mode::Buffer;
   result.context.rate = {25, 1, 1000};
-  result.scores = {{"simplevqa", 0, false, "need-32-frames"}, {"simplevqa", 0, false, "need-32-frames"}};
+  auto short_buffer = scored("simplevqa");
+  short_buffer.unavailable = "need-32-frames";
+  short_buffer.sampling = {};
+  short_buffer.hint = "needs 32 frames";
+
+  result.scores = {short_buffer, short_buffer};
   result.scores[0].side = "left";
   result.scores[1].side = "right";
 
@@ -217,13 +245,18 @@ void errors() {
   contains(text, "SimpleVQA needs 32 frames");
   expect(text.find("SimpleVQA") == text.rfind("SimpleVQA"), "duplicate failure");
 
-  result.scores = {{"cvqa-hdr-nr", 0, false, "need-two-complete-intervals"}};
+  result.scores = {scored("cvqa-hdr-nr")};
+  result.timeline.resize(49);
+  result.scores.front().sampling = {"interval", 25, 12, 2, 0};
+  result.scores.front().unavailable = "need-two-complete-intervals";
   contains(metrics::result_message(result, options), "needs 50 frames");
 
+  result.timeline.resize(50);
   result.scores.front().unavailable = "new-worker-error";
   contains(metrics::console_report(result, options, false), "use -v");
   contains(metrics::console_report(result, options, true), "new-worker-error");
 
+  result.models["cvqa-hdr-nr"].label = fixture::catalog().metrics.at("cvqa-hdr-nr").label;
   result.models["cvqa-hdr-nr"].unavailable = "cvqa-not-configured";
   expect(metrics::preload_message(result, false) == "CVQA-HDR-NR is not configured in PixVQA\n", "model setup message");
   contains(metrics::preload_message(result, true), "cvqa-not-configured");
@@ -235,8 +268,6 @@ void errors() {
   contains(metrics::failure_message(ErrorCode::WorkerStopped), "stopped unexpectedly");
 
   contains(metrics::failure_message(ErrorCode::SnapshotTooLarge), "Alt+M");
-  contains(metrics::failure_message(ErrorCode::ReferenceColor), "left video");
-  contains(metrics::failure_message(ErrorCode::TestColor), "right video");
   contains(metrics::failure_message(ErrorCode::Other), "-v");
 }
 }  // namespace

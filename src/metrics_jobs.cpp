@@ -145,7 +145,7 @@ void Jobs::report_failure(const pixvqa_ipc::Error& error) {
     std::cerr << "PixVQA: " << error.detail << std::endl;
   }
 
-  report_problem(failure_message(error.code));
+  report_problem(error.code == pixvqa_ipc::ErrorCode::Selection ? error.detail : failure_message(error.code));
 }
 
 void Jobs::start_client(const AVFrame* left, const AVFrame* right) {
@@ -192,28 +192,24 @@ void Jobs::measure_frame(const AVFrame* left, const AVFrame* right, int64_t dura
 
   const pixvqa_ipc::PairView pair{left, right, position ? position->pts : clock->pts, position ? position->duration : duration_us, position ? position->shift : 0};
 
-  if (options.requires_sequence()) {
-    report_problem("Use Ctrl+M for the buffer or Alt+M for a timed capture");
-  } else {
-    pixvqa_ipc::FrameContext ctx;
-    ctx.duration_us = pair.duration;
+  pixvqa_ipc::FrameContext ctx;
+  ctx.duration_us = pair.duration;
 
-    if (position) {
-      ctx.rate = position->rate;
-    }
+  if (position) {
+    ctx.rate = position->rate;
+  }
 
-    if (prepare(left, right, ctx)) {
-      pixvqa_ipc::Error error;
+  if (prepare(left, right, ctx)) {
+    pixvqa_ipc::Error error;
 
-      if (client_->submit(pair, ctx, error)) {
-        pending_ = true;
-        context_ = ctx;
+    if (client_->submit(pair, ctx, error)) {
+      pending_ = true;
+      context_ = ctx;
 
-        last_status_.clear();
-        progress();
-      } else {
-        report_failure(error);
-      }
+      last_status_.clear();
+      progress();
+    } else {
+      report_failure(error);
     }
   }
 
@@ -245,11 +241,6 @@ bool Jobs::prepare(const AVFrame* left, const AVFrame* right, pixvqa_ipc::FrameC
       FrameMetadata::get_original_height(right, right->height),
       {requested.x, requested.y, requested.w, requested.h});
 
-  if (roi.empty() && !(ctx.mode == Mode::Frame ? options.frame_nr() : options.sequence_nr())) {
-    report_problem("The pictures do not overlap");
-    return false;
-  }
-
   if (!client_) {
     start_client(left, right);
   }
@@ -258,7 +249,7 @@ bool Jobs::prepare(const AVFrame* left, const AVFrame* right, pixvqa_ipc::FrameC
     return false;
   }
 
-  ctx.region = {roi.x, roi.y, roi.width, roi.height};
+  ctx.region = roi.empty() ? SDL_Rect{} : SDL_Rect{roi.x, roi.y, roi.width, roi.height};
   ctx.right_index = right_index_;
   ctx.swapped = display_.get_swap_left_right();
   ctx.fit = config_.conversion_fit;

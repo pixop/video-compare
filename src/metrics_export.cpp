@@ -1,5 +1,7 @@
 #include "metrics_export.h"
 
+#include <set>
+
 #include <SDL3/SDL_stdinc.h>
 #include <algorithm>
 #include <array>
@@ -191,6 +193,7 @@ string csv_cell(const string& text) {
 
 // Fixed columns for the timeline, sample and summary tables. Infrequent
 // metadata goes into field/data rows, once per job rather than per sample.
+// clang-format off
 const char* const columns[] = {
     "metric",
     "side",
@@ -215,7 +218,11 @@ const char* const columns[] = {
 
     "samples",
     "excluded",
-    "spatial_samples",
+    "label",
+    "unit",
+    "lower_is_better",
+    "input",
+    "experimental",
 
     "minimum_status",
     "minimum",
@@ -238,16 +245,17 @@ const char* const columns[] = {
     "mos_version",
     "mos_reason",
 };
+// clang-format on
 
 class Report {
  public:
   Report(ReportFile* json, ReportFile* csv, const Result& result, const string& id, const std::atomic<bool>& skip) : json_(json), csv_(csv), skip_(skip) {
     if (json_) {
-      json_->write("{\"schema_version\":1");
+      json_->write("{\"schema_version\":2");
     }
 
     if (csv_) {
-      prefix_ = "1," + csv_cell(id) + "," + to_string(result.id) + "," + mode_name(result.context.mode) + "," + result.status() + ",";
+      prefix_ = "2," + csv_cell(id) + "," + to_string(result.id) + "," + mode_name(result.context.mode) + "," + result.status() + ",";
       string header = "schema_version,export_id,job_id,mode,job_status,record";
 
       for (const auto* key : columns) {
@@ -385,20 +393,40 @@ Fields input(const string& file, const string& source, const Dimensions& size, c
   };
 }
 
-Fields model(const ModelInfo& m, const string& metric) {
-  return {
-      {"device", m.device},
-      {"fallback", m.fallback},
-      {"warm", m.warm},
+Fields model(const ModelInfo& m) {
+  Fields fields{{"device", m.device}};
 
-      {"revision", m.revision},
-      {"checkpoint_sha256", m.checkpoint},
-      {string(fipc::model_asset(metric)) + "_sha256", m.profile},
+  if (!m.revision.empty()) {
+    fields.insert(
+        fields.end(),
+        {
+            {"fallback", m.fallback},
+            {"warm", m.warm},
+            {"revision", m.revision},
+            {"peak_rss_bytes", m.rss},
+            {"peak_allocated_bytes", m.allocated},
+            {"peak_reserved_bytes", m.reserved},
+        });
+  }
 
-      {"peak_rss_bytes", m.rss},
-      {"peak_allocated_bytes", m.allocated},
-      {"peak_reserved_bytes", m.reserved},
-  };
+  for (const auto& property : m.properties) {
+    auto key = property.name;
+    std::replace(key.begin(), key.end(), '-', '_');
+
+    const auto& value = property.value;
+
+    if (property.type == "uint") {
+      fields.emplace_back(key, fipc::number(value, UINT64_MAX));
+    } else if (property.type == "real") {
+      fields.emplace_back(key, fipc::real(value));
+    } else if (property.type == "bool") {
+      fields.emplace_back(key, value == "yes");
+    } else {
+      fields.emplace_back(key, value);
+    }
+  }
+
+  return fields;
 }
 
 void metadata(Report& out, const Result& r, const Options& o, const string& id, const string& left, const string& right) {
@@ -407,13 +435,8 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
   const auto& roi = ctx.region;
 
   const bool sequence = ctx.mode != Mode::Frame;
-  const auto selected = o.expand(r.left.hdr() || r.right.hdr(), sequence);
-  const bool paired = !std::all_of(selected.begin(), selected.end(), is_no_reference);
-  const bool cvqa = std::find(selected.begin(), selected.end(), "cvqa-hdr-nr") != selected.end();
-
-  const auto step = sequence && cvqa ? rate.interval(o.cvqa_interval) : 0;
+  const bool paired = std::any_of(r.scores.begin(), r.scores.end(), [](const Score& score) { return score.paired(); });
   const size_t count = r.timeline.size();
-  const auto simple_step = r.simple.step;
 
   const string rendition = "right-" + to_string(ctx.right_index + 1);
   const string a = ctx.swapped ? rendition : "left", b = ctx.swapped ? "left" : rendition;
@@ -460,36 +483,19 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
           {"roi_y", paired ? Value(roi.y) : Value{}},
           {"roi_width", paired ? Value(roi.w) : Value{}},
           {"roi_height", paired ? Value(roi.h) : Value{}},
-
-          {"cvqa_step", step ? Value(step) : Value{}},
-          {"cvqa_spacing_s", step ? Value(rate.seconds(step)) : Value{}},
-          {"cvqa_intervals", step ? Value(count / step) : Value{}},
-          {"cvqa_tail_frames", step ? Value(count % step) : Value{}},
-
-          {"simplevqa_sampling", optional(r.simple_sampling)},
-          {"simplevqa_step", simple_step ? Value(simple_step) : Value{}},
-          {"simplevqa_window", simple_step ? Value(fipc::simple_window) : Value{}},
-          {"simplevqa_spacing_s", simple_step && rate.num ? Value(rate.seconds(simple_step)) : Value{}},
-          {"simplevqa_intervals", simple_step ? Value(count / simple_step) : Value{}},
-          {"simplevqa_tail_frames", simple_step ? Value(count % simple_step) : Value{}},
       });
 
   out.metadata(
       "options",
       {
           {"selection", fipc::join(o.selections)},
-          {"metrics", fipc::join(selected)},
+          {"metrics", fipc::join(r.selected)},
           {"builtin_frame", o.builtin},
 
           {"device", o.device},
           {"threads", o.threads},
           {"preload", o.preload},
           {"duration_s", o.duration},
-
-          {"vmaf_distance", o.vmaf_distance},
-          {"cvvdp_display", o.cvvdp_display},
-          {"cvqa_interval_s", o.cvqa_interval},
-          {"simplevqa_step", o.simple_step.empty() ? "auto" : o.simple_step},
 
           {"qcs", o.qcs},
           {"qcs_enabled", r.qcs_enabled},
@@ -508,6 +514,14 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
 
   out.metadata("worker", {{"protocol", optional(r.protocol)}, {"version", optional(r.version)}, {"build", optional(r.build)}});
 
+  Fields settings;
+
+  for (const auto& entry : r.settings) {
+    settings.emplace_back(entry.first, entry.second);
+  }
+
+  out.metadata("settings", settings);
+
   out.begin("inputs", false);
   out.metadata("left", input(left, a, r.left_source, r.left, r.left_key), "input");
   out.metadata("right", input(right, b, r.right_source, r.right, r.right_key), "input");
@@ -515,80 +529,34 @@ void metadata(Report& out, const Result& r, const Options& o, const string& id, 
 
   out.begin("models", false);
 
-  if (!r.cambi.version.empty()) {
-    const auto& m = r.cambi;
-    out.metadata(
-        "cambi",
-        {
-            {"device", "cpu"},
-            {"libvmaf", m.version},
-            {"commit", m.commit},
-            {"zimg", m.zimg},
-            {"depth", m.depth},
-            {"range", "limited"},
-            {"lower_is_better", fipc::contract("cambi").lower_is_better()},
-        },
-        "model");
-  }
-
-  const auto& v = r.vmaf;
-
-  if (!v.model.empty()) {
-    out.metadata(
-        "vmaf",
-        {
-            {"id", v.model},
-            {"sha256", v.sha256},
-            {"device", "cpu"},
-            {"libvmaf", v.version},
-            {"commit", v.commit},
-            {"zimg", v.zimg},
-            {"depth", v.depth},
-            {"chroma", "420"},
-            {"color_ref", v.color_ref},
-            {"color_dist", v.color_dist},
-            {"hlg_to_pq_ref", r.left.transfer == "hlg"},
-            {"hlg_to_pq_dist", r.right.transfer == "hlg"},
-        },
-        "model");
-  }
-
   for (const auto& entry : r.models) {
-    const auto& metric = entry.first;
-    const auto& m = entry.second;
+    out.metadata(entry.first, model(entry.second), "model");
+  }
 
-    if (metric == "cvvdp") {
-      const bool pq = fipc::cvvdp_renders_pq(r.cvvdp_display);
+  out.end(false);
+  out.begin("sampling", false);
 
-      out.metadata(
-          metric,
-          {
-              {"display", r.cvvdp_display},
-              {"revision", m.revision},
-              {"device", m.device},
-              {"warm", m.warm},
-              {"fallback", m.fallback},
-              {"hlg_to_pq_ref", pq && r.left.transfer == "hlg"},
-              {"hlg_to_pq_dist", pq && r.right.transfer == "hlg"},
-          },
-          "model");
-    } else if (metric == "hdr-chipqa") {
-      const bool hlg = std::any_of(r.scores.begin(), r.scores.end(), [&](const Score& score) { return score.name == metric && r.experimental(score); });
+  std::set<string> reported;
+  for (const auto& score : r.scores) {
+    const auto& s = score.sampling;
 
-      out.metadata(
-          metric,
-          {
-              {"revision", m.revision},
-              {"device", m.device},
-              {"svr_sha256", m.checkpoint},
-              {"scaler_sha256", m.profile},
-              {"warm", m.warm},
-              {"experimental_hlg", hlg},
-          },
-          "model");
-    } else {
-      out.metadata(metric, model(m, metric), "model");
+    if (!sequence || !s.step || !reported.insert(score.metric.name).second) {
+      continue;
     }
+
+    out.metadata(
+        score.metric.name,
+        {
+            {"strategy", s.strategy},
+            {"step", s.step},
+            {"offset", s.offset},
+            {"minimum", s.minimum},
+            {"window", s.window ? Value(s.window) : Value{}},
+            {"spacing_s", rate.num ? Value(rate.seconds(s.step)) : Value{}},
+            {"intervals", count / s.step},
+            {"tail_frames", count % s.step},
+        },
+        "sampling");
   }
 
   out.end(false);
@@ -600,9 +568,8 @@ const char* value_status(bool perfect, const string& reason) {
 
 Fields summary(const Result& r, const Options& o, const Score& s) {
   const bool sequence = r.context.mode != Mode::Frame;
-  const auto layout = fipc::contract(s.name).reply;
   const bool valid = s.unavailable.empty();
-  const bool pooled_only = s.pooled_only();
+  const bool pooled_only = sequence && s.pooled_only();
 
   const bool trace = sequence && !pooled_only;
   const bool minimum = trace && !s.samples.empty();
@@ -613,21 +580,22 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
   const auto qcs_status = !applicable ? "not-applicable" : !o.qcs ? "disabled" : qcs ? "ok" : "unavailable";
   const auto qcs_reason = !applicable || !o.qcs || qcs ? Value{} : optional(s.qcs_unavailable.empty() ? s.unavailable : s.qcs_unavailable);
 
-  const auto range = o.ranges.find(s.name);
-  const auto bounds = range == o.ranges.end() ? fipc::default_bounds(s.name) : range->second;
-
-  const auto loaded = r.models.find(s.name);
-  const auto& device = loaded == r.models.end() ? r.device : loaded->second.device;
-  const bool evaluated = valid || !s.samples.empty() || s.excluded || !s.qcs_unavailable.empty() || s.spatial_samples;
+  const auto loaded = r.models.find(s.metric.name);
+  const auto device = loaded == r.models.end() ? "cpu" : loaded->second.device;
 
   return {
-      {"metric", s.name},
-      {"side", s.side.empty() ? "pair" : s.side},
+      {"metric", s.metric.name},
+      {"side", s.side},
+      {"label", s.metric.label},
+      {"unit", optional(s.metric.unit)},
+      {"lower_is_better", s.metric.has("lower")},
+      {"input", optional(s.input)},
+      {"experimental", s.experimental},
       {"kind", s.kind(r.context.mode)},
       {"status", value_status(s.perfect, s.unavailable)},
       {"reason", optional(s.unavailable)},
       {"value", valid && !s.perfect ? Value(s.value) : Value{}},
-      {"raw", valid && layout == fipc::MetricContract::Calibrated ? Value(s.raw) : Value{}},
+      {"raw", valid && s.metric.has("raw") ? Value(s.raw) : Value{}},
 
       {"estimated_mos", !s.mos_method.empty() ? Value(s.estimated_mos) : Value{}},
       {"mos_height", s.mos_height ? Value(s.mos_height) : Value{}},
@@ -635,12 +603,11 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
       {"mos_version", optional(s.mos_version)},
       {"mos_reason", optional(s.mos_unavailable)},
 
-      {"device", evaluated ? optional(device) : Value{}},
-      {"effective_transfer", optional(r.effective_transfer(s))},
-      {"pooling", sequence ? Value(s.pooling()) : Value{}},
+      {"device", s.sampling.step ? optional(device) : Value{}},
+      {"effective_transfer", optional(s.effective)},
+      {"pooling", sequence ? Value(s.metric.pooling) : Value{}},
       {"samples", pooled_only ? Value{} : Value(s.samples.size())},
       {"excluded", pooled_only ? Value{} : Value(s.excluded)},
-      {"spatial_samples", layout == fipc::MetricContract::Windowed && evaluated ? Value(s.spatial_samples) : Value{}},
 
       {"minimum_status",
        !trace              ? "not-applicable"
@@ -654,8 +621,8 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
       {"qcs_status", qcs_status},
       {"qcs_reason", qcs_reason},
       {"qcs", qcs ? Value(s.qcs) : Value{}},
-      {"qcs_lower", applicable ? Value(bounds.first) : Value{}},
-      {"qcs_upper", applicable ? Value(bounds.second) : Value{}},
+      {"qcs_lower", applicable ? Value(s.bounds.first) : Value{}},
+      {"qcs_upper", applicable ? Value(s.bounds.second) : Value{}},
       {"clamp", optional(s.clamp)},
   };
 }
@@ -663,8 +630,8 @@ Fields summary(const Result& r, const Options& o, const Score& s) {
 void samples(Report& out, const Result& r, const Score& s) {
   // Retain original indices for sparse midpoints, failed estimates and
   // delayed motion scores. Failures do not count as numerical samples.
-  const bool calibrated = fipc::contract(s.name).reply == fipc::MetricContract::Calibrated;
-  const auto transfer = optional(r.effective_transfer(s));
+  const bool raw = s.metric.has("raw");
+  const auto transfer = optional(s.effective);
   auto good = s.samples.begin();
   auto bad = s.failures.begin();
 
@@ -678,13 +645,13 @@ void samples(Report& out, const Result& r, const Score& s) {
     row.insert(
         row.end(),
         {
-            {"metric", s.name},
-            {"side", s.side.empty() ? "pair" : s.side},
+            {"metric", s.metric.name},
+            {"side", s.side},
             {"kind", s.kind(r.context.mode)},
             {"status", value_status(valid && good->perfect, reason)},
             {"reason", optional(reason)},
             {"value", valid && !good->perfect ? Value(good->value) : Value{}},
-            {"raw", valid && calibrated ? Value(good->raw) : Value{}},
+            {"raw", valid && raw ? Value(good->raw) : Value{}},
             {"effective_transfer", transfer},
         });
 

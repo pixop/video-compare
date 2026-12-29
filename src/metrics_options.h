@@ -5,14 +5,17 @@
 #include <utility>
 #include <vector>
 
+namespace fipc {
+struct Catalog;
+}
+
 namespace metrics {
 
 enum class Region { Auto, Visible, Full };
 enum class Sides { Both, Left, Right };
 enum class Export { Off, Csv, Json, Both };
 
-std::string help();
-bool is_no_reference(const std::string& metric);
+std::string help(const fipc::Catalog* catalog = nullptr);
 
 // Check automatic options before merging them with trusted command-line arguments.
 void validate_auto_profile(const std::vector<std::string>& options, const std::string& path);
@@ -31,10 +34,7 @@ struct Options {
   Sides nr_sides{Sides::Both};
   double duration{10.0};
 
-  double cvqa_interval{1.0};
-  std::string cvvdp_display{"auto"};
-  std::string vmaf_distance{"auto"};
-  std::string simple_step;  // Empty selects 32 on capable workers, native on legacy workers.
+  std::map<std::string, std::string> settings;  // Options advertised by the worker.
 
   bool qcs{true};
   Export export_format{Export::Off};
@@ -43,10 +43,8 @@ struct Options {
   bool external() const { return !selections.empty(); }
 
   const char* nr_sides_name() const;
-  bool requires_sequence() const;
-  bool frame_nr() const;
-  bool sequence_nr() const;
-  std::vector<std::string> expand(bool hdr, bool sequence) const;
+  void validate(const fipc::Catalog& catalog) const;
+  std::vector<std::string> expand(const fipc::Catalog& catalog, bool hdr, bool sequence) const;
 };
 
 // Each vector preserves the order of occurrences after options-file expansion.

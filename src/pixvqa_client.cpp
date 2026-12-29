@@ -5,7 +5,8 @@
 #include <array>
 #include <deque>
 #include <functional>
-#include <map>
+#include <future>
+#include <set>
 #include <utility>
 extern "C" {
 #include <libavutil/avutil.h>
@@ -14,21 +15,16 @@ extern "C" {
 #include "frame_metadata.h"
 #include "metrics_export.h"
 #include "pixvqa/fipc.hpp"
-#include "pixvqa/metric_inputs.hpp"
 #include "pixvqa_process.h"
 #include "pixvqa_reply.h"
 
 namespace pixvqa_ipc {
 namespace {
-using fipc::MetricContract;
+using fipc::contains;
 using fipc::Record;
 using fipc::require;
 using std::to_string;
 using Clock = Process::Clock;
-const std::string cvqa = "cvqa-hdr-nr";
-const std::string simple = "simplevqa";
-const std::string cambi = "cambi";
-const std::string cvvdp = "cvvdp";
 
 struct FrameDeleter {
   void operator()(AVFrame* frame) const { av_frame_free(&frame); }
@@ -51,10 +47,6 @@ uint64_t span(const Timing& first, const Timing& last) {
   require(last.pts >= first.pts && elapsed <= UINT64_MAX - last.duration, "invalid comparison span");
 
   return elapsed + last.duration;
-}
-
-bool contains(const std::vector<std::string>& values, const std::string& value) {
-  return std::find(values.begin(), values.end(), value) != values.end();
 }
 
 bool valid(const AVFrame* frame, const SDL_Rect& roi) {
@@ -80,10 +72,73 @@ std::string pts(const AVFrame& frame) {
   return frame.pts == AV_NOPTS_VALUE ? "unknown" : to_string(frame.pts);
 }
 
-void require_capability(bool available, const char* message) {
-  if (!available) {
-    throw WorkerError(ErrorCode::IncompatibleWorker, std::string("FIPC/3: ") + message);
+struct Worker {
+  fipc::Catalog catalog;
+  std::string description, version, build;
+  std::vector<std::string> formats, modes;
+  uint64_t max_side, max_pixels, max_bytes, max_frames;
+};
+
+Worker discover(Process& pipe, const std::string& path, Clock::time_point deadline) {
+  Worker worker{};
+  const auto greeting = pipe.line(deadline);
+
+  try {
+    const auto hello = fipc::parse(greeting);
+    require(hello.op == "READY" && hello.get("minor") == fipc::minor_version, "need " + fipc::protocol());
+    hello.check("READY", {"minor", "version", "build", "formats", "modes", "max-side", "max-bytes", "max-pixels", "max-frames"});
+
+    worker.version = hello.get("version");
+    worker.build = hello.get("build");
+    worker.formats = fipc::list(hello.get("formats"));
+    worker.modes = fipc::list(hello.get("modes"));
+    worker.max_side = hello.integer("max-side", fipc::max_dimension);
+    worker.max_bytes = hello.integer("max-bytes", fipc::max_frame_bytes);
+    worker.max_pixels = hello.integer("max-pixels", fipc::max_pixels);
+    worker.max_frames = hello.integer("max-frames", fipc::max_frames);
+
+    require(worker.max_side && worker.max_bytes && worker.max_pixels && worker.max_frames, "invalid worker limits");
+
+    pipe.send(fipc::encode("DESCRIBE"), deadline);
+    while (worker.catalog.add(fipc::parse(pipe.line(deadline)))) {
+    }
+
+    worker.description = path + " " + worker.version + " (" + worker.build + "), " + fipc::protocol() + ", " + to_string(worker.catalog.metrics.size()) + " metrics";
+  } catch (const WorkerError&) {
+    throw;
+  } catch (const std::runtime_error& e) {
+    throw WorkerError(ErrorCode::IncompatibleWorker, e.what());
   }
+
+  return worker;
+}
+
+// The worker requests independent pixels by side only. All rectangles are
+// computed here from the immutable, locally validated comparison geometry.
+struct Plan {
+  explicit Plan(const Result& result) : id(to_string(result.id)), sequence(result.context.mode != Mode::Frame) {}
+
+  const std::string id;
+  const bool sequence;
+  bool partial{false}, inference{false};
+
+  fipc::Rect paired, left, right;
+  std::string next;
+
+  // A trace leaves this list when its summary arrives.
+  std::vector<Score*> pending;
+
+  void request(const Record& reply) {
+    next = reply.get("next");
+
+    require(next == "none" || next == "left" || next == "right" || next == "both", "invalid pixel request");
+    require((next != "left" && next != "both") || !left.empty(), "unrequested left input");
+    require((next != "right" && next != "both") || !right.empty(), "unrequested right input");
+  }
+};
+
+bool matches(const Record& reply, const Score& score) {
+  return reply.get("metric") == score.metric.name && reply.get("side") == score.side;
 }
 
 class Session {
@@ -97,39 +152,33 @@ class Session {
 
     if (!pipe_.running()) {
       const auto path = pipe_.open(options_.executable, options_.worker_diagnostics);
-      const auto greeting = pipe_.line(Clock::now() + timeouts_.startup);
+      worker_ = discover(pipe_, path, Clock::now() + timeouts_.startup);
 
       try {
-        read_capabilities(path, greeting);
-      } catch (const std::runtime_error& e) {
-        throw WorkerError(ErrorCode::IncompatibleWorker, e.what());
+        options_.validate(worker_.catalog);
+      } catch (const std::logic_error& e) {
+        throw WorkerError(ErrorCode::Selection, e.what());
       }
     }
 
-    result.worker = worker_;
-    result.protocol = protocol_;
-    result.version = version_;
-    result.build = build_;
+    result.worker = worker_.description;
+    result.protocol = fipc::protocol();
+    result.version = worker_.version;
+    result.build = worker_.build;
   }
 
   void preload(Result& result, const PreloadInputs& inputs) {
-    const auto selected = options_.expand(inputs.left.hdr() || inputs.right.hdr(), true);
+    const auto selected = options_.expand(worker_.catalog, inputs.left.hdr() || inputs.right.hdr(), true);
 
-    for (const auto& contract : fipc::metric_contracts()) {
-      const auto& preload = contract.preload;
-      const std::string metric = contract.name;
+    for (const auto& name : selected) {
+      const auto& metric = worker_.catalog.metrics.at(name);
 
-      if (!preload.minor || minor_ < preload.minor || !contains(selected, metric) || !contains(advertised_, metric)) {
+      if (!metric.preload()) {
         continue;
       }
 
-      if (preload.capability && !contains(modes_, preload.capability)) {
-        continue;
-      }
-
-      if (contract.independent()) {
-        const auto eligible = [&](const fipc::Picture& p) { return !p.rgb_depth || (fipc::nr_error(p, p.rgb_depth, {}).empty() && contract.side_error(p).empty()); };
-
+      if (metric.independent()) {
+        const auto eligible = [&](const fipc::Picture& p) { return !p.rgb_depth || (!p.nr.empty() && metric.has(p.hdr() ? "hdr" : "sdr")); };
         const bool left = options_.nr_sides != metrics::Sides::Right && eligible(inputs.left);
         const bool right = options_.nr_sides != metrics::Sides::Left && eligible(inputs.right);
 
@@ -144,16 +193,13 @@ class Session {
 
       stage_ = Stage::Loading;
 
-      std::vector<fipc::Field> fields{
+      const std::vector<fipc::Field> fields{
           {"id", "0"},
-          {"metric", metric},
-          {"device", preload.device ? preload.device : options_.device},
+          {"metric", name},
+          {"device", metric.model == "cpu" ? "cpu" : options_.device},
           {"threads", to_string(options_.threads)},
+          {"nr-sides", metric.independent() ? options_.nr_sides_name() : "none"},
       };
-
-      if (preload.per_side) {
-        fields.emplace_back("nr-sides", options_.nr_sides_name());
-      }
 
       pipe_.send(fipc::encode("PRELOAD", fields), Clock::now() + timeouts_.transfer);
 
@@ -161,11 +207,13 @@ class Session {
 
       if (reply.op == "SKIP") {
         reply.check("SKIP", {"id", "metric", "reason"});
-        require(reply.get("metric") == metric && reply.get("reason") != "none", "invalid preload failure");
+        require(reply.get("metric") == name && reply.get("reason") != "none", "invalid preload failure");
 
-        result.models[metric].unavailable = reply.get("reason");
+        auto& model = result.models[name];
+        model.label = metric.label;
+        model.unavailable = reply.get("reason");
       } else {
-        loaded(reply, result, metric);
+        result.models.emplace(name, response::model(reply, metric, options_.device));
       }
     }
   }
@@ -181,7 +229,7 @@ class Session {
 
     // CANCEL is legal after ACCEPT or an ACK, never inside a pixel block.
     for (uint64_t index = 0; !pipe_.cancelling(); ++index) {
-      if (index >= max_frames_) {
+      if (index >= worker_.max_frames) {
         throw WorkerError(ErrorCode::FrameLimit, "FIPC/3: worker frame limit reached");
       }
 
@@ -212,27 +260,16 @@ class Session {
     } else {
       pipe_.send(fipc::encode("END", {{"id", id}, {"count", frames}}), finish);
 
-      for (const auto& metric : plan.native) {
-        if (fipc::deferred(metric)) {
-          read_trace(metric, {}, 1, plan, result);
-        }
-      }
-
+      // Deferred scores may be interleaved by metric or side. A trace
+      // must be complete before its summary can close it.
       if (plan.sequence) {
-        for (auto& score : result.scores) {
-          if (!score.unavailable.empty()) {
-            continue;  // Skipped before ACCEPT.
-          }
-
-          if (score.windows) {
-            score.spatial_samples = read_trace(score.name, score.side, result.simple.step, plan, result);
-          }
-
-          const auto reply = read(id, Clock::now() + timeouts_.inference);
-          response::summary(reply, score, result, plan.schedule, options_);
-
-          if (!score.unavailable.empty()) {
-            plan.partial = true;
+        while (!plan.pending.empty()) {
+          receive(read(id, Clock::now() + timeouts_.inference), result.timeline.size(), true, plan, result);
+        }
+      } else {
+        for (const auto* score : plan.pending) {
+          if (score->metric.delivery == "deferred") {
+            receive(read(id, Clock::now() + timeouts_.inference), 1, true, plan, result);
           }
         }
       }
@@ -245,177 +282,61 @@ class Session {
   void invalidate() { pipe_.close(false); }
 
  private:
-  void read_capabilities(const std::string& path, const std::string& greeting) {
-    const auto hello = fipc::parse(greeting);
-    const std::initializer_list<const char*> extra = {"max-pixels", "alignment48", "min48-psnr", "min48-ssim", "min48-msssim"};
-
-    minor_ = hello.integer("minor");
-
-    require(minor_ <= 4, "unsupported worker version, expected FIPC/3.0 through 3.4");
-
-    extended_ = minor_ >= 1;
-    sequences_ = minor_ >= 3;
-    deferred_ = minor_ >= 4;
-
-    hello.check(
-        "READY",
-        {"minor", "version", "build", "formats", "modes", "max-side", "max-bytes", "max-frames", "devices", "metrics", "models", "loaded", "qcs", "transfer", "alignment", "min-psnr", "min-ssim", "min-msssim"},
-        extended_ ? extra : std::initializer_list<const char*>{});
-
-    const auto formats = fipc::list(hello.get("formats"));
-    transfers_ = fipc::list(hello.get("transfer"));
-
-    require(contains(formats, "rgb24") && contains(fipc::list(hello.get("modes")), "frame") && contains(transfers_, "sdr") && contains(fipc::list(hello.get("devices")), "cpu"), "worker lacks the SDR frame profile");
-
-    max_side_ = hello.integer("max-side");
-    max_bytes_ = hello.integer("max-bytes");
-    max_pixels_ = extended_ ? hello.integer("max-pixels") : max_bytes_ / 3;
-    require(max_side_ && max_bytes_ && max_pixels_ && hello.integer("max-frames") && hello.integer("alignment") == 2, "invalid worker limits");
-
-    if (extended_) {
-      require(contains(formats, "rgb48le") && hello.integer("alignment48") == 1, "invalid RGB48 profile");
-    }
-
-    advertised_ = fipc::list(hello.get("metrics"));
-    modes_ = fipc::list(hello.get("modes"));
-    qcs_ = sequences_ ? fipc::list(hello.get("qcs")) : std::vector<std::string>{};
-    max_frames_ = hello.integer("max-frames");
-
-    for (const auto* name : {"psnr", "ssim", "msssim"}) {
-      const auto min = hello.integer(std::string("min-") + name, max_side_);
-      require(min > 0, "invalid minimum dimensions");
-
-      min_side_[name] = min;
-
-      if (extended_) {
-        const auto min48 = hello.integer(std::string("min48-") + name, max_side_);
-        require(min48 > 0, "invalid RGB48 minimum dimensions");
-
-        min_side48_[name] = min48;
-      }
-    }
-
-    protocol_ = "FIPC/3." + to_string(minor_);
-    version_ = hello.get("version");
-    build_ = hello.get("build");
-    worker_ =
-        path + " " + hello.get("version") + " (" + hello.get("build") + "), formats=" + hello.get("formats") + ", metrics=" + hello.get("metrics") + ", native-devices=" + hello.get("devices") + ", configured-models=" + hello.get("models");
-  }
-
-  struct Plan {
-    explicit Plan(const Result& result) : id(to_string(result.id)), sequence(result.context.mode != Mode::Frame) {
-      const auto& r = result.context.region;
-      roi = {r.x, r.y, r.w, r.h};
-    }
-
-    const std::string id;
-    const bool sequence;
-    fipc::Rect roi, left, right;
-
-    bool partial{false}, deferred{false}, trace_simple{false};
-    bool loads_model{false}, inference{false};
-
-    fipc::Schedule schedule;
-    std::vector<std::string> native;
-
-    struct SideMetric {
-      const MetricContract* metric;
-      std::vector<std::string> sides;
-    };
-
-    std::vector<SideMetric> independent;
-
-    SideMetric* request(const std::string& name) {
-      for (auto& entry : independent) {
-        if (entry.metric->name == name) {
-          return &entry;
-        }
-      }
-
-      return nullptr;
-    }
-
-    bool active(const std::string& name) {
-      const auto* entry = request(name);
-      return entry && !entry->sides.empty();
-    }
-
-    // Built once at ACCEPT. A side can have both frame and midpoint scores.
-    struct Expected {
-      std::string name, side;
-      bool sampled{false}, pending{false};
-    };
-
-    std::vector<Expected> immediate;
-    bool every_left{false}, every_right{false};
-
-    static std::string side_list(const std::vector<std::string>& sides) { return sides.empty() ? "none" : sides.size() == 2 ? "both" : sides.front(); }
-  };
-
   bool begin(Result& result, const AVFrame& left, uint64_t count, Plan& plan) {
     const auto& ctx = result.context;
     const auto& a = result.left;
     const auto& b = result.right;
 
     const bool wide = left.format == AV_PIX_FMT_RGB48LE;
-    const auto roi = plan.roi;
+    const auto format = wide ? "rgb48le" : "rgb24";
+    const auto mode = !plan.sequence ? "frame" : ctx.mode == Mode::Buffer ? "buffer" : "capture";
+    const fipc::Rect roi{ctx.region.x, ctx.region.y, ctx.region.w, ctx.region.h};
 
-    const bool sequence = plan.sequence;
-    const auto mode = !sequence ? "frame" : ctx.mode == Mode::Buffer ? "buffer" : "capture";
+    if (!contains(worker_.modes, mode) || !contains(worker_.formats, format)) {
+      throw WorkerError(ErrorCode::IncompatibleWorker, "PixVQA does not support this mode or pixel format");
+    }
 
-    require_capability(!sequence || (sequences_ && contains(modes_, mode)), "sequence metrics require a PixVQA worker with FIPC/3.3");
-
-    if (count > max_frames_) {
+    if (count > worker_.max_frames) {
       throw WorkerError(ErrorCode::FrameLimit, "FIPC/3: buffer exceeds worker frame limit");
     }
 
-    using Sides = std::vector<std::string>;
-    const auto sides = options_.nr_sides == metrics::Sides::Both ? Sides{"left", "right"} : Sides{options_.nr_sides_name()};
-    std::vector<std::string> selection;
+    result.selected = options_.expand(worker_.catalog, a.hdr() || b.hdr(), plan.sequence);
 
-    for (const auto& name : options_.expand(a.hdr() || b.hdr(), sequence)) {
-      const auto& metric = fipc::contract(name);
-      const bool distance = name == "vmaf" && options_.vmaf_distance != "auto";
+    if (result.selected.empty()) {
+      throw WorkerError(ErrorCode::Selection, "Use Ctrl+M for the buffer or Alt+M for a timed capture");
+    }
 
-      // Extension fields are only legal for a worker advertising the metric.
-      if ((distance && !contains(modes_, "vmaf-distance")) || !contains(advertised_, name)) {
+    bool independent = false;
+
+    for (const auto& name : result.selected) {
+      const auto& metric = worker_.catalog.metrics.at(name);
+      const auto range = options_.ranges.find(name);
+
+      const auto add = [&](const std::string& side) {
         result.scores.emplace_back();
-        auto& skipped = result.scores.back();
-        skipped.name = name;
-        skipped.unavailable = (name == cambi || name == "vmaf") && deferred_ && !contains(advertised_, "vmaf") ? "libvmaf-unavailable" : "update-pixvqa";
-        continue;
+        auto& score = result.scores.back();
+
+        score.metric = metric;
+        score.side = side;
+        score.bounds = range == options_.ranges.end() ? metric.qcs : range->second;
+      };
+
+      if (metric.independent()) {
+        independent = true;
+
+        if (options_.nr_sides != metrics::Sides::Right) {
+          add("left");
+        }
+
+        if (options_.nr_sides != metrics::Sides::Left) {
+          add("right");
+        }
+      } else {
+        add("pair");
       }
 
-      selection.push_back(name);
-      plan.deferred |= deferred_ && (metric.deferred() || metric.sequence_only());
-
-      // A sequence-only metric in a mixed frame request gets a single SKIP.
-      if (!metric.independent() || minor_ < 2 || (metric.sequence_only() && (!sequence || !deferred_))) {
-        plan.native.push_back(name);
-        continue;
-      }
-
-      plan.independent.push_back({&metric, sides});
-      plan.loads_model |= metric.side.asset != nullptr;
-    }
-
-    if (selection.empty()) {
-      return false;
-    }
-
-    std::stable_sort(plan.independent.begin(), plan.independent.end(), [](const Plan::SideMetric& a, const Plan::SideMetric& b) { return a.metric->reply < b.metric->reply; });
-
-    require_capability(!wide || extended_, "RGB48 requires a PixVQA worker with FIPC/3.1");
-    require(extended_ || fipc::domain_error(a, b, "psnr").empty(), "different sample domains");
-
-    if (plan.independent.empty()) {
-      require_capability(!roi.empty(), "independent pictures require a PixVQA worker with FIPC/3.2");
-
-      for (const auto* p : {&a, &b}) {
-        validate_picture(*p, wide);
-      }
-
-      validate_size(roi, wide);
+      plan.inference |= metric.preload();
+      result.qcs_enabled |= plan.sequence && options_.qcs && metric.supports_qcs();
     }
 
     const auto rendition = "right-" + to_string(ctx.right_index + 1);
@@ -424,92 +345,59 @@ class Session {
         {"id", plan.id},
         {"mode", mode},
         {"count", to_string(count)},
-        {"metrics", fipc::join(selection)},
+        {"metrics", fipc::join(result.selected)},
         {"device", options_.device},
         {"threads", to_string(options_.threads)},
 
         {"width", to_string(roi.w)},
         {"height", to_string(roi.h)},
-        {"format", wide ? "rgb48le" : "rgb24"},
+        {"format", format},
 
         {"left", ctx.swapped ? rendition : "left"},
         {"right", ctx.swapped ? "left" : rendition},
-        {"left-trc", extended_ ? a.transfer : "sdr"},
-        {"right-trc", extended_ ? b.transfer : "sdr"},
+        {"left-trc", a.transfer},
+        {"right-trc", b.transfer},
         {"reference", "left"},
 
         {"timebase", "1:1000000"},
         {"fps-num", to_string(ctx.rate.num)},
         {"fps-den", to_string(ctx.rate.den)},
         {"fps-confidence", ctx.rate.num ? "estimated" : "unknown"},
+
+        {"canvas", to_string(left.width) + ":" + to_string(left.height)},
+        {"roi", roi.str()},
+        {"left-active", a.active.str()},
+        {"right-active", b.active.str()},
+        {"left-nr", a.nr.str()},
+        {"right-nr", b.nr.str()},
+        {"left-color", a.color()},
+        {"right-color", b.color()},
+        {"left-levels", a.levels()},
+        {"right-levels", b.levels()},
+        {"nr-sides", independent ? options_.nr_sides_name() : "none"},
     };
 
-    if (extended_) {
-      fields.insert(
-          fields.end(),
-          {
-              {"canvas", to_string(left.width) + ":" + to_string(left.height)},
-              {"roi", roi.str()},
-              {"left-active", a.active.str()},
-              {"right-active", b.active.str()},
-              {"left-nr", a.nr.str()},
-              {"right-nr", b.nr.str()},
+    for (const auto& entry : worker_.catalog.options) {
+      if (!contains(result.selected, entry.second.metric)) {
+        continue;
+      }
 
-              {"left-color", a.color()},
-              {"right-color", b.color()},
-              {"left-levels", a.levels()},
-              {"right-levels", b.levels()},
-          });
-    }
+      const auto setting = options_.settings.find(entry.first);
+      result.settings[entry.first] = setting == options_.settings.end() ? entry.second.initial : setting->second;
 
-    if (sequence && plan.request(cvqa) && contains(modes_, "cvqa-mos")) {
-      // Use the frozen pre-canvas heights in visual order, independent
-      // of the size of the selected ROI and the other source.
-      fields.emplace_back("mos-left-height", to_string(result.left_source.height));
-      fields.emplace_back("mos-right-height", to_string(result.right_source.height));
-    }
-
-    if (plan.request(simple)) {
-      // The SimpleVQA QCS capability also negotiates the trace when the
-      // caller has disabled QCS. Old workers only understand POOLED.
-      plan.trace_simple = contains(qcs_, simple);
-      require_capability(plan.trace_simple || (options_.simple_step != "32" && !options_.ranges.count(simple)), "SimpleVQA windows or QCS ranges require an updated PixVQA worker");
-
-      result.simple = fipc::SimpleSchedule::make(ctx.rate, plan.trace_simple && options_.simple_step != "native");
-      result.simple_sampling = !plan.trace_simple ? "legacy" : result.simple.fixed ? "fixed" : "native";
-
-      if (plan.trace_simple) {
-        fields.emplace_back("simple-step", result.simple.fixed ? "32" : "native");
+      if (setting != options_.settings.end()) {
+        fields.emplace_back("opt-" + entry.first, setting->second);
       }
     }
 
-    if (contains(selection, cvvdp)) {
-      plan.loads_model = true;
-      fields.emplace_back("cvvdp-display", options_.cvvdp_display);
-    }
-
-    if (!plan.independent.empty() || sequence) {
-      fields.emplace_back("nr-sides", plan.independent.empty() ? "none" : options_.nr_sides_name());
-    }
-
-    if (plan.deferred) {
-      fields.emplace_back("deferred", "on");
-    }
-
-    if (options_.vmaf_distance != "auto" && contains(selection, "vmaf")) {
-      fields.emplace_back("vmaf-distance", options_.vmaf_distance);
-    }
-
-    if (sequence) {
+    if (plan.sequence) {
       std::vector<std::string> ranges;
 
       for (const auto& range : options_.ranges) {
-        if (contains(selection, range.first)) {
+        if (contains(result.selected, range.first)) {
           ranges.push_back(range.first + ":" + fipc::decimal(range.second.first) + ":" + fipc::decimal(range.second.second));
         }
       }
-
-      result.qcs_enabled = options_.qcs && std::any_of(selection.begin(), selection.end(), [&](const std::string& name) { return fipc::supports_qcs(name, plan.trace_simple); });
 
       if (!ranges.empty()) {
         result.qcs_ranges = fipc::join(ranges);
@@ -521,17 +409,18 @@ class Session {
               {"qcs", result.qcs_enabled ? "on" : "off"},
               {"ranges", ranges.empty() ? "none" : result.qcs_ranges},
               {"tick-us", to_string(ctx.rate.tick_us)},
-              {"cvqa-interval", fipc::decimal(options_.cvqa_interval)},
+              {"left-height", to_string(result.left_source.height)},
+              {"right-height", to_string(result.right_source.height)},
           });
     }
 
     pipe_.send(fipc::encode("BEGIN", fields), Clock::now() + timeouts_.transfer);
 
-    if (plan.loads_model) {
+    if (plan.inference) {
       stage_ = Stage::Loading;
     }
 
-    return negotiate(result, plan, wide);
+    return negotiate(result, plan, wide, count);
   }
 
   void exchange(uint64_t index, uint64_t count, const OwnedPair& pair, Plan& plan, Result& result) {
@@ -540,11 +429,8 @@ class Session {
     const auto& right = *pair.right;
     const auto& t = pair.timing;
     const bool wide = left.format == AV_PIX_FMT_RGB48LE;
-    const bool midpoint = !plan.sequence || plan.schedule.midpoint(index, count);
-    const auto paired = plan.native.empty() ? fipc::Rect{} : plan.roi;
-
-    const auto lrect = midpoint || plan.every_left ? plan.left : paired;
-    const auto rrect = midpoint || plan.every_right ? plan.right : paired;
+    const auto lrect = plan.next == "both" || plan.next == "left" ? plan.left : plan.paired;
+    const auto rrect = plan.next == "both" || plan.next == "right" ? plan.right : plan.paired;
 
     pipe_.send(
         fipc::encode(
@@ -566,374 +452,140 @@ class Session {
     send_picture(left, lrect);
     send_picture(right, rrect);
 
-    const bool complete = !plan.sequence || plan.schedule.complete(index);
-    size_t pending = 0;
-
-    for (auto& expected : plan.immediate) {
-      expected.pending = !expected.sampled || complete;
-      pending += expected.pending;
-    }
-
-    const bool inference = plan.inference || (complete && plan.schedule.step);
-    const auto deadline = Clock::now() + (inference ? timeouts_.inference : timeouts_.scoring);
-    std::string clamp;
-
-    while (pending) {
-      const auto reply = read(id, deadline);
-      const auto& metric = reply.get("metric");
-      const auto side = reply.fields.count("side") ? reply.get("side") : std::string{};
-
-      auto expected = std::find_if(plan.immediate.begin(), plan.immediate.end(), [&](const Plan::Expected& entry) { return entry.pending && entry.name == metric && entry.side == side; });
-      require(expected != plan.immediate.end(), "duplicate or unexpected score");
-
-      const auto position = expected->sampled ? plan.schedule.sample_index(index) : index;
-      require(reply.integer("index") == position, "wrong sample index");
-
-      expected->pending = false;
-      --pending;
-
-      auto score = response::sample(reply, result, side);
-
-      if (!score.clamp.empty()) {
-        require(clamp.empty() || clamp == score.clamp, "inconsistent PU21 clamp status");
-        clamp = score.clamp;
-      }
-
-      record_score(result, plan, position, std::move(score));
-    }
-
-    const auto ack = read(id, deadline);
-    ack.check("ACK", {"id", "index"});
-    require(ack.integer("index") == index, "wrong acknowledgement");
-  }
-
-  void record_score(Result& result, Plan& plan, uint64_t position, Score score) const {
-    const bool exporting = options_.export_format != metrics::Export::Off;
-
-    if (!score.unavailable.empty()) {
-      plan.partial = true;
-    }
-
-    if (!plan.sequence) {
-      if (exporting) {
-        if (score.unavailable.empty()) {
-          score.samples.push_back({position, score.value, score.raw, score.perfect});
-        } else {
-          score.excluded = 1;
-          score.failures.push_back({position, score.unavailable});
-        }
-      }
-
-      result.scores.push_back(std::move(score));
-      return;
-    }
-
-    const auto found = std::find_if(result.scores.begin(), result.scores.end(), [&](const Score& entry) { return entry.name == score.name && entry.side == score.side; });
-
-    require(found != result.scores.end() && found->unavailable.empty(), "unexpected trace");
-
-    if (score.unavailable.empty()) {
-      found->samples.push_back({position, score.value, score.raw, score.perfect});
-      found->effective = score.effective;
-
-      if (found->clamp.empty() || found->clamp == "none") {
-        found->clamp = score.clamp;
-      } else if (score.clamp != "none" && score.clamp != found->clamp) {
-        found->clamp = "both";
-      }
-    } else {
-      ++found->excluded;
-
-      if (exporting) {
-        found->failures.push_back({position, score.unavailable});
-      }
-
-      if (found->sample_error.empty()) {
-        found->sample_error = score.unavailable;
-      }
-    }
-  }
-
-  // At END the worker sends one trace per deferred metric or SimpleVQA side.
-  uint64_t read_trace(const std::string& metric, const std::string& side, uint64_t step, Plan& plan, Result& result) {
-    const auto samples = result.timeline.size() / step;
-
-    for (uint64_t i = 0; i < samples; ++i) {
-      const auto reply = read(plan.id, Clock::now() + (i ? timeouts_.transfer : timeouts_.inference));
-      const auto index = i * step;
-      require(reply.get("metric") == metric && reply.integer("index") == index, "wrong deferred score");
-
-      if (!side.empty()) {
-        require(reply.get("side") == side, "wrong SimpleVQA side");
-      }
-
-      record_score(result, plan, index, response::sample(reply, result, side));
-    }
-
-    return samples;
-  }
-
-  void loaded(const Record& reply, Result& result, const std::string& metric) const {
-    require(contains(advertised_, metric) && !result.has_model(metric), "unexpected loaded model");
-
-    if (metric == cvvdp) {
-      const auto display = result.id ? fipc::cvvdp_display(result.left, result.right, options_.cvvdp_display) : "auto";
-      require(reply.get("display") == display, "wrong ColorVideoVDP display");
-    }
-
-    result.models.emplace(metric, response::model(reply, metric, options_.device));
-  }
-
-  void validate_size(fipc::Rect r, bool wide) const { require(r.fits() && static_cast<uint64_t>(std::max(r.w, r.h)) <= max_side_ && r.pixels() <= max_pixels_ && r.pixels() * (wide ? 6 : 3) <= max_bytes_, "picture exceeds worker limits"); }
-
-  void validate_picture(const fipc::Picture& p, bool wide) const {
-    require(contains(transfers_, p.hdr() ? p.transfer : "sdr"), "worker lacks required transfer");
-    require(p.unsupported(wide ? 16 : 8).empty(), "worker accepted an unsupported picture");
-  }
-
-  bool negotiate(Result& result, Plan& plan, bool wide) {
-    auto deadline = Clock::now() + (plan.loads_model ? timeouts_.load : timeouts_.transfer);
+    const auto deadline = Clock::now() + (plan.inference ? timeouts_.inference : timeouts_.scoring);
 
     for (;;) {
-      auto reply = read(plan.id, deadline);
+      const auto reply = read(id, deadline);
 
-      if (reply.op == "SKIP") {
-        Score skipped;
-        skipped.name = reply.get("metric");
+      if (reply.op == "ACK") {
+        reply.check("ACK", {"id", "index", "next"});
+        require(reply.integer("index") == index, "wrong acknowledgement");
 
-        if (auto* entry = plan.request(skipped.name)) {
-          reply.check("SKIP", {"id", "metric", "side", "reason"});
-          skipped.side = reply.get("side");
-          skipped.windows = entry->metric->reply == MetricContract::Windowed && plan.trace_simple;
-
-          deadline = Clock::now() + timeouts_.load;
-          consume(entry->sides, skipped.side);
-        } else {
-          reply.check("SKIP", {"id", "metric", "reason"});
-          consume(plan.native, skipped.name);
-        }
-
-        skipped.unavailable = reply.get("reason");
-        require(skipped.unavailable != "none", "missing skip reason");
-        result.scores.push_back(std::move(skipped));
-
-        plan.partial = true;
-        continue;
+        plan.request(reply);
+        require(index + 1 != count || plan.next == "none", "request past final frame");
+        break;
       }
 
-      if (reply.op == "CAMBI") {
-        reply.check("CAMBI", {"id", "libvmaf", "commit", "zimg", "depth"});
-        const int depth = pixvqa::depth_8_or_10(result.left.rgb_depth);
-        require(plan.active(cambi) && result.cambi.version.empty() && reply.integer("depth") == unsigned(depth), "unexpected CAMBI input or duplicate metadata");
-        result.cambi = {reply.get("libvmaf"), reply.get("commit"), reply.get("zimg"), depth};
-        continue;
+      receive(reply, index + 1, false, plan, result);
+    }
+
+    for (const auto* score : plan.pending) {
+      if (score->metric.delivery == "live") {
+        require(score->received() == (index + 1) / score->sampling.step, "missing live score");
       }
-
-      if (reply.op == "VMAF") {
-        require(plan.deferred && contains(plan.native, "vmaf"), "unsolicited VMAF model");
-
-        response::vmaf(reply, result);
-        continue;
-      }
-
-      if (reply.op == "CVVDP") {
-        require(contains(plan.native, cvvdp), "unsolicited ColorVideoVDP model");
-
-        loaded(reply, result, cvvdp);
-        result.cvvdp_display = reply.get("display");
-
-        deadline = Clock::now() + timeouts_.load;
-        continue;
-      }
-
-      if (reply.op == "LOADED") {
-        const auto& metric = reply.get("metric");
-        require(plan.active(metric) && fipc::model_asset(metric), "unsolicited model load");
-
-        loaded(reply, result, metric);
-        deadline = Clock::now() + timeouts_.load;
-        continue;
-      }
-
-      return accept(std::move(reply), result, plan, wide);
     }
   }
 
-  // Immediate replies precede ACK. In a sequence the same order as ACCEPT
-  // also determines the summaries to read after END.
-  void expect_score(Plan& plan, Result& result, const MetricContract& metric, const std::string& side = {}) const {
-    if (!metric.deferred() && !metric.sequence_only()) {
-      plan.immediate.push_back({metric.name, side, plan.sequence && metric.reply == MetricContract::Calibrated});
-    }
+  void receive(const Record& reply, uint64_t frames, bool finishing, Plan& plan, Result& result) const {
+    const auto it = std::find_if(plan.pending.begin(), plan.pending.end(), [&](const Score* score) { return matches(reply, *score); });
+    require(it != plan.pending.end(), "unexpected metric or side");
 
-    if (!plan.sequence) {
+    auto& score = **it;
+
+    if (reply.op == "SUMMARY") {
+      require(finishing && plan.sequence, "unexpected summary");
+      response::summary(reply, score, result, options_);
+
+      plan.partial |= !score.unavailable.empty();
+      plan.pending.erase(it);
       return;
     }
 
-    result.scores.emplace_back();
-    auto& score = result.scores.back();
-    score.name = metric.name;
-    score.side = side;
-    score.windows = metric.reply == MetricContract::Windowed && plan.trace_simple;
+    const auto& s = score.sampling;
 
-    if (score.name == cvqa) {
-      if (contains(modes_, "cvqa-mos")) {
-        score.mos_height = side == "left" ? result.left_source.height : result.right_source.height;
-      } else {
-        score.mos_unavailable = "worker-unsupported";
-      }
-    }
+    require(score.metric.delivery == (finishing ? "deferred" : "live"), "unexpected result phase");
+    require(score.received() < frames / s.step && reply.integer("index") == score.received() * s.step + s.offset, "unexpected sample index");
+
+    response::sample(reply, score, result, options_.export_format != metrics::Export::Off);
+    plan.partial |= reply.op == "ERROR";
   }
 
-  bool accept(Record reply, Result& result, Plan& plan, bool wide) const {
-    require(!result.vmaf.model.empty() == contains(plan.native, "vmaf"), "unexpected VMAF plan");
-    require(!result.cvvdp_display.empty() == contains(plan.native, cvvdp), "unexpected ColorVideoVDP plan");
-    require(plan.active(cambi) == !result.cambi.version.empty(), "unexpected CAMBI plan");
+  bool negotiate(Result& result, Plan& plan, bool wide, uint64_t count) {
+    const auto deadline = Clock::now() + (plan.inference ? timeouts_.load : timeouts_.scoring);
+    Record reply;
 
-    const auto roi = plan.roi;
-    const auto& limits = wide ? min_side48_ : min_side_;
+    for (;;) {
+      reply = read(plan.id, deadline);
 
-    for (const auto& metric : plan.native) {
-      require(!roi.empty(), "worker accepted an empty region");
-      require(fipc::domain_error(result.left, result.right, metric).empty(), "worker accepted an incompatible sample domain");
-
-      const auto& contract = fipc::contract(metric);
-      require(!contract.independent(), "unexpected independent metric");
-
-      if (contract.deferred()) {
-        require(plan.deferred && (plan.sequence || !contract.sequence_only()), "unexpected deferred metric");
-      } else {
-        require(wide || (roi.w % 2 == 0 && roi.h % 2 == 0), "worker accepted an unaligned region");
-        require(limits.count(contract.size_key) && static_cast<uint64_t>(std::min(roi.w, roi.h)) >= limits.at(contract.size_key), "unsupported metric or invalid region");
+      if (reply.op == "ACCEPT" || reply.op == "DONE") {
+        break;
       }
 
-      expect_score(plan, result, contract);
-    }
+      if (reply.op == "MODEL") {
+        const auto& name = reply.get("metric");
+        require(contains(result.selected, name) && !result.models.count(name), "unexpected model");
 
-    auto accepted = plan.native;
-    bool native_device = !plan.native.empty();
-
-    plan.inference = result.has_model(cvvdp);
-
-    for (const auto& entry : plan.independent) {
-      const auto& metric = *entry.metric;
-      const bool active = !entry.sides.empty();
-      require(result.has_model(metric.name) == (active && metric.side.asset), "unexpected model plan");
-
-      if (!active) {
+        result.models.emplace(name, response::model(reply, worker_.catalog.metrics.at(name), options_.device));
         continue;
       }
 
-      accepted.emplace_back(metric.name);
-      native_device |= !metric.side.asset;
+      const auto it = std::find_if(result.scores.begin(), result.scores.end(), [&](const Score& score) { return matches(reply, score); });
+      require(it != result.scores.end(), "unsolicited metric plan");
 
-      if (plan.sequence && metric.reply == MetricContract::Calibrated) {
-        plan.schedule.step = result.context.rate.interval(options_.cvqa_interval);
-        require(plan.schedule.step && plan.schedule.step <= max_frames_ / metric.side.minimum, "invalid sample interval");
-      } else if (metric.side.asset) {
-        plan.inference = true;
-      }
-
-      for (const auto& side : entry.sides) {
-        expect_score(plan, result, metric, side);
-      }
+      response::plan(reply, *it, count, result);
+      plan.partial |= reply.op == "SKIP";
     }
 
-    if (accepted.empty()) {
-      require(result.models.empty(), "loaded a skipped metric");
+    bool left = false, right = false;
+    std::set<std::string> models;
+
+    for (auto& score : result.scores) {
+      if (!score.unavailable.empty()) {
+        continue;
+      }
+
+      require(score.sampling.step, "missing metric plan");
+
+      if (score.metric.model != "none") {
+        require(result.models.count(score.metric.name), "missing model");
+        models.insert(score.metric.name);
+      }
+
+      // Results are in selection order, with the two sides next to one
+      // another. Both must describe the same series in the export.
+      if (!plan.pending.empty() && plan.pending.back()->metric.name == score.metric.name) {
+        require(plan.pending.back()->sampling == score.sampling, "inconsistent sampling across sides");
+      }
+
+      if (score.paired()) {
+        const auto& roi = result.context.region;
+        plan.paired = {roi.x, roi.y, roi.w, roi.h};
+        require(!plan.paired.empty(), "missing paired crop");
+      }
+
+      left |= score.side == "left";
+      right |= score.side == "right";
+      plan.pending.push_back(&score);
+    }
+
+    require(models.size() == result.models.size(), "model for skipped metric");
+
+    if (plan.pending.empty()) {
       done(reply, "0", "0", "unavailable");
       return false;
     }
 
-    // Consume only negotiated extensions. The remaining fields must match
-    // the base ACCEPT record exactly.
-    for (const auto& entry : plan.independent) {
-      const auto& metric = *entry.metric;
-      require(reply.get(metric.side.key) == Plan::side_list(entry.sides), std::string("wrong ") + metric.label + " sides");
-      reply.fields.erase(metric.side.key);
-    }
+    const auto region = [&](const fipc::Picture& picture, bool independent) {
+      auto rect = plan.paired;
 
-    require(reply.get("metrics") == fipc::join(accepted), "wrong accepted metrics");
-
-    if (native_device) {
-      result.device = reply.get("device");
-
-      const bool vmaf_only = plan.native.size() == 1 && plan.native.front() == "vmaf";
-      require(result.device == "cpu" && (!plan.independent.empty() || plan.loads_model || vmaf_only || options_.device == "auto" || options_.device == "cpu"), "unexpected worker device");
-    } else {
-      require(reply.get("device") == "none", "unexpected native device");
-    }
-
-    if (plan.sequence) {
-      if (options_.qcs) {
-        for (const auto& name : accepted) {
-          require_capability(!fipc::supports_qcs(name, plan.trace_simple) || contains(qcs_, name), "worker lacks requested QCS capability");
-        }
-      }
-
-      require(reply.integer("cvqa-step") == plan.schedule.step, "wrong sample interval");
-
-      reply.fields.erase("cvqa-step");
-    }
-
-    if (const auto* windows = plan.request(simple)) {
-      const auto step = windows->sides.empty() ? 0 : result.simple.step;
-
-      if (plan.trace_simple) {
-        require(reply.integer("simple-step") == step, "wrong SimpleVQA step");
-
-        reply.fields.erase("simple-step");
-      }
-
-      require(windows->sides.empty() || (step && step <= max_frames_ / result.simple.minimum()), "unexpected SimpleVQA plan");
-    }
-
-    if (!plan.independent.empty() || plan.sequence) {
-      if (!plan.request(cvqa)) {
-        require(reply.get("nr-sides") == "none", "unexpected learned metric plan");
-        reply.fields.erase("nr-sides");
-      }
-
-      reply.check("ACCEPT", {"id", "metrics", "device", "left-region", "right-region"});
-    } else {
-      reply.check("ACCEPT", {"id", "metrics", "device"});
-    }
-
-    // Reconstruct both payloads from our snapshot. Never accept a worker's
-    // request for extra pixels, pitch padding or an unselected side.
-    auto region = [&](const fipc::Picture& p, const std::string& side, bool& every_frame) {
-      auto rect = plan.native.empty() ? fipc::Rect{} : roi;
-      bool selected = false;
-
-      for (const auto& entry : plan.independent) {
-        if (contains(entry.sides, side)) {
-          require(entry.metric->side_error(p).empty(), std::string("invalid input for ") + entry.metric->label);
-          selected = true;
-          every_frame |= entry.metric->reply != MetricContract::Calibrated;
-        }
-      }
-
-      if (selected) {
-        require(fipc::nr_error(p, wide ? 16 : 8, rect).empty(), "invalid no-reference region or transfer");
-        rect = rect.joined(p.nr);
+      if (independent) {
+        require(!picture.nr.empty(), "missing independent crop");
+        rect = rect.joined(picture.nr);
       }
 
       if (!rect.empty()) {
-        validate_picture(p, wide);
-        validate_size(rect, wide);
-        require(p.active.contains(rect), "payload includes padding");
+        require(picture.active.contains(rect) && picture.unsupported(wide ? 16 : 8).empty(), "invalid picture");
+        require(rect.fits() && uint64_t(std::max(rect.w, rect.h)) <= worker_.max_side && rect.pixels() <= worker_.max_pixels && rect.pixels() * (wide ? 6 : 3) <= worker_.max_bytes, "invalid payload size");
       }
 
-      if (!plan.independent.empty() || plan.sequence) {
-        require(reply.get(side + "-region") == rect.str(), "incorrect payload region");
-      }
-
-      return rect;
+      return independent ? rect : fipc::Rect{};
     };
 
-    plan.left = region(result.left, "left", plan.every_left);
-    plan.right = region(result.right, "right", plan.every_right);
+    plan.left = region(result.left, left);
+    plan.right = region(result.right, right);
 
+    reply.check("ACCEPT", {"id", "next"});
+    plan.request(reply);
     return true;
   }
 
@@ -942,13 +594,6 @@ class Session {
     require(reply.get("id") == id, "wrong job id");
 
     return reply;
-  }
-
-  static void consume(std::vector<std::string>& remaining, const std::string& metric) {
-    const auto it = std::find(remaining.begin(), remaining.end(), metric);
-    require(it != remaining.end(), "duplicate or unexpected metric");
-
-    remaining.erase(it);
   }
 
   static void done(const Record& reply, const std::string& count, const std::string& span, const std::string& status) {
@@ -980,15 +625,34 @@ class Session {
   const Timeouts& timeouts_;
   Process pipe_;
   std::atomic<Stage>& stage_;
-  bool extended_{false}, sequences_{false}, deferred_{false};
-  uint64_t minor_{0};
-  uint64_t max_side_{0}, max_bytes_{0}, max_pixels_{0}, max_frames_{0};
-  std::vector<std::string> advertised_, transfers_, modes_, qcs_;
-  std::map<std::string, uint64_t> min_side_, min_side48_;
-  std::string worker_, protocol_, version_, build_;
+  Worker worker_{};
 };
 
 }  // namespace
+
+std::string metric_help(const std::string& executable) {
+  // Process owns the pipe signal mask on its private thread.
+  return std::async(
+             std::launch::async,
+             [&] {
+               Process::Deadline deadline{Clock::time_point::max()};
+               Process pipe(deadline);
+
+               try {
+                 const auto path = pipe.open(executable, false);
+                 const auto worker = discover(pipe, path, Clock::now() + Timeouts{}.startup);
+
+                 return metrics::help(&worker.catalog);
+               } catch (const WorkerError& error) {
+                 if (error.code == ErrorCode::NotFound && executable.empty()) {
+                   return metrics::help();
+                 }
+
+                 throw;
+               }
+             })
+      .get();
+}
 
 struct Client::Job {
   std::unique_ptr<Result> result{std::make_unique<Result>()};
@@ -1019,7 +683,6 @@ struct Client::Job {
 
 bool Client::Job::retain(const PairView& view, const metrics::Options& options, Error& error) {
   const auto& context = result->context;
-  const bool nr = context.mode == Mode::Frame ? options.frame_nr() : options.sequence_nr();
   const auto& roi = context.region;
 
   error = {};
@@ -1029,8 +692,9 @@ bool Client::Job::retain(const PairView& view, const metrics::Options& options, 
 
   const bool empty = !roi.x && !roi.y && !roi.w && !roi.h;
 
-  if (!left || !right || left->format != right->format || left->width != right->width || left->height != right->height || (!(nr && empty) && (!valid(left, roi) || !valid(right, roi))) ||
-      (nr && (!valid(left, {0, 0, left->width, left->height}) || !valid(right, {0, 0, right->width, right->height})))) {
+  // Check the whole canvas before the worker chooses a subset of either side.
+  if (!left || !right || left->format != right->format || left->width != right->width || left->height != right->height || !valid(left, {0, 0, left->width, left->height}) || !valid(right, {0, 0, right->width, right->height}) ||
+      (!empty && (!valid(left, roi) || !valid(right, roi)))) {
     error = {ErrorCode::Other, "requires matching reference-counted RGB24 or RGB48LE frames and a valid region"};
     return false;
   }
@@ -1050,16 +714,6 @@ bool Client::Job::retain(const PairView& view, const metrics::Options& options, 
   for (const auto* side : {&a, &b}) {
     if (!empty && !side->active.contains(crop)) {
       error = {ErrorCode::Other, "region includes canvas padding"};
-      return false;
-    }
-
-    if (nr) {
-      continue;  // A bad color tag need only disqualify one side.
-    }
-
-    const auto reason = side->unsupported(left->format == AV_PIX_FMT_RGB24 ? 8 : 16);
-    if (!reason.empty()) {
-      error = side == &a ? Error{ErrorCode::ReferenceColor, "reference " + reason} : Error{ErrorCode::TestColor, "test " + reason};
       return false;
     }
   }
@@ -1149,56 +803,6 @@ Client::~Client() {
   thread_.join();
 }
 
-const char* Score::kind(Mode mode) const {
-  if (pooled_only()) {
-    return "pooled-only";
-  }
-
-  if (windows) {
-    return "window";
-  }
-
-  if (mode == Mode::Frame) {
-    return frame_estimate() ? "single-frame-estimate" : "frame";
-  }
-
-  const auto& metric = fipc::contract(name);
-  if (metric.scale == MetricContract::Jod) {
-    return "jod-equivalent";
-  }
-
-  return metric.interval_samples() ? "sampled" : "per-frame";
-}
-
-const char* Score::pooling() const {
-  const auto& metric = fipc::contract(name);
-  return metric.reply == MetricContract::Windowed && !windows ? "sequence-regression" : metric.pooling;
-}
-
-std::string Result::effective_transfer(const Score& score) const {
-  if (!score.effective.empty()) {
-    return score.effective;
-  }
-
-  const auto& metric = fipc::contract(score.name);
-
-  // The worker can confirm the input representation before a deferred trace fails.
-  if (!score.unavailable.empty()) {
-    const bool confirmed = (metric.signal == MetricContract::Display420 && !vmaf.model.empty()) || (metric.signal == MetricContract::DisplayRgb && fipc::cvvdp_renders_pq(cvvdp_display));
-
-    if (!confirmed) {
-      return {};
-    }
-  }
-
-  return metric.effective(score.side == "right" ? right : left, cvvdp_display);
-}
-
-bool Result::experimental(const Score& score) const {
-  const auto* transfer = fipc::contract(score.name).side.experimental_transfer;
-  return transfer && score.unavailable.empty() && effective_transfer(score) == transfer;
-}
-
 const char* Result::status() const {
   if (!error.empty()) {
     return "failed";
@@ -1208,7 +812,8 @@ const char* Result::status() const {
 
   for (const auto& score : scores) {
     usable |= score.unavailable.empty() || !score.samples.empty();
-    partial |= !score.unavailable.empty() || score.excluded != 0 || (!score.qcs_unavailable.empty() && score.qcs_unavailable != "disabled" && !(score.windows && score.qcs_unavailable == "need-two-samples" && score.samples.size() == 1));
+    partial |=
+        !score.unavailable.empty() || score.excluded != 0 || (!score.qcs_unavailable.empty() && score.qcs_unavailable != "disabled" && !(score.sampling.window && score.qcs_unavailable == "need-two-samples" && score.samples.size() == 1));
   }
 
   return !usable ? "unavailable" : partial ? "partial" : "complete";
@@ -1412,6 +1017,7 @@ void Client::run(const PreloadInputs& inputs) {
 
     if (!result.error.empty()) {
       result.scores.clear();
+      result.models.clear();
       session.invalidate();
     }
 

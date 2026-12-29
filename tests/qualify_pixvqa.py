@@ -96,7 +96,7 @@ def fixture(root, trc, side, height=1080, rate="30", count=304):
 
 def check_job(case, report, mode, n, device):
     job = report["job"]
-    assert report["worker"]["protocol"] == "FIPC/3.4"
+    assert report["worker"]["protocol"] == "FIPC/3.5"
     assert job["mode"] == mode and job["coverage"] == "complete", job
     assert job["pairs"] == job["processed_pairs"] == job["submitted_pairs"] == len(report["timeline"]) == n, job
     assert job["height"] == case.height and job["width"] == case.height * 16 // 9
@@ -147,11 +147,11 @@ def check_job(case, report, mode, n, device):
                 interval = float(case.settings.split("=")[1]) if case.settings.startswith("cvqa-interval=") else 1
                 step = max(1, int(round(fps) * interval + .5))
                 offset = step // 2
-                assert job["cvqa_step"] == step
+                assert report["sampling"][CVQA]["step"] == step
                 check_mos(report, s)
         if metric == "simplevqa":
             step = 30 if case.name == "native" else 32
-            assert job["simplevqa_step"] == step and job["simplevqa_tail_frames"] == n % step
+            assert report["sampling"]["simplevqa"]["step"] == step and report["sampling"]["simplevqa"]["tail_frames"] == n % step
         assert s["samples"] == n // step and not s["excluded"], s
         assert [r["index"] for r in rows] == [i*step + offset for i in range(n // step)]
         if len(rows) >= 2 and metric != "cambi":

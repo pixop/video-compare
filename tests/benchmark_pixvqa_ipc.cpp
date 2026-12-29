@@ -182,11 +182,11 @@ void benchmark(const char* self, const char* worker, int w, int h, bool nr, bool
           throw std::runtime_error(result.error.detail);
         }
 
-        if (vmaf && (result.scores.size() != 1 || result.scores.front().name != "vmaf")) {
+        if (vmaf && (result.scores.size() != 1 || result.scores.front().metric.name != "vmaf")) {
           throw std::runtime_error("expected a VMAF score, check the installed worker");
         }
 
-        if (nr && (result.scores.size() != 2 || !result.has_model("cvqa-hdr-nr"))) {
+        if (nr && (result.scores.size() != 2 || !result.models.count("cvqa-hdr-nr"))) {
           throw std::runtime_error("expected two estimates, check CVQA setup");
         }
 

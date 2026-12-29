@@ -117,6 +117,10 @@ def check(app, root, pair, device, *, live=False, chip=False, force_pq=False, cu
         jod, expected = predict(ref, test, display, device, fps)
         np.testing.assert_allclose(scores + [summary["value"]], expected + [jod], atol=1e-4, rtol=0,
                                    equal_nan=False, err_msg=f"{mode} vs whole-clip {device}")
+        if chip and mode == "frame":
+            skipped = [s for s in result["summaries"] if s["metric"] == "hdr-chipqa"]
+            assert {s["side"] for s in skipped} == {"left", "right"}
+            assert all(s["reason"] == "requires-sequence" and s["samples"] == s["excluded"] == 0 for s in skipped)
         if n > 1:
             assert summary["kind"] == "jod-equivalent" and summary["pooling"] == "cvvdp-jod"
             assert summary["qcs_lower"] == 2 and summary["qcs_upper"] == 10

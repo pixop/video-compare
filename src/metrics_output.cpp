@@ -4,7 +4,6 @@
 #include <iomanip>
 #include <sstream>
 #include "frame_metadata.h"
-#include "pixvqa/metric_inputs.hpp"
 #include "pixvqa_client.h"
 #include "string_utils.h"
 
@@ -15,10 +14,6 @@ using pixvqa_ipc::Mode;
 using pixvqa_ipc::Result;
 using pixvqa_ipc::Score;
 
-std::string label(const std::string& name) {
-  return fipc::contract(name).label;
-}
-
 std::string position(int64_t pts) {
   return pts == INT64_MIN ? "?" : format_position(pts / 1000000.0, false);
 }
@@ -28,14 +23,11 @@ std::string number(const Score& score) {
     return "inf";
   }
 
-  const auto& metric = fipc::contract(score.name);
-  const int decimals = metric.scale == fipc::MetricContract::Similarity ? 5 : metric.allows_perfect() ? 3 : 2;
+  const auto& metric = score.metric;
+  auto text = string_sprintf("%.*f", metric.decimals, score.value);
 
-  auto text = string_sprintf("%.*f", decimals, score.value);
-
-  if (const auto* unit = metric.unit()) {
-    text += ' ';
-    text += unit;
+  if (!metric.unit.empty()) {
+    text += " " + metric.unit;
   }
 
   return text;
@@ -43,15 +35,6 @@ std::string number(const Score& score) {
 
 // Protocol reasons stay in verbose output and machine-readable reports.
 std::string reason_text(const std::string& reason) {
-  if (reason == "need-32-frames") {
-    return "needs " + std::to_string(fipc::simple_window) + " frames";
-  }
-  if (reason == "need-eight-spatial-samples") {
-    return "needs eight full intervals";
-  }
-  if (reason == "need-two-complete-intervals") {
-    return "needs two full intervals";
-  }
   if (reason == "need-two-samples") {
     return "needs two samples";
   }
@@ -59,28 +42,8 @@ std::string reason_text(const std::string& reason) {
     return "requires Ctrl+M or Alt+M";
   }
 
-  if (reason == "requires-11x11") {
-    return "needs at least 11x11 pixels";
-  }
-  if (reason == "requires-22x22") {
-    return "needs at least 22x22 pixels";
-  }
-  if (reason == "extreme-aspect-ratio") {
-    return "needs a less extreme aspect ratio";
-  }
-  if (reason == "nr-region-too-large") {
-    return "needs a smaller picture";
-  }
-
-  if (reason == "requires-bt2020-hdr") {
-    return "requires BT.2020 for HDR";
-  }
-
   if (reason == "missing-python") {
     return "requires Python. Check the PixVQA configuration";
-  }
-  if (reason == "missing-vmaf-model" || reason == "invalid-vmaf-model") {
-    return "needs a valid VMAF model in PixVQA";
   }
   if (reason == "out-of-memory") {
     return "ran out of memory. Try device=cpu";
@@ -89,53 +52,8 @@ std::string reason_text(const std::string& reason) {
     return "timed out";
   }
 
-  if (reason == "unsupported-transfer") {
-    return "requires SDR, PQ or HLG";
-  }
-  if (reason == "unsupported-sdr-matrix" || reason == "unsupported-sdr-primaries" || reason == "unknown-source-range-or-depth") {
-    return "needs valid input color information";
-  }
-  if (reason == "requires-sdr" || reason == "requires-sdr-rgb24") {
-    return "requires SDR";
-  }
-  if (reason == "requires-hdr-pair") {
-    return "requires two HDR inputs";
-  }
   if (reason == "mixed-sdr-hdr-use-builtin") {
     return "requires matching inputs. Try --metrics builtin for mixed SDR and HDR";
-  }
-  if (reason == "different-sample-domains") {
-    return "requires matching color spaces";
-  }
-
-  if (reason == "vmaf-needs-1080p-or-2160p") {
-    return "requires 1920x1080 or 3840x2160";
-  }
-  if (reason == "vmaf-distance-for-resolution") {
-    return "needs 3h or 5h at 1080p, 1.5h or 3h at 2160p";
-  }
-
-  if (reason == "cvvdp-needs-16x16") {
-    return "needs at least 16x16 pixels";
-  }
-  if (reason == "cambi-needs-216x216") {
-    return "needs at least 216x216 pixels";
-  }
-  if (reason == "chipqa-needs-52x52") {
-    return "needs at least 52x52 pixels";
-  }
-  if (reason == "need-five-frames") {
-    return "needs at least five frames";
-  }
-
-  if (reason == "incompatible-cvvdp-display") {
-    return "cannot use this display. Try cvvdp-display=auto";
-  }
-  if (reason == "requires-bt709") {
-    return "requires BT.709 for SDR";
-  }
-  if (reason == "libvmaf-unavailable") {
-    return "requires PixVQA with libvmaf";
   }
 
   if (reason == "unknown-cadence") {
@@ -148,20 +66,10 @@ std::string reason_text(const std::string& reason) {
     return "cannot use this frame rate";
   }
 
-  if (reason == "requires-even-dimensions") {
-    return "requires even width and height";
-  }
-  if (reason == "no-visible-content") {
-    return "needs a visible picture";
-  }
-  if (reason == "no-overlapping-content") {
-    return "needs overlapping pictures";
-  }
-
   if (reason == "unsupported-device") {
     return "cannot use this device. Try device=auto";
   }
-  if (reason == "unsupported-metric" || reason == "worker-unsupported" || reason == "update-pixvqa") {
+  if (reason == "unsupported-metric") {
     return "requires a newer PixVQA";
   }
   if (reason.find("not-configured") != std::string::npos || reason == "invalid-learned-config" || reason.find("missing-") == 0) {
@@ -178,50 +86,41 @@ std::string reason_text(const std::string& reason) {
   return "unavailable (use -v for details)";
 }
 
-std::string issue(const Result& result, const Score& score, const Options& options) {
-  std::string text = reason_text(score.unavailable);
+std::string issue(const Score& score, const Options& options, size_t frames) {
+  const auto required = score.sampling.minimum * score.sampling.step;
 
-  if (score.unavailable == "vmaf-needs-1080p-or-2160p" && options.roi != Region::Full) {
-    const auto& a = result.left.active;
-    const auto& b = result.right.active;
-
-    if (pixvqa::vmaf_geometry(std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x), std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y))) {
-      text += ". Try --metrics-options roi=full";
-    }
+  if (frames && frames < required) {
+    return "needs " + std::to_string(required) + " frames";
   }
 
-  if (score.unavailable == "need-two-complete-intervals") {
-    const auto step = result.context.rate.interval(options.cvqa_interval);
+  auto text = score.hint.empty() ? reason_text(score.unavailable) : score.hint;
 
-    if (step) {
-      text = "needs " + std::to_string(fipc::contract(score.name).side.minimum * step) + " frames at this sampling interval";
-    } else {
-      text += ". Try a longer capture";
-    }
+  if (score.retry_full && options.roi != Region::Full) {
+    text += ". Try --metrics-options roi=full";
   }
 
   return text;
 }
 
-std::string qcs_issue(const Result& result, const Score& score) {
-  if (score.windows && result.simple.fixed && score.qcs_unavailable == "need-two-samples") {
-    return "QCS needs " + std::to_string(2 * fipc::simple_window) + " frames";
+std::string qcs_issue(const Score& score) {
+  if (score.sampling.step > 1 && score.qcs_unavailable == "need-two-samples") {
+    return "QCS needs " + std::to_string(2 * score.sampling.step) + " frames";
   }
 
   return "QCS " + reason_text(score.qcs_unavailable);
 }
 
 std::string transfer_note(const Result& result, const Score& score) {
-  if (result.experimental(score)) {
-    return "experimental " + to_upper_case(result.effective_transfer(score));
+  if (score.experimental) {
+    return "experimental " + to_upper_case(score.effective);
   }
 
-  if (score.side.empty()) {
-    return (result.left.transfer == "hlg" || result.right.transfer == "hlg") && result.effective_transfer(score) == "pq" ? "HLG → PQ" : "";
+  if (score.paired()) {
+    return (result.left.transfer == "hlg" || result.right.transfer == "hlg") && score.effective == "pq" ? "HLG → PQ" : "";
   }
 
   const auto& picture = score.side == "left" ? result.left : result.right;
-  if (picture.transfer == "hlg" && result.effective_transfer(score) == "pq") {
+  if (picture.transfer == "hlg" && score.effective == "pq") {
     return string_sprintf("HLG → PQ, %.6g nits", picture.peak);
   }
 
@@ -231,16 +130,16 @@ std::string transfer_note(const Result& result, const Score& score) {
 void print_score(std::ostream& out, const Result& result, const Score& score, const Options& options) {
   const bool frame = result.context.mode == Mode::Frame;
 
-  out << label(score.name);
+  out << score.metric.label;
 
   if (!score.unavailable.empty()) {
-    out << " " << issue(result, score, options);
+    out << " " << issue(score, options, result.timeline.size());
     return;
   }
 
   out << "(" << number(score) << ")";
 
-  if (frame && score.side.empty() && score.frame_estimate() && options.builtin) {
+  if (frame && score.paired() && score.frame_estimate() && options.builtin) {
     out << " (estimate, left reference)";
   } else if (frame && score.frame_estimate()) {
     out << " (estimate)";
@@ -260,11 +159,11 @@ void print_score(std::ostream& out, const Result& result, const Score& score, co
     if (score.qcs_unavailable.empty()) {
       out << string_sprintf(", QCS(%.1f%%)", score.qcs);
     } else if (score.qcs_unavailable != "disabled") {
-      out << ", " << qcs_issue(result, score);
+      out << ", " << qcs_issue(score);
     }
   }
 
-  if (score.windows && score.samples.size() > 1 && score.samples.size() <= 8) {
+  if (score.sampling.window && score.samples.size() > 1 && score.samples.size() <= 8) {
     out << "  Predictions(";
 
     for (size_t i = 0; i < score.samples.size(); ++i) {
@@ -272,7 +171,7 @@ void print_score(std::ostream& out, const Result& result, const Score& score, co
         out << ", ";
       }
 
-      out << string_sprintf("%.2f", score.samples[i].value);
+      out << string_sprintf("%.*f", score.metric.decimals, score.samples[i].value);
     }
 
     out << ")";
@@ -287,7 +186,7 @@ void print_score(std::ostream& out, const Result& result, const Score& score, co
     out << " [" << note << "]";
   }
 
-  if (!score.side.empty()) {
+  if (!score.paired()) {
     const auto& p = score.side == "left" ? result.left : result.right;
     if (p.nr.str() != p.active.str()) {
       out << "  (" << p.nr.x << "," << p.nr.y << ")-(" << p.nr.x + p.nr.w - 1 << "," << p.nr.y + p.nr.h - 1 << ")";
@@ -320,7 +219,7 @@ std::string summary(const Result& result, const Options& options) {
     bool first = true;
 
     for (const auto& score : result.scores) {
-      if (!score.side.empty() || !score.unavailable.empty()) {
+      if (!score.paired() || !score.unavailable.empty()) {
         continue;
       }
 
@@ -343,20 +242,20 @@ std::string summary(const Result& result, const Options& options) {
 
   const auto& r = ctx.region;
 
-  const bool paired = std::any_of(result.scores.begin(), result.scores.end(), [](const Score& s) { return s.side.empty(); });
+  const bool paired = std::any_of(result.scores.begin(), result.scores.end(), [](const Score& s) { return s.paired(); });
 
   if (paired && r.w > 0 && r.h > 0 && (r.w < result.canvas.width || r.h < result.canvas.height)) {
     out << "  (" << r.x << "," << r.y << ")-(" << r.x + r.w - 1 << "," << r.y + r.h - 1 << ")";
   }
 
   for (const auto& score : result.scores) {
-    if (frame && score.side.empty() && score.unavailable.empty()) {
+    if (frame && score.paired() && score.unavailable.empty()) {
       continue;
     }
 
     // A missing model or short buffer often affects both sides.
-    const bool both = !score.unavailable.empty() && !score.side.empty() &&
-                      std::any_of(result.scores.begin(), result.scores.end(), [&](const Score& other) { return other.name == score.name && other.side != score.side && other.unavailable == score.unavailable; });
+    const bool both = !score.unavailable.empty() && !score.paired() &&
+                      std::any_of(result.scores.begin(), result.scores.end(), [&](const Score& other) { return other.metric.name == score.metric.name && other.side != score.side && other.unavailable == score.unavailable; });
 
     if (both && score.side == "right") {
       continue;
@@ -364,15 +263,11 @@ std::string summary(const Result& result, const Options& options) {
 
     out << "\n  ";
 
-    if (!both && !score.side.empty()) {
+    if (!both && !score.paired()) {
       out << (score.side == "left" ? "Left   " : "Right  ");
     }
 
     print_score(out, result, score, options);
-  }
-
-  if (result.simple_sampling == "legacy") {
-    out << "\n  Update PixVQA for " << fipc::simple_window << "-frame SimpleVQA windows and QCS.";
   }
 
   return out.str();
@@ -398,22 +293,20 @@ void describe(std::ostream& out, const fipc::Picture& p) {
 }
 
 void describe_model(std::ostream& out, const std::string& metric, const pixvqa_ipc::ModelInfo& model) {
-  const auto* short_label = fipc::contract(metric).short_label;
-  const auto name = short_label ? to_lower_case(short_label) : metric;
-
-  out << " " << name << "-device=" << model.device;
+  out << " " << metric << "-device=" << model.device;
 
   if (!model.fallback.empty() && model.fallback != "none") {
     out << " fallback=" << model.fallback;
   }
 
-  out << " " << name << "-load=" << (model.warm ? "warm" : "cold") << " revision=" << model.revision;
-
-  if (const auto* asset = fipc::model_asset(metric)) {
-    out << " checkpoint=" << model.checkpoint << " " << asset << "=" << model.profile;
+  if (!model.revision.empty()) {
+    out << " " << metric << "-load=" << (model.warm ? "warm" : "cold") << " revision=" << model.revision;
+    out << " peak-rss-bytes=" << model.rss << " peak-allocated-bytes=" << model.allocated << " peak-reserved-bytes=" << model.reserved;
   }
 
-  out << " peak-rss-bytes=" << model.rss << " peak-allocated-bytes=" << model.allocated << " peak-reserved-bytes=" << model.reserved;
+  for (const auto& property : model.properties) {
+    out << " " << metric << "-" << property.name << "=" << property.value;
+  }
 }
 
 void describe_sequence(std::ostream& out, const Result& result, const Options& options) {
@@ -445,34 +338,13 @@ void describe_sequence(std::ostream& out, const Result& result, const Options& o
     out << " start-us=" << time_text(result.timeline.front().pts) << " last-us=" << time_text(result.timeline.back().pts);
   }
 
-  if (!result.simple_sampling.empty()) {
-    out << " simplevqa-sampling=" << result.simple_sampling << " window=" << fipc::simple_window;
-
-    const auto step = result.simple.step;
-
-    if (step) {
-      out << " step=" << step << " intervals=" << result.timeline.size() / step << " tail-frames=" << result.timeline.size() % step;
-    }
-  }
-
-  if (std::any_of(result.scores.begin(), result.scores.end(), [](const Score& s) { return s.name == "cvqa-hdr-nr"; })) {
-    out << " cvqa-interval=" << options.cvqa_interval;
-
-    const auto step = ctx.rate.interval(options.cvqa_interval);
-
-    if (step) {
-      const auto seconds = ctx.rate.seconds(step);
-      out << " step=" << step << " spacing-s=" << seconds << " samples-per-s=" << 1.0 / seconds << " intervals=" << result.timeline.size() / step << " tail-frames=" << result.timeline.size() % step;
-    }
+  for (const auto& setting : result.settings) {
+    out << " " << setting.first << "=" << setting.second;
   }
 }
 
 void describe_consistency(std::ostream& out, const Result& result, const Score& score) {
-  if (!score.unavailable.empty() && score.qcs_unavailable.empty()) {
-    return;  // Skipped before ACCEPT.
-  }
-
-  const auto& metric = fipc::contract(score.name);
+  const auto& metric = score.metric;
 
   out << " samples=" << score.samples.size() << " excluded=" << score.excluded;
 
@@ -483,7 +355,7 @@ void describe_consistency(std::ostream& out, const Result& result, const Score& 
   if (!score.samples.empty()) {
     out << " min=" << (score.minimum_perfect ? "inf" : fipc::decimal(score.minimum));
 
-    if (metric.lower_is_better()) {
+    if (metric.has("lower")) {
       const auto peak = std::max_element(score.samples.begin(), score.samples.end(), [](const pixvqa_ipc::Sample& a, const pixvqa_ipc::Sample& b) { return a.value < b.value; });
 
       out << " max=" << fipc::decimal(peak->value);
@@ -502,11 +374,11 @@ void describe_consistency(std::ostream& out, const Result& result, const Score& 
     out << " bounds=" << fipc::decimal(score.bounds.first) << ":" << fipc::decimal(score.bounds.second);
   }
 
-  if (score.windows && result.simple.fixed && score.qcs_unavailable == "need-two-samples") {
-    out << " (" << 2 * fipc::simple_window << " frames needed for QCS)";
+  if (score.sampling.window && score.qcs_unavailable == "need-two-samples") {
+    out << " (" << 2 * score.sampling.step << " frames needed for QCS)";
   }
 
-  if (score.windows && score.samples.size() > 1 && score.samples.size() <= 8) {
+  if (score.sampling.window && score.samples.size() > 1 && score.samples.size() <= 8) {
     out << " predictions=[";
 
     for (size_t i = 0; i < score.samples.size(); ++i) {
@@ -525,10 +397,10 @@ void describe_consistency(std::ostream& out, const Result& result, const Score& 
   for (const auto& sample : score.samples) {
     const auto& t = result.timeline.at(sample.index);
 
-    out << "\n    sample metric=" << score.name << " side=" << (score.side.empty() ? "pair" : score.side) << " index=" << sample.index << " pts-us=" << time_text(t.pts) << " duration-us=" << t.duration << " shift-us=" << t.shift
+    out << "\n    sample metric=" << score.metric.name << " side=" << score.side << " index=" << sample.index << " pts-us=" << time_text(t.pts) << " duration-us=" << t.duration << " shift-us=" << t.shift
         << " left-key=" << FrameMetadata::make_frame_key(t.left_pts, t.left_generation) << " right-key=" << FrameMetadata::make_frame_key(t.right_pts, t.right_generation);
 
-    if (metric.reply == fipc::MetricContract::Calibrated) {
+    if (metric.has("raw")) {
       out << " raw=" << fipc::decimal(sample.raw);
     }
 
@@ -546,7 +418,7 @@ std::string diagnostics(const Result& result, const Options& options) {
 
   // A no-reference request uses each input's own picture. A paired ROI
   // would be misleading when zoomed, with padding or with no overlap.
-  const bool nr_only = std::all_of(result.scores.begin(), result.scores.end(), [](const Score& score) { return is_no_reference(score.name); });
+  const bool nr_only = std::all_of(result.scores.begin(), result.scores.end(), [](const Score& score) { return !score.paired(); });
 
   out << "PixVQA #" << result.id << (nr_only ? " left=" : " reference=") << (ctx.swapped ? rendition : "left") << "[" << result.left_key << "]" << (nr_only ? " right=" : " test=") << (ctx.swapped ? "left" : rendition) << "["
       << result.right_key << "]";
@@ -568,92 +440,6 @@ std::string diagnostics(const Result& result, const Options& options) {
   out << " status=" << result.status() << " canvas=" << result.canvas.width << "x" << result.canvas.height << " sources=" << result.left_source.width << "x" << result.left_source.height << "/" << result.right_source.width << "x"
       << result.right_source.height << " pts-us=" << time_text(t.pts) << " left-pts-us=" << time_text(t.left_pts) << " right-pts-us=" << time_text(t.right_pts) << " shift-us=" << t.shift;
 
-  bool sample = false, pu = false, xpsnr = false;
-  std::string clamp;
-
-  for (const auto& score : result.scores) {
-    if (!score.unavailable.empty() || !score.side.empty()) {
-      continue;
-    }
-
-    const auto& metric = fipc::contract(score.name);
-    if (metric.reply == fipc::MetricContract::Clamped) {
-      pu = true;
-      clamp = score.clamp;
-    } else if (metric.signal == fipc::MetricContract::TemporalYuv) {
-      xpsnr = true;
-    } else if (metric.signal == fipc::MetricContract::SampleYuv) {
-      sample = true;
-    }
-  }
-
-  const auto conversion = [&](int depth) {
-    if (result.left.rgb_depth == 8) {
-      out << "rgb24->bt709-limited-420p8";
-    } else {
-      out << "rgb48le->" << (result.left.hdr() ? "bt2020nc" : "bt709") << "-limited-444p" << depth;
-    }
-  };
-
-  if (sample) {
-    out << " converted-comparison-pixels=";
-    conversion(16);
-  }
-
-  if (xpsnr) {
-    out << " xpsnr-input=";
-    conversion(pixvqa::depth_8_or_10(result.left.rgb_depth));
-    out << " xpsnr-order=" << pixvqa::xpsnr_temporal_order(pixvqa::xpsnr_integer_rate(ctx.rate.num, ctx.rate.den));
-  }
-
-  if (!result.cambi.version.empty()) {
-    out << " cambi-input=limited-luma" << result.cambi.depth << " libvmaf=" << result.cambi.version << " commit=" << result.cambi.commit;
-  }
-
-  const auto& vmaf = result.vmaf;
-
-  if (!vmaf.model.empty()) {
-    out << " vmaf-model=" << vmaf.model << " vmaf-input=";
-
-    if (result.left.hdr()) {
-      if (result.left.transfer == "hlg" || result.right.transfer == "hlg") {
-        out << "HLG → PQ ";
-      }
-
-      out << "bt2020nc-pq";
-    } else {
-      out << "bt709";
-    }
-
-    out << "-limited-420p" << vmaf.depth;
-
-    if (!sequence) {
-      out << " fps=" << ctx.rate.num << "/" << ctx.rate.den;
-    }
-
-    out << " model-sha256=" << vmaf.sha256 << " libvmaf=" << vmaf.version << " commit=" << vmaf.commit << " zimg=" << vmaf.zimg << " color-ref=" << vmaf.color_ref << " color-dist=" << vmaf.color_dist;
-  }
-
-  if (pu) {
-    out << " pu21=bt2020-display-nits";
-
-    if (clamp != "none") {
-      out << " pu21-clamped=" << clamp;
-    }
-  }
-
-  if (!result.device.empty()) {
-    out << " " << result.device;
-  }
-
-  if (!result.cvvdp_display.empty()) {
-    out << " cvvdp-display=" << result.cvvdp_display;
-
-    if (fipc::cvvdp_renders_pq(result.cvvdp_display) && (result.left.transfer == "hlg" || result.right.transfer == "hlg")) {
-      out << " cvvdp-input=HLG → PQ";
-    }
-  }
-
   for (const auto& entry : result.models) {
     describe_model(out, entry.first, entry.second);
   }
@@ -663,9 +449,9 @@ std::string diagnostics(const Result& result, const Options& options) {
   }
 
   for (const auto& score : result.scores) {
-    out << (sequence ? "\n  " : " ") << score.name;
+    out << (sequence ? "\n  " : " ") << score.metric.name;
 
-    if (!score.side.empty()) {
+    if (!score.paired()) {
       out << "[" << score.side << "]";
     }
 
@@ -682,7 +468,7 @@ std::string diagnostics(const Result& result, const Options& options) {
         out << score.value;
       }
 
-      if (!sequence && score.side.empty() && score.frame_estimate()) {
+      if (!sequence && score.paired() && score.frame_estimate()) {
         out << " (single-frame estimate)";
       }
 
@@ -693,37 +479,55 @@ std::string diagnostics(const Result& result, const Options& options) {
         out << " estimated-mos=unavailable(" << score.mos_unavailable << ")";
       }
 
-      if (!score.side.empty()) {
-        const auto& picture = score.side == "left" ? result.left : result.right;
-        const auto layout = fipc::contract(score.name).reply;
-
-        out << (sequence ? " (pooled, " : score.frame_estimate() ? " (single-frame estimate, " : " (");
-
-        const auto note = transfer_note(result, score);
-        out << (!note.empty() ? note : picture.hdr() ? to_upper_case(picture.transfer) : "SDR");
-
-        if (picture.nr.str() != picture.active.str()) {
-          out << ", crop=" << picture.nr.str();
-        }
-
-        if (layout == fipc::MetricContract::Windowed) {
-          out << ", spatial-samples=" << score.spatial_samples;
-
-          if (score.windows && result.simple.fixed && score.spatial_samples == 1) {
-            out << ", single window";
-          }
-        } else if (layout == fipc::MetricContract::Luma) {
-          out << ", eotf=" << score.effective;
-        } else if (layout == fipc::MetricContract::Calibrated) {
-          out << ", raw=" << fipc::decimal(score.raw) << ", effective=" << score.effective;
-        }
-
-        out << ")";
+      if (score.metric.has("raw")) {
+        out << " raw=" << fipc::decimal(score.raw);
       }
     }
 
-    if (sequence && !score.pooled_only() && (score.unavailable.empty() || !score.qcs_unavailable.empty())) {
-      out << " basis=" << score.kind(ctx.mode) << " pooling=" << score.pooling();
+    if (!score.input.empty()) {
+      out << " input=" << score.input << " effective=" << score.effective;
+
+      const auto note = transfer_note(result, score);
+      if (!note.empty()) {
+        out << " (" << note << ")";
+      }
+
+      if (!score.clamp.empty() && score.clamp != "none") {
+        out << " clamped=" << score.clamp;
+      }
+
+      if (!score.paired()) {
+        const auto& picture = score.side == "left" ? result.left : result.right;
+        if (picture.nr.str() != picture.active.str()) {
+          out << " crop=" << picture.nr.str();
+        }
+
+        if (!sequence && score.frame_estimate()) {
+          out << " (single-frame estimate)";
+        }
+      }
+    }
+
+    if (sequence && score.sampling.step) {
+      const auto& sampling = score.sampling;
+      out << " basis=" << score.kind(ctx.mode) << " pooling=" << score.metric.pooling;
+
+      if (sampling.window || sampling.step > 1) {
+        out << " sampling=" << sampling.strategy;
+
+        if (sampling.window) {
+          out << " window=" << sampling.window;
+        }
+
+        out << " step=" << sampling.step << " offset=" << sampling.offset << " intervals=" << result.timeline.size() / sampling.step << " tail-frames=" << result.timeline.size() % sampling.step;
+
+        if (ctx.rate.num) {
+          out << " spacing-s=" << ctx.rate.seconds(sampling.step);
+        }
+      }
+    }
+
+    if (sequence && !score.pooled_only() && score.sampling.step) {
       describe_consistency(out, result, score);
     }
   }
@@ -745,7 +549,7 @@ std::string preload_message(const Result& result, bool verbose) {
     const auto& model = entry.second;
 
     if (!model.unavailable.empty()) {
-      out << label(metric) << " " << reason_text(model.unavailable);
+      out << model.label << " " << reason_text(model.unavailable);
 
       if (verbose) {
         out << " (" << model.unavailable << ")";
@@ -774,7 +578,9 @@ std::string failure_message(pixvqa_ipc::ErrorCode code) {
     case ErrorCode::Launch:
       return "Could not start PixVQA. Check --pixvqa.";
     case ErrorCode::IncompatibleWorker:
-      return "Incompatible PixVQA version. Check the worker selected by --pixvqa.";
+      return "Incompatible PixVQA version. Use a worker with " + fipc::protocol() + ".";
+    case ErrorCode::Selection:
+      return "Check the selected metrics with --metrics help.";
     case ErrorCode::FrameLimit:
       return "Try a shorter capture or a smaller buffer.";
     case ErrorCode::Timeout:
@@ -785,10 +591,6 @@ std::string failure_message(pixvqa_ipc::ErrorCode code) {
       return "Buffer too large. Try Alt+M or a smaller buffer.";
     case ErrorCode::PictureTooLarge:
       return "Picture too large for PixVQA.";
-    case ErrorCode::ReferenceColor:
-      return "Check the color settings for the left video.";
-    case ErrorCode::TestColor:
-      return "Check the color settings for the right video.";
     case ErrorCode::ComparisonChanged:
       return "The input changed during measurement.";
     case ErrorCode::Cancelled:
@@ -811,7 +613,7 @@ std::string result_message(const Result& result, const Options& options) {
   } else {
     for (const auto& score : result.scores) {
       if (!score.unavailable.empty()) {
-        title = label(score.name) + " " + issue(result, score, options);
+        title = score.metric.label + " " + issue(score, options, result.timeline.size());
         break;
       }
 
@@ -820,7 +622,7 @@ std::string result_message(const Result& result, const Options& options) {
       }
 
       if (options.qcs && !frame && !score.qcs_unavailable.empty() && score.qcs_unavailable != "disabled") {
-        title = label(score.name) + " " + qcs_issue(result, score);
+        title = score.metric.label + " " + qcs_issue(score);
       }
     }
   }
@@ -829,11 +631,9 @@ std::string result_message(const Result& result, const Options& options) {
   // simpler selections the paired scores fit on one line by themselves.
   std::string scores;
 
-  for (const auto* name : {"vmaf", "cvvdp"}) {
-    for (const auto& score : result.scores) {
-      if (score.name == name && score.unavailable.empty()) {
-        scores += "  " + label(name) + " " + number(score);
-      }
+  for (const auto& score : result.scores) {
+    if (score.paired() && score.metric.has("featured") && score.unavailable.empty()) {
+      scores += "  " + score.metric.label + " " + number(score);
     }
   }
 
@@ -848,13 +648,13 @@ std::string result_message(const Result& result, const Options& options) {
       scores += first ? (score.side == "left" ? "\nLeft  " : "\nRight  ") : "  |  ";
 
       if (!score.mos_method.empty()) {
-        const auto& metric = fipc::contract(score.name);
-        scores += string_sprintf("%s est. MOS %.2f", metric.short_label ? metric.short_label : metric.label, score.estimated_mos);
+        const auto& metric = score.metric;
+        scores += string_sprintf("%s est. MOS %.2f", metric.brief.c_str(), score.estimated_mos);
       } else {
-        scores += label(score.name) + " " + number(score);
+        scores += score.metric.label + " " + number(score);
       }
 
-      if (result.experimental(score)) {
+      if (score.experimental) {
         scores += " (" + transfer_note(result, score) + ")";
       }
 
@@ -891,7 +691,7 @@ std::string result_message(const Result& result, const Options& options) {
         scores += "  |  ";
       }
 
-      scores += label(score.name) + " " + number(score);
+      scores += score.metric.label + " " + number(score);
     }
 
     if (!scores.empty() && !title.empty()) {

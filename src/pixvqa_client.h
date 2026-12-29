@@ -13,13 +13,16 @@
 #include <thread>
 #include <vector>
 #include "metrics_options.h"
-#include "pixvqa/fipc_sequence.hpp"
+#include "pixvqa/fipc_catalog.hpp"
 #include "pixvqa_error.h"
 #include "pixvqa_picture.h"
 
 struct AVFrame;
 
 namespace pixvqa_ipc {
+
+// Query an installed worker without activating any models.
+std::string metric_help(const std::string& executable);
 
 // Only used for preloading. Each job negotiates its own pictures and crops.
 struct PreloadInputs {
@@ -77,55 +80,55 @@ struct FailedSample {
   std::string reason;
 };
 
-struct Score {
-  std::string name;
-  double value{0};
-  bool perfect{false};
-  std::string unavailable;
-  std::string clamp;
-  std::string side, effective;
-  double raw{0};
+struct Sampling {
+  std::string strategy;
+  uint64_t step{0}, offset{0}, minimum{0}, window{0};
 
-  // Companion estimate for a pooled CVQA result. Zero height means the
-  // worker did not negotiate MOS. Never substitute this value for QCS.
+  bool operator==(const Sampling& other) const { return strategy == other.strategy && step == other.step && offset == other.offset && minimum == other.minimum && window == other.window; }
+};
+
+struct Score {
+  fipc::Metric metric;
+  std::string side, input, effective;
+  Sampling sampling;
+  bool experimental{false};
+
+  double value{0}, raw{0};
+  bool perfect{false};
+  std::string unavailable, hint, clamp;
+  bool retry_full{false};
+
   int mos_height{0};
   double estimated_mos{0};
   std::string mos_method, mos_version, mos_unavailable;
 
   std::vector<Sample> samples;
   std::vector<FailedSample> failures;
-  bool windows{false};  // SimpleVQA regression trace, as opposed to a legacy pooled-only score.
-  uint64_t excluded{0}, worst_index{0}, spatial_samples{0};
+  uint64_t excluded{0}, worst_index{0};
 
   double minimum{0}, qcs{0};
   bool minimum_perfect{false};
   fipc::Bounds bounds{};
   std::string qcs_unavailable, sample_error;
 
-  bool pooled_only() const { return fipc::pooled_only(name, windows); }
+  bool paired() const { return side == "pair"; }
+  bool pooled_only() const { return metric.delivery == "pooled"; }
+  bool supports_qcs() const { return metric.supports_qcs(); }
+  bool frame_estimate() const { return metric.has("estimate"); }
+  uint64_t received() const { return samples.size() + excluded; }
 
-  bool supports_qcs() const { return fipc::supports_qcs(name, windows); }
-
-  bool frame_estimate() const { return fipc::contract(name).frame_estimate; }
-
-  const char* kind(Mode mode) const;
-  const char* pooling() const;
+  const char* kind(Mode mode) const { return mode == Mode::Frame ? (frame_estimate() ? "single-frame-estimate" : "frame") : metric.kind.c_str(); }
 };
 
 struct ModelInfo {
-  std::string device, fallback, revision, checkpoint, profile, unavailable;
+  struct Property {
+    std::string name, type, value;
+  };
+
+  std::string label, device, fallback, revision, unavailable;
   bool warm{false};
   uint64_t rss{0}, allocated{0}, reserved{0};
-};
-
-struct VmafInfo {
-  std::string model, sha256, version, commit, zimg, color_ref, color_dist;
-  int depth{0};
-};
-
-struct CambiInfo {
-  std::string version, commit, zimg;
-  int depth{0};
+  std::vector<Property> properties;
 };
 
 struct Dimensions {
@@ -144,14 +147,9 @@ struct Result {
   std::string worker, protocol, version, build;
   bool qcs_enabled{false};
   std::string qcs_ranges;
-  std::string simple_sampling;  // fixed, native, legacy or empty if not requested
-  fipc::SimpleSchedule simple;
-
-  std::string device;
-  std::map<std::string, ModelInfo> models;  // FIPC metric name -> load or preload outcome
-  std::string cvvdp_display;
-  VmafInfo vmaf;
-  CambiInfo cambi;
+  std::vector<std::string> selected;
+  std::map<std::string, std::string> settings;
+  std::map<std::string, ModelInfo> models;
 
   std::vector<Score> scores;
   std::vector<Timing> timeline;
@@ -163,10 +161,6 @@ struct Result {
   std::string export_error;
   std::vector<std::string> files;
 
-  bool has_model(const std::string& metric) const { return models.count(metric) != 0; }
-
-  std::string effective_transfer(const Score& score) const;
-  bool experimental(const Score& score) const;
   const char* status() const;
 };
 

@@ -14,6 +14,9 @@
 
 namespace fipc {
 
+constexpr char minor_version[] = "5";
+inline std::string protocol() { return std::string("FIPC/3.") + minor_version; }
+
 constexpr size_t max_line = 4096;  // excluding LF
 constexpr size_t max_metrics = 32;
 constexpr uint64_t max_dimension = 8192;
@@ -30,15 +33,18 @@ inline bool token(const std::string& value) {
       "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.+:,") == std::string::npos;
 }
 
-inline std::vector<std::string> list(const std::string& value) {
+inline bool identifier(const std::string& value) {
+  return !value.empty() && value.size() <= 64 &&
+         value.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos;
+}
+
+inline std::vector<std::string> list(const std::string& value, bool (*valid)(const std::string&) = identifier) {
   std::vector<std::string> result;
   size_t start = 0;
   for (;;) {
     const auto end = value.find(',', start);
     const auto name = value.substr(start, end - start);
-    require(!name.empty() && name.size() <= 64 &&
-                name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos &&
-                result.size() < max_metrics && std::find(result.begin(), result.end(), name) == result.end(),
+    require(valid(name) && result.size() < max_metrics && std::find(result.begin(), result.end(), name) == result.end(),
             "invalid or repeated name in list");
     result.push_back(name);
     if (end == std::string::npos) return result;

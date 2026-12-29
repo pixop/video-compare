@@ -2506,7 +2506,11 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
       // Exactly two pictures per CVQA interval at either rate.
       const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
-      const auto opts = vmaf_uhd() ? "duration=0.1:cvqa-interval=0.033333:threads=4" : "duration=0.2:cvqa-interval=0.066667:threads=4";
+      std::string opts = vmaf_uhd() ? "duration=0.1:threads=4" : "duration=0.2:threads=4";
+
+      if (nr) {
+        opts += vmaf_uhd() ? ":cvqa-interval=0.033333" : ":cvqa-interval=0.066667";
+      }
 
       config.metrics = metrics::parse({nr ? "vmaf,cvqa-hdr-nr" : "vmaf"}, {opts}, {}, {worker});
     } else {
@@ -2515,7 +2519,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       const bool nr = std::getenv("PIXVQA_TEST_CVQA") != nullptr;
       const std::vector<std::string> bounds = nr ? std::vector<std::string>{"cvqa-hdr-nr=7:8"} : std::vector<std::string>{};
 
-      config.metrics = metrics::parse({nr ? "pu21-psnr,nr" : "pu21-psnr"}, {"duration=1.6:cvqa-interval=0.25:threads=4"}, bounds, {worker});
+      config.metrics = metrics::parse({nr ? "pu21-psnr,nr" : "pu21-psnr"}, {nr ? "duration=1.6:cvqa-interval=0.25:threads=4" : "duration=1.6:threads=4"}, bounds, {worker});
     }
   } else if (scenario == Scenario::HdrFrameMetrics) {
     const auto* worker = std::getenv("PIXVQA_BIN");
@@ -2797,12 +2801,12 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     for (const char* token : {
              "mode=buffer pairs=64 ",
              "mode=capture pairs=64 ",
-             "simplevqa-sampling=fixed",
+             "basis=window pooling=mean-fp32 sampling=fixed window=32 step=32 offset=0 intervals=2 tail-frames=0",
 
              "sample metric=simplevqa side=left index=0 pts-us=0 ",
              "sample metric=simplevqa side=right index=32 pts-us=1280000 ",
 
-             "basis=window pooling=mean-fp32 samples=2 excluded=0",
+             "samples=2 excluded=0",
              " predictions=[0:",
              ",32:",
              " estimated-mos=",
@@ -2830,7 +2834,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     }
 
     if (metrics_list.find("cambi") != std::string::npos) {
-      expected.insert(expected.end(), {"cambi-input=limited-luma10", "basis=per-frame pooling=mean", "sample metric=cambi side="});
+      expected.insert(expected.end(), {"input=limited-luma10", "basis=per-frame pooling=mean", "sample metric=cambi side="});
     }
 
     for (const auto* token : expected) {
@@ -2873,8 +2877,8 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
       const auto result = output.substr(at, output.find("PixVQA #", at + 1) - at);
       const auto header = result.substr(0, result.find('\n'));
 
-      if (header.find(std::string("vmaf-model=") + expected.model + " ") == std::string::npos || header.find("color-ref=limited:bt2020:pq:bt2020nc color-dist=limited:bt2020:pq:bt2020nc") == std::string::npos ||
-          header.find("fps=" + std::to_string(expected.fps) + "/1") == std::string::npos) {
+      if (header.find(std::string("vmaf-id=") + expected.model + " ") == std::string::npos || header.find("vmaf-color-ref=limited:bt2020:pq:bt2020nc") == std::string::npos ||
+          header.find("vmaf-color-dist=limited:bt2020:pq:bt2020nc") == std::string::npos || header.find("vmaf-fps-num=" + std::to_string(expected.fps) + " ") == std::string::npos) {
         return false;
       }
 
@@ -2924,7 +2928,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         return true;
       }
 
-      if (header.find("step=8 spacing-s=0.266666667 samples-per-s=3.75 intervals=" + std::to_string(intervals) + " tail-frames=" + std::to_string(count % 8)) == std::string::npos) {
+      if (result.find("step=8 offset=4 intervals=" + std::to_string(intervals) + " tail-frames=" + std::to_string(count % 8) + " spacing-s=0.266666667") == std::string::npos) {
         return false;
       }
 
@@ -2943,7 +2947,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
         const auto summary = result.substr(at, result.find('\n', at) - at);
         const auto qcs = summary.find("QCS=");
 
-        if (summary.find(hlg ? "pooled, HLG → PQ, 1000 nits" : "pooled, PQ") == std::string::npos || summary.find("samples=" + std::to_string(intervals) + " excluded=0") == std::string::npos ||
+        if (summary.find(hlg ? "effective=pq (HLG → PQ, 1000 nits)" : "effective=pq basis=sampled") == std::string::npos || summary.find("samples=" + std::to_string(intervals) + " excluded=0") == std::string::npos ||
             summary.find(hlg ? "worst-index=12 " : "worst-index=4 ") == std::string::npos || summary.find("bounds=7:8") == std::string::npos || qcs == std::string::npos ||
             std::abs(std::stod(summary.substr(key.size())) - (hlg ? 7.78863934 : 7.85103725)) > 1e-4 || std::abs(std::stod(summary.substr(qcs + 4)) - (hlg ? 78.83541032 : 85.10372518)) > 0.001) {
           return false;
@@ -3003,9 +3007,9 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
           score += key.size();
 
-          const auto label = hlg ? " (single-frame estimate, HLG → PQ, 600 nits" : " (single-frame estimate, PQ";
+          const auto label = hlg ? "effective=pq (HLG → PQ, 600 nits) (single-frame estimate)" : "effective=pq (single-frame estimate)";
 
-          return line.find(label, score) != std::string::npos && line.find(label, score) == line.find(' ', score) && std::abs(std::stod(line.substr(score)) - (hlg ? 7.87375509 : 7.85103728)) < 0.0001;
+          return line.find(label, score) < line.find(" cvqa-hdr-nr[", score) && std::abs(std::stod(line.substr(score)) - (hlg ? 7.87375509 : 7.85103728)) < 0.0001;
         };
 
         if (!check_nr("left", transfer == "ref-color=hlg") || !check_nr("right", transfer == "ref-color=pq")) {

@@ -6,7 +6,7 @@
 namespace pixvqa_ipc {
 
 // The UI uses the code. Verbose output and reports retain the full diagnostic.
-enum class ErrorCode { None, Other, NotFound, Launch, IncompatibleWorker, FrameLimit, Timeout, WorkerStopped, SnapshotTooLarge, PictureTooLarge, ReferenceColor, TestColor, ComparisonChanged, Cancelled };
+enum class ErrorCode { None, Other, NotFound, Launch, IncompatibleWorker, Selection, FrameLimit, Timeout, WorkerStopped, SnapshotTooLarge, PictureTooLarge, ComparisonChanged, Cancelled };
 
 struct Error {
   ErrorCode code{ErrorCode::None};

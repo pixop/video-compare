@@ -1,0 +1,43 @@
+< FIPC/3 READY minor=5 version=fixture build=cpu formats=rgb24,rgb48le modes=frame,stream,buffer,capture max-side=8192 max-bytes=53084160 max-frames=1000000 max-pixels=8847360
+> FIPC/3 DESCRIBE
+< FIPC/3 METRIC name=psnr label=PSNR brief=PSNR unit=none decimals=3 kind=per-frame pooling=mean-mse delivery=live model=none flags=sdr,hdr,perfect lower=30 upper=50 min=0 max=none
+< FIPC/3 METRIC name=ssim label=SSIM brief=SSIM unit=none decimals=5 kind=per-frame pooling=mean delivery=live model=none flags=sdr,hdr lower=0.80000000000000004 upper=1 min=-1.0000100000000001 max=1.0000100000000001
+< FIPC/3 METRIC name=msssim label=MS-SSIM brief=MS-SSIM unit=none decimals=5 kind=per-frame pooling=mean delivery=live model=none flags=sdr,hdr lower=0.80000000000000004 upper=1 min=-1.0000100000000001 max=1.0000100000000001
+< FIPC/3 METRIC name=pu21-psnr label=PU21-PSNR brief=PU21-PSNR unit=none decimals=3 kind=per-frame pooling=mean-mse delivery=live model=none flags=hdr,perfect,clamp lower=30 upper=50 min=none max=none
+< FIPC/3 METRIC name=pu21-ssim label=PU21-SSIM brief=PU21-SSIM unit=none decimals=5 kind=per-frame pooling=mean delivery=live model=none flags=hdr,clamp lower=0.80000000000000004 upper=1 min=-1.0000100000000001 max=1.0000100000000001
+< FIPC/3 METRIC name=pu21-msssim label=PU21-MS-SSIM brief=PU21-MS-SSIM unit=none decimals=5 kind=per-frame pooling=mean delivery=live model=none flags=hdr,clamp lower=0.80000000000000004 upper=1 min=-1.0000100000000001 max=1.0000100000000001
+< FIPC/3 METRIC name=cvqa-hdr-nr label=CVQA-HDR-NR brief=CVQA unit=none decimals=2 kind=sampled pooling=calibrated-raw-mean delivery=live model=device flags=sdr,hdr,side,estimate,raw,mos,complete,unconfigured lower=0 upper=10 min=none max=none
+< FIPC/3 METRIC name=xpsnr label=XPSNR brief=XPSNR unit=none decimals=3 kind=per-frame pooling=pooled-distortion delivery=deferred model=none flags=sdr,hdr,sequence,perfect,complete lower=30 upper=50 min=none max=none
+< FIPC/3 METRIC name=vmaf label=VMAF brief=VMAF unit=none decimals=2 kind=per-frame pooling=mean delivery=deferred model=native flags=sdr,hdr,estimate,featured,complete lower=70 upper=100 min=none max=none
+< FIPC/3 METRIC name=cambi label=CAMBI brief=CAMBI unit=none decimals=2 kind=per-frame pooling=mean delivery=live model=native flags=sdr,hdr,side,lower lower=none upper=none min=0 max=none
+< FIPC/3 METRIC name=simplevqa label=SimpleVQA brief=SimpleVQA unit=none decimals=2 kind=window pooling=mean-fp32 delivery=deferred model=device flags=sdr,side,sequence,complete,unconfigured lower=1 upper=5 min=none max=none
+< FIPC/3 METRIC name=cvvdp label=ColorVideoVDP brief=ColorVideoVDP unit=JOD decimals=2 kind=jod-equivalent pooling=cvvdp-jod delivery=deferred model=device flags=sdr,hdr,featured,complete,unconfigured lower=0 upper=10 min=none max=10
+< FIPC/3 METRIC name=hdr-chipqa label=HDR-ChipQA brief=HDR-ChipQA unit=none decimals=2 kind=pooled-only pooling=sequence-regression delivery=pooled model=cpu flags=sdr,hdr,side,sequence,unconfigured lower=none upper=none min=none max=none
+< FIPC/3 PRESET name=auto sdr=psnr,ssim,msssim,vmaf hdr=pu21-psnr,pu21-ssim,pu21-msssim,vmaf help=Choose_metrics_for_the_current_inputs
+< FIPC/3 PRESET name=pu21 sdr=pu21-psnr,pu21-ssim,pu21-msssim hdr=pu21-psnr,pu21-ssim,pu21-msssim help=Compare_HDR_display_light
+< FIPC/3 PRESET name=nr sdr=cvqa-hdr-nr,simplevqa hdr=cvqa-hdr-nr help=Estimate_quality_on_each_side
+< FIPC/3 PRESET name=all sdr=psnr,ssim,msssim,vmaf,cvvdp,cambi,xpsnr,hdr-chipqa,cvqa-hdr-nr,simplevqa hdr=psnr,ssim,msssim,pu21-psnr,pu21-ssim,pu21-msssim,vmaf,cvvdp,cambi,xpsnr,hdr-chipqa,cvqa-hdr-nr help=Run_all_applicable_metrics
+< FIPC/3 OPTION name=cvqa-interval metric=cvqa-hdr-nr type=positive default=1 choices=none help=Seconds_between_samples
+< FIPC/3 OPTION name=simplevqa-step metric=simplevqa type=choice default=32 choices=32,native help=Frames_per_score_or_original_timing
+< FIPC/3 OPTION name=cvvdp-display metric=cvvdp type=choice default=auto choices=auto,standard_fhd,standard_4k,standard_hdr_pq,standard_hdr_hlg help=Display
+< FIPC/3 OPTION name=vmaf-distance metric=vmaf type=choice default=auto choices=auto,1.5h,3h,5h help=Viewing_distance_in_picture_heights
+< FIPC/3 ENDINFO
+> FIPC/3 BEGIN id=1 mode=buffer count=2 metrics=psnr,xpsnr device=cpu threads=1 width=2 height=2 format=rgb24 left=left right=right-1 left-trc=bt709 right-trc=bt709 reference=left timebase=1:1000000 fps-num=25 fps-den=1 fps-confidence=estimated canvas=2:2 roi=0:0:2:2 left-active=0:0:2:2 right-active=0:0:2:2 left-nr=0:0:2:2 right-nr=0:0:2:2 left-color=bt709:rgb:full:8:full:8 right-color=bt709:rgb:full:8:full:8 left-levels=1:100:1000:1.2000000476837158 right-levels=1:100:1000:1.2000000476837158 nr-sides=none qcs=on ranges=none tick-us=1 left-height=2 right-height=2
+< FIPC/3 PLAN id=1 metric=psnr side=pair input=bt709-limited-420p8 effective=bt709 experimental=no sampling=frame step=1 offset=0 minimum=1 window=0
+< FIPC/3 PLAN id=1 metric=xpsnr side=pair input=bt709-limited-420p8:order-1 effective=bt709 experimental=no sampling=frame step=1 offset=0 minimum=1 window=0
+< FIPC/3 ACCEPT id=1 next=none
+> FIPC/3 FRAME id=1 index=0 pts=0 duration=40000 left-pts=0 right-pts=0 left-key=0:0 right-key=0:0 left-bytes=12 right-bytes=12
+# 000000000000000000000000000000000000000000000000
+< FIPC/3 SCORE id=1 index=0 metric=psnr side=pair value=inf
+< FIPC/3 ACK id=1 index=0 next=none
+> FIPC/3 FRAME id=1 index=1 pts=40000 duration=40000 left-pts=40000 right-pts=40000 left-key=40000:0 right-key=40000:0 left-bytes=12 right-bytes=12
+# 000000000000000000000000000000000000000000000000
+< FIPC/3 SCORE id=1 index=1 metric=psnr side=pair value=inf
+< FIPC/3 ACK id=1 index=1 next=none
+> FIPC/3 END id=1 count=2
+< FIPC/3 SCORE id=1 index=0 metric=xpsnr side=pair value=inf
+< FIPC/3 SCORE id=1 index=1 metric=xpsnr side=pair value=inf
+< FIPC/3 SUMMARY id=1 metric=psnr side=pair samples=2 excluded=0 value=inf raw=none reason=none minimum=inf worst-index=0 qcs=100 qcs-reason=none lower=30 upper=50
+< FIPC/3 SUMMARY id=1 metric=xpsnr side=pair samples=2 excluded=0 value=inf raw=none reason=none minimum=inf worst-index=0 qcs=100 qcs-reason=none lower=30 upper=50
+< FIPC/3 DONE id=1 count=2 span-us=80000 status=ok
+> FIPC/3 QUIT

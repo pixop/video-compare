@@ -7,7 +7,7 @@ or score each video independently without a reference.
 ## Get started
 
 Install [PixVQA](https://github.com/pixop/pixvqa) separately. Use the
-standalone worker or a [compatible full build](PIXVQA_IPC.md#current-scope).
+standalone worker or a full build with [FIPC/3.5](PIXVQA_IPC.md#current-scope).
 When extracting a worker archive, keep `bin` and `share` together.
 Add `bin` to `PATH` or pass `--pixvqa /path/to/bin/pixvqa`.
 Packages marked `no-vmaf` omit VMAF and CAMBI.
@@ -34,8 +34,9 @@ forward. To change the capture length, add `--metrics-options duration=5`
 for five seconds.
 
 Use `--metrics auto` to let PixVQA choose metrics by video format. To keep the built-in
-frame scores too, use `--metrics builtin,auto`. Run `video-compare --metrics help`
-for the complete list.
+frame scores too, use `--metrics builtin,auto`. To list the metrics,
+presets and settings from your installation, run `video-compare --metrics help`.
+Include `--pixvqa /path/to/bin/pixvqa` if the worker is outside `PATH`.
 
 ## Compare HLG and PQ
 

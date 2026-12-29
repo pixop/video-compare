@@ -77,7 +77,7 @@ player after changing the worker's configuration or model files.
 
 ## Buffer and timed scoring
 
-Select external metrics and use a **FIPC/3.4** worker. These three shortcuts
+Select external metrics and use a **FIPC/3.5** worker. These three shortcuts
 use the same converted comparison pictures. No additional CLI flags are
 needed to enable sequence scoring. With a selection such as
 `--metrics builtin,pu21,nr`, **M** includes both backends. Only PixVQA
@@ -180,9 +180,8 @@ These are model estimates. The two extended methods are provisional.
 The height comes from each side after any input filters, independently
 of the visible crop and the other input's size. Scaling and cropping
 can still change the pixels scored by the model. Use `roi=full` for
-repeatable comparisons. A worker without the optional `cvqa-mos`
-capability still reports the ordinary CVQA score. Update both PixVQA
-and its Python adapter for MOS.
+repeatable comparisons. Use the Python adapter shipped with PixVQA
+for the estimated MOS.
 
 ## How to read QCS
 
@@ -391,9 +390,7 @@ For the original file-adapter cadence use
 rounded-fps intervals, normally about eight seconds. Motion windows
 overlap below 32 fps and leave gaps above 32 fps. At the end, a short
 motion window repeats the last real picture. The model still only scores
-complete spatial intervals. Earlier workers without SimpleVQA in their
-QCS capability list retain this original pooled-only behavior. Explicit
-`simplevqa-step=32` or SimpleVQA QCS bounds require a current worker.
+complete spatial intervals.
 
 Use 64 frames for a quick local check. For a close decision, repeat on
 another section or try `-f 128`. Keep the start frame, frame rate and
@@ -410,16 +407,18 @@ and start index for dips, or use a consistent target range such as
 
 ## Current scope
 
-Use a PixVQA executable that accepts `--frame-ipc-worker`. No-reference
-CVQA estimates require FIPC/3.2 or newer. Sequence jobs require at least
-3.3. VMAF, XPSNR and SimpleVQA require 3.4. CAMBI, ColorVideoVDP, HDR-ChipQA
-and selectable VMAF distances are optional 3.4 capabilities. The client also
-supports 3.1 for native RGB24 and RGB48LE and 3.0 for SDR RGB24.
+Use a PixVQA worker with **FIPC/3.5**. Both the standalone worker and
+the full CLI support `--frame-ipc-worker`. An incompatible worker stops
+the measurement. Playback continues.
 
-video-compare accepts **FIPC/3.0 through 3.4**. It ignores unfamiliar names
-in the worker’s capability lists. A newer protocol version or an unexpected
-record field stops the metrics job. Playback continues. Check `READY` for
-the advertised capabilities when pairing different builds.
+`video-compare --metrics help` queries the installed worker for presets,
+individual metrics, settings and defaults. Add `--pixvqa PATH` to query a
+specific executable. Discovery runs without loading model weights.
+Without PixVQA on `PATH` the command lists the player settings and setup
+instructions. Availability still depends on the model files, device and
+input pictures.
+
+These are the selections in the matching PixVQA release.
 
 | Selection | Inputs and measurement |
 |---|---|
@@ -499,7 +498,7 @@ a mixed pair. `--libvmaf-options` controls the built-in FFmpeg filter.
 | `device` | `auto` | [Model device](#device-selection). Choose `cpu`, `cuda` (`gpu`) or experimental `mps`. For native-only jobs use `auto` or `cpu`. |
 | `threads` | `0` | Automatic up to four logical CPUs for RGB24 conversion and eight for RGB48LE. The temporal meters default to at most four. An explicit integer from 1 to 256 also sets the model's CPU thread budget. |
 | `roi` | `auto` | `auto` and `visible` compare the visible overlap. `full` uses the complete comparison area. NR uses each full active picture except with `visible`. All exclude known native-fit padding. |
-| `preload` | `off` | `on` starts the worker after the first synchronized pair and warms selected models. Older workers may load HDR-ChipQA on the first sequence. |
+| `preload` | `off` | `on` starts the worker after the first synchronized pair and warms selected models. |
 | `cvvdp-display` | `auto` | [ColorVideoVDP display](#colorvideovdp-and-hdr-chipqa) for the comparison signal. |
 | `vmaf-distance` | `auto` | [VMAF viewing distance](#hdr-and-sdr-vmaf) in picture heights, `1.5h`, `3h` or `5h`. |
 | `duration`, `cvqa-interval` | `10`, `1` | Requested media duration for **Alt+M** and CVQA interval for both sequence modes, in positive finite seconds. |
@@ -513,7 +512,9 @@ Preferences in `video-compare.opt` come first, followed by explicit
 lists replace earlier lists. Later settings and ranges override by key.
 Contradictory assignments in one value are errors. Bounds must be finite,
 strictly increasing and for selected QCS-eligible metrics. Explicit ranges
-conflict with `qcs=off`.
+conflict with `qcs=off`. The player checks syntax and general settings at
+startup. Metric names, metric options and QCS eligibility are checked
+when PixVQA connects, on the first measurement or during preload.
 
 Only the command line or an explicitly chosen profile may supply
 `--pixvqa` or enable exports. An automatic profile may specify `export=off`.
@@ -568,9 +569,10 @@ Use `-v` to inspect a measurement or diagnose an unavailable score.
   `levels=applied-gain:sdr-white:hlg-peak:gamma`, and `active` and `nr` as
   `x:y:width:height`. The ordinary SDR pipeline uses BT.709 defaults for
   missing narrow-gamut tags. Unsupported color descriptions produce an
-  explicit reason. A `pu21-clamped` flag identifies the visual side with
+  explicit reason. A `clamped` flag identifies the visual side with
   components or luminance outside the encoder range 0.005–10,000 nits.
-* `converted-comparison-pixels` describes the sample representation. Full
+* `input` names the scoring domain and `effective` identifies the transfer.
+  For sample-domain PSNR and similarity metrics, full
   RGB24 becomes 8-bit limited-range BT.709 4:2:0, with centered 2 × 2
   chroma averaging. Full RGB48LE becomes co-sited 16-bit limited-range
   4:4:4, using BT.2020 non-constant luminance for HDR and BT.709 for SDR.
@@ -596,7 +598,7 @@ reports. [The client](../src/pixvqa_client.cpp) clones reference-counted
 frames and checks reply order on the worker thread. Only that thread uses
 [the SDL pipes](../src/pixvqa_process.cpp). [Reply validation](../src/pixvqa_reply.cpp)
 checks the negotiated inputs, sample coverage and summary fields against
-[PixVQA’s metric contracts](../third_party/pixvqa/fipc_sequence.hpp).
+[the worker catalog](../third_party/pixvqa/fipc_catalog.hpp) and job plan.
 PixVQA selects models, validates predictions and computes pooled scores.
 
 Startup and transfer inactivity have separate 5-second limits. Native
@@ -853,18 +855,19 @@ playback is faster than processing.
 
 ### Protocol compatibility
 
-PixVQA maintains the protocol in `docs/FRAME_IPC.md` and the metric
-table in `include/pixvqa/fipc_sequence.hpp`. It defines how to interpret
-scores, transfers and preload requirements. The shared input rules are
-in `metric_inputs.hpp`. For a new metric that uses an existing input
-and reply layout, copy the updated headers into `third_party/pixvqa/`
-and rebuild. The table supplies the names in
-`--metrics help` and `all`. The worker advertises its available subset
-in `READY`. The `auto` and `nr` presets stay explicit in video-compare.
+PixVQA documents FIPC/3.5 in `docs/FRAME_IPC.md`. See the [complete
+exchange](../tests/fixtures/fipc35.golden) for two RGB24 pairs. The
+player reads `METRIC`, `PRESET` and `OPTION` records once per worker
+process. Each job supplies the picture geometry and settings. PixVQA
+returns a plan or reason for each metric and side. The player uses
+`next` on `ACCEPT` and `ACK` to include the requested independent crops,
+always bounded by the validated local picture regions.
 
-Check the vendored headers, golden exchanges and HLG fixtures against
-the PixVQA checkout. The extension test builds the client with four
-temporary metric entries and checks a mixed job and both export formats.
+Adding a model or metric that fits the existing input and result types
+requires only a PixVQA update. Change the shared protocol headers when
+introducing a new wire capability. The extension test advertises four
+unfamiliar metrics, a preset and an option to the built client. It checks
+selection, display, partial results and both export formats.
 
 ```sh
 make check-pixvqa-contract PIXVQA_SOURCE=/path/to/pixvqa

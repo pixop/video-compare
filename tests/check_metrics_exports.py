@@ -1,4 +1,4 @@
-"""Round-trip video-compare's v1 reports with independent standard-library readers."""
+"""Round-trip video-compare's v2 reports with independent standard-library readers."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -28,18 +28,18 @@ def reject_constant(token):
 
 def compare_csv(path, report):
     job = report["job"]
-    common = dict(schema_version=1, job_id=job["job_id"], export_id=job["export_id"],
+    common = dict(schema_version=2, job_id=job["job_id"], export_id=job["export_id"],
                   mode=job["mode"], job_status=job["status"])
     with path.open(encoding="utf-8", newline="") as stream:
         reader = csv.DictReader(stream, strict=True)
         assert len(set(reader.fieldnames)) == len(reader.fieldnames)
         rows = list(reader)
     expected = []
-    for group in ("job", "options", "worker"):
+    for group in ("job", "options", "worker", "settings"):
         for field, value in report[group].items():
             expected.append(dict(record=group, field=field, data=value))
-    for group, key in (("input", "side"), ("model", "metric")):
-        for name, metadata in report[group + "s"].items():
+    for group, table, key in (("input", "inputs", "side"), ("model", "models", "metric"), ("sampling", "sampling", "metric")):
+        for name, metadata in report[table].items():
             for field, value in metadata.items():
                 expected.append(dict(record=group, field=field, data=value, **{key: name}))
     for group, record in (("timeline", "pair"), ("summaries", "summary"), ("samples", "sample")):
@@ -93,7 +93,7 @@ def validate_trace(summaries, samples):
             continue
         if valid:
             minimum = min(valid, key=number)
-            worst = max(valid, key=number) if s["metric"] == "cambi" else minimum
+            worst = max(valid, key=number) if s["lower_is_better"] in ("true", True) else minimum
             assert minimum["value"] == s["minimum"] and minimum["status"] == s["minimum_status"]
             assert worst["index"] == s["worst_index"] and worst["pts_us"] == s["worst_pts_us"]
         if s["metric"] == "cambi":
@@ -101,9 +101,8 @@ def validate_trace(summaries, samples):
             if valid:
                 assert s["pooling"] == "mean"
                 assert math.isclose(number(s), math.fsum(map(number, valid))/len(valid), abs_tol=1e-10)
-        if s["kind"] == "window" and valid:
-            assert s["metric"] == "simplevqa" and s["pooling"] == "mean-fp32"
-            assert int(s["spatial_samples"]) == len(valid)
+        if s["pooling"] == "mean-fp32" and valid:
+            assert s["kind"] == "window"
             assert abs(number(s) - math.fsum(map(number, valid))/len(valid)) < 2e-6
         if s["qcs_status"] != "ok":
             assert s["qcs"] in (None, "")
@@ -126,7 +125,7 @@ def validate_trace(summaries, samples):
 
 def read_pair(path):
     report = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique, parse_constant=reject_constant)
-    assert report["schema_version"] == 1 and report["job"]["export_id"] == path.stem
+    assert report["schema_version"] == 2 and report["job"]["export_id"] == path.stem
     rows = compare_csv(path.with_suffix(".csv"), report)
     validate_trace([r for r in rows if r["record"] == "summary"], [r for r in rows if r["record"] == "sample"])
     validate_trace(report["summaries"], report["samples"])
@@ -145,6 +144,15 @@ def read_pair(path):
                 assert t[side + "_pts_us"] == job["start_" + side + "_pts_us"]
             pts = t[side + "_pts_us"]
             assert int(key.split(":")[0]) == (-(1 << 63) if pts is None else pts)
+    for metric, plan in report["sampling"].items():
+        step = plan["step"]
+        assert 0 <= plan["offset"] < step and plan["minimum"] > 0
+        assert (plan["intervals"], plan["tail_frames"]) == divmod(len(timeline), step)
+        for summary in report["summaries"]:
+            if summary["metric"] != metric or not summary["input"] or summary["kind"] == "pooled-only":
+                continue
+            trace = [s for s in report["samples"] if s["metric"] == metric and s["side"] == summary["side"]]
+            assert [s["index"] for s in trace] == [i * step + plan["offset"] for i in range(plan["intervals"])]
     for row in report["samples"]:
         assert timeline[row["index"]].items() <= row.items()
     return report
@@ -167,7 +175,7 @@ def offline(root, client):
         folder = root / name
         shutil.copytree(TESTS / "fixtures", folder / "tests" / "fixtures")
         if name == "disabled":
-            fixture = folder / "tests" / "fixtures" / "fipc34.golden"
+            fixture = folder / "tests" / "fixtures" / "fipc35.golden"
             fixture.write_text(fixture.read_text().replace("qcs=on", "qcs=off").replace(
                 "qcs=100 qcs-reason=none", "qcs=none qcs-reason=disabled"))
         run(name)
@@ -193,14 +201,14 @@ def offline(root, client):
             assert (model["peak_rss_bytes"], model["peak_allocated_bytes"], model["peak_reserved_bytes"]) == (1024, 256, 512)
         elif name == "windows":
             job = report["job"]
-            assert job["simplevqa_sampling"] == "fixed" and job["simplevqa_step"] == job["simplevqa_window"] == 32
-            assert job["simplevqa_tail_frames"] == 1 and job["simplevqa_intervals"] == 2
+            assert report["sampling"]["simplevqa"]["strategy"] == "fixed" and report["sampling"]["simplevqa"]["step"] == report["sampling"]["simplevqa"]["window"] == 32
+            assert report["sampling"]["simplevqa"]["tail_frames"] == 1 and report["sampling"]["simplevqa"]["intervals"] == 2
             assert [r["index"] for r in report["samples"]] == [0, 32]
             score, = report["summaries"]
             assert score["qcs"] == 56.25 and score["minimum"] == 2.25 and score["worst_pts_us"] == 1280000
         elif name == "simple":
-            assert report["job"]["simplevqa_sampling"] == "legacy"
-            assert report["summaries"][0]["spatial_samples"] == 8 and not report["options"]["qcs_enabled"]
+            assert report["sampling"]["simplevqa"]["strategy"] == "native"
+            assert report["summaries"][0]["samples"] == 8 and not report["options"]["qcs_enabled"]
             assert report["timeline"][-1]["shift_us"] == -25000
         elif name == "disabled":
             assert not report["options"]["qcs_enabled"] and status == "complete"
@@ -280,7 +288,7 @@ def jobs(folder):
     for i, report in enumerate(reports, 1):
         job = report["job"]
         assert job["job_id"] == i and job["pairs"] == job["processed_pairs"]
-        assert report["worker"]["protocol"] == "FIPC/3.4" and report["worker"]["version"]
+        assert report["worker"]["protocol"] == "FIPC/3.5" and report["worker"]["version"]
         assert report["options"]["export"] == "both"
         assert all(side["rgb_depth"] == 16 and side["primaries"] == "bt2020" for side in report["inputs"].values())
         for s in report["summaries"]:
@@ -291,9 +299,9 @@ def jobs(folder):
                 assert s["kind"] == "single-frame-estimate" and not s["qcs"]
                 continue
             check_mos(report, s)
-            step = job["cvqa_step"]
-            assert s["kind"] == "sampled" and s["samples"] == job["cvqa_intervals"] == job["pairs"] // step
-            assert job["cvqa_tail_frames"] == job["pairs"] % step
+            step = report["sampling"][CVQA]["step"]
+            assert s["kind"] == "sampled" and s["samples"] == report["sampling"][CVQA]["intervals"] == job["pairs"] // step
+            assert report["sampling"][CVQA]["tail_frames"] == job["pairs"] % step
             indices = [r["index"] for r in report["samples"] if r["side"] == s["side"] and r["metric"] == CVQA]
             assert indices == [k * step + step // 2 for k in range(s["samples"])]
     return reports
@@ -330,7 +338,11 @@ def hdr(folder, pair, uhd, missing=False):
         assert [r["pts_us"] for r in report["samples"] if r["metric"] == "vmaf"] == [
             ((1000 * i + fps // 2) // fps) * 1000 for i in range(job["pairs"])]
         if mode != "frame":
-            assert job["cvqa_step"] == 2 and vmaf["kind"] == "per-frame"
+            assert vmaf["kind"] == "per-frame"
+            if missing:
+                assert CVQA not in report["sampling"]
+            else:
+                assert report["sampling"][CVQA]["step"] == 2
             assert (vmaf["qcs_lower"], vmaf["qcs_upper"]) == (70, 100)
             assert abs(vmaf["value"] - (72.539859 if uhd else 98.506601)) < 1e-4
     for key in ("timeline", "summaries", "samples"):
@@ -343,7 +355,7 @@ def midpoints(folder):
     capture, buffer, short = jobs(folder)
     for report, mode, pairs in zip((capture, buffer, short), ("capture", "buffer", "capture"), (48, 50, 34)):
         job = report["job"]
-        assert job["pairs"] == pairs and job["mode"] == mode and job["cvqa_step"] == 8
+        assert job["pairs"] == pairs and job["mode"] == mode and report["sampling"][CVQA]["step"] == 8
         assert report["options"]["qcs_ranges"] == "cvqa-hdr-nr:7:8"
         assert job["start_pts_us"] == (533000 if report is short else 0)
         for s in report["summaries"]:
@@ -372,8 +384,8 @@ def simplevqa(root, run):
     for report, mode in ((buffer, "buffer"), (capture, "capture")):
         job = report["job"]
         assert job["mode"] == mode and job["pairs"] == 64 and job["status"] == "complete"
-        assert job["simplevqa_sampling"] == "fixed" and job["simplevqa_step"] == 32
-        assert job["simplevqa_intervals"] == 2 and job["simplevqa_tail_frames"] == 0
+        assert report["sampling"]["simplevqa"]["strategy"] == "fixed" and report["sampling"]["simplevqa"]["step"] == 32
+        assert report["sampling"]["simplevqa"]["intervals"] == 2 and report["sampling"]["simplevqa"]["tail_frames"] == 0
         assert {(s["metric"], s["side"]) for s in report["summaries"]} == {
             ("vmaf", "pair"), (CVQA, "left"), (CVQA, "right"), ("simplevqa", "left"), ("simplevqa", "right")}
         for s in report["summaries"]:
