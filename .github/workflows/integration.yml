@@ -109,70 +109,68 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      DEBUG_FLAGS: -g0
+      USE_PINNED_WINDOWS_DEPS: '1'
+    defaults:
+      run:
+        shell: msys2 {0}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Setup MSYS2 (UCRT64)
+      - name: Set up MSYS2 shell tools
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          update: true
-          install: make coreutils
-          pacboy: >-
-            gcc:p
-            make:p
-            python:p
-            ffmpeg:p
-            curl:p
-            sdl3:p
-            sdl3-ttf:p
-            pkgconf:p
-            ntldd:p
+          # Use the runner's UCRT compiler and Python. Only the shell tools
+          # need MSYS2 packages, so skip the full upgrade and package cache.
+          release: false
+          path-type: inherit
+          update: false
+          cache: false
+          install: make wget unzip tar p7zip
 
       - name: Environment
-        shell: msys2 {0}
         run: |
           set -euo pipefail
           uname -s -m
           echo "MSYSTEM=${MSYSTEM}"
-          g++ --version | head -1
-          command -v ffmpeg
-          # Print full version without a pipe; if Windows cannot load FFmpeg,
-          # show dependency diagnostics and preserve its actual failure status.
-          if ffmpeg -version; then
-            :
-          else
-            status=$?
-            echo "FFmpeg failed to start (exit ${status})" >&2
-            pacman -Q mingw-w64-ucrt-x86_64-ffmpeg
-            cygcheck "$(command -v ffmpeg)" || true
-            objdump -p "$(command -v ffmpeg).exe" | grep 'DLL Name' || true
-            exit "${status}"
-          fi
-          pkg-config --modversion sdl3
-          pkg-config --modversion sdl3-ttf
-          command -v timeout
-          timeout --version | head -1
-          command -v make
-          command -v ffmpeg
-          command -v g++
+          command -v g++ python3 timeout
+          g++ --version
+          mingw32-make --version
+          /usr/bin/make --version
+          timeout --version
+
+      - name: Download pinned Windows dependencies
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./scripts/download_and_extract_windows_deps.sh ffmpeg
+          ./scripts/download_and_extract_windows_deps.sh sdl3
+          ./scripts/download_and_extract_windows_deps.sh sdl3_ttf
 
       - name: Build
-        shell: msys2 {0}
         run: |
           set -euo pipefail
-          make -j"$(nproc)"
+          mingw32-make -j"$(nproc)" tests/integration_video_compare.exe all
+          for exe in video-compare.exe tests/integration_video_compare.exe; do
+            objdump -p "$exe" | grep -Ei 'DLL Name: (api-ms-win-crt-math-.*|ucrtbase)\.dll'
+          done
 
       - name: Unit tests
-        shell: msys2 {0}
         run: |
           set -euo pipefail
-          make -j"$(nproc)" check
+          export PATH="$PATH:$PWD"
+          mingw32-make -j"$(nproc)" check
 
       - name: Integration tests
-        shell: msys2 {0}
         run: |
           set -euo pipefail
-          make integration
+          ffmpeg_bin=$(cd ffmpeg-*/bin && pwd)
+          export PATH="$ffmpeg_bin:$PATH:$PWD"
+          ffmpeg -version
+          # Native mingw32-make truncates the long shell command for the three groups.
+          /usr/bin/make integration

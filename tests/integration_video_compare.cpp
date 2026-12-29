@@ -25,6 +25,7 @@ extern "C" {
 #include <sstream>
 #include <string>
 #ifdef _WIN32
+#include <direct.h>
 #include <stdlib.h>
 #endif
 #include <sys/stat.h>
@@ -1081,13 +1082,21 @@ struct DumpDirectory {
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
 
+#ifdef _WIN32
+    // The Windows runner's MinGW lacks mkdtemp. Only use a directory we created.
+    if (_mktemp_s(buf.data(), buf.size()) != 0 || _mkdir(buf.data()) != 0) {
+      throw std::runtime_error("cannot create temporary dump directory");
+    }
+#else
     if (mkdtemp(buf.data()) == nullptr) {
       throw std::runtime_error("mkdtemp failed");
     }
+#endif
 
     path = buf.data();
 
     if (::chdir(path.c_str()) != 0) {
+      ::rmdir(path.c_str());
       throw std::runtime_error("chdir to dump directory failed");
     }
   }
