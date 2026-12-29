@@ -89,7 +89,7 @@ jobs:
         run: |
           set -euxo pipefail
           export PATH="$PATH:$PWD"
-          mingw32-make check
+          mingw32-make -j$(nproc) check
 
       - name: Verify build output
         shell: powershell
@@ -285,7 +285,7 @@ jobs:
         run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" -j$(nproc)
 
       - name: Run unit tests
-        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" check
+        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" -j$(nproc) check
 
       - name: Verify build output
         run: |
@@ -346,7 +346,7 @@ jobs:
         run: make CXX="$LLVM_CXX" -j$(sysctl -n hw.ncpu)
 
       - name: Run unit tests
-        run: make CXX="$LLVM_CXX" check
+        run: make CXX="$LLVM_CXX" -j$(sysctl -n hw.ncpu) check
 
       - name: Verify build output
         run: |
