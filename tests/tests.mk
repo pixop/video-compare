@@ -24,7 +24,8 @@ test_artifacts = $(test_obj) $(test_dep) $(test_bin) $(integration_obj) $(integr
 test: $(target)
 	./$(target) -w 800x docs/images/screenshot_1.jpg docs/images/screenshot_2.jpg
 
-tests/test_%$(EXE): tests/test_%.o
+# Keep test objects as explicit prerequisites even before their first .d files exist.
+$(test_bin): tests/test_%$(EXE): tests/test_%.o
 	$(CXX) $(CXXFLAGS) -o $@ $^ $(TEST_LIBS)
 
 # Link the production DurationDeriver, not a test-local implementation.

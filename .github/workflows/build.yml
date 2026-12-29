@@ -12,31 +12,33 @@ on:
 permissions:
   contents: read
 
+env:
+  # The release binaries are stripped before upload.
+  DEBUG_FLAGS: -g0
+
 jobs:
   build-windows:
     runs-on: windows-2025-vs2026
     permissions:
       contents: read
+    env:
+      USE_PINNED_WINDOWS_DEPS: '1'
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Setup MSYS2 (MINGW64)
+      - name: Setup MSYS2 (UCRT64)
         uses: msys2/setup-msys2@v2
         with:
-          # Release links the pinned Gyan/SDL MinGW import libs. UCRT64 is the
-          # integration-test toolchain and does not use that download layout.
-          msystem: MINGW64
-          suppress-deprecation-warnings: msystem-mingw64
+          msystem: UCRT64
           release: true
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-make
-            mingw-w64-x86_64-python
-            mingw-w64-x86_64-binutils
-            mingw-w64-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-binutils
             wget
             unzip
             tar
@@ -72,17 +74,13 @@ jobs:
           set -euxo pipefail
           mingw32-make -j$(nproc)
 
-      - name: Copy runtime DLLs
+      - name: Verify UCRT linkage and copy compiler runtime DLLs
         shell: msys2 {0}
         run: |
           set -euxo pipefail
-
-          ntldd -R video-compare.exe | \
-            awk '/mingw64/ {print $1}' | \
-            sort -u | \
-            while read dll; do
-              cp -f "/mingw64/bin/$dll" .
-            done
+          objdump -p video-compare.exe | grep -Ei 'DLL Name: (api-ms-win-crt-math-.*|ucrtbase)\.dll'
+          # MINGW64 has identically named DLLs built for a different C runtime.
+          cp -v /ucrt64/bin/{libgcc_s_seh-1,libstdc++-6,libwinpthread-1}.dll .
 
       - name: Run unit tests
         shell: msys2 {0}
@@ -91,25 +89,24 @@ jobs:
           export PATH="$PATH:$PWD"
           mingw32-make -j$(nproc) check
 
-      - name: Verify build output
-        shell: powershell
-        run: |
-          if (Test-Path "video-compare.exe") {
-            $file = Get-Item "video-compare.exe"
-            Write-Host "Build successful!"
-            Write-Host "File: $($file.Name)"
-            Write-Host "Size: $([math]::Round($file.Length / 1MB, 2)) MB"
-            Write-Host "Date: $($file.LastWriteTime)"
-          } else {
-            Write-Error "Build failed: video-compare.exe not found"
-            exit 1
-          }
-
       - name: Strip executable
         shell: msys2 {0}
         run: |
           set -euxo pipefail
           strip video-compare.exe
+
+      - name: Test the standalone Windows build without MSYS2 on PATH
+        shell: pwsh
+        run: |
+          $package = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\video-compare"
+          Copy-Item 'video-compare.exe', '*.dll' -Destination $package
+          Set-Location $package
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $decoders = .\video-compare.exe --find-decoders h264
+          if ($LASTEXITCODE -ne 0 -or !($decoders -match '\bh264\b')) {
+            throw "Standalone decoder check failed (exit $LASTEXITCODE)"
+          }
+          $decoders
 
       - name: Verify FFmpeg source manifest
         shell: msys2 {0}
@@ -166,12 +163,10 @@ jobs:
           cp -f video-compare.exe README.md LICENSE.md release/
           cp -a licenses docs release/
           test -s release/docs/HDR_STATUS.md
-          # Copy all DLLs (if any) from the Windows artifact bundle.
-          shopt -s nullglob
-          dlls=( *.dll )
-          if [ "${#dlls[@]}" -gt 0 ]; then
-            cp -f *.dll release/
-          fi
+          cp -f *.dll release/
+          for dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
+            test -s "release/$dll"
+          done
 
           rm -f "$ZIP_NAME"
           (cd release && zip -r "../$ZIP_NAME" .)

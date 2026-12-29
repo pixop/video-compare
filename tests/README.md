@@ -24,6 +24,8 @@ Other targets (not part of `check`):
 
 GitHub Actions runs `make`, `make check`, and `make integration` on Ubuntu 26.04, macOS 15 (Apple Silicon), and Windows/MSYS2 UCRT64. Both Linux jobs use Ubuntu's `libsdl3-dev` and `libsdl3-ttf-dev` packages. The [Linux setup action](../.github/actions/setup-linux/action.yml) pins the FFmpeg 9.1 headers, libraries and CLI together because Ubuntu's FFmpeg 8.0.1 fails the HDR YUV color check.
 
+Both Windows workflows use UCRT64. Integration uses MSYS2 packages. The release build sets `USE_PINNED_WINDOWS_DEPS=1` to link the downloaded Gyan FFmpeg and SDL libraries and checks the stripped executable with only Windows directories on `PATH`. Release builds use `DEBUG_FLAGS=-g0` on all platforms. Local and integration builds default to `-g3`.
+
 `make integration` runs three groups of scenarios in parallel by default, both locally and in CI. The groups share read-only fixtures and print their logs in order after all three finish. Use `make integration INTEGRATION_PARALLEL=0` to run scenarios in sequence with live output.
 
 `multi-right-sync` and `quantized-sync` disable simulated VSync on the dummy renderer so that only the player paces the comparison. Both check the displayed timestamp against elapsed time.

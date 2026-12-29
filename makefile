@@ -1,4 +1,5 @@
-CXXFLAGS = -g3 $(OPTFLAGS) -std=c++14 -D__STDC_CONSTANT_MACROS \
+DEBUG_FLAGS ?= -g3
+CXXFLAGS = $(DEBUG_FLAGS) $(OPTFLAGS) -std=c++14 -D__STDC_CONSTANT_MACROS \
 		   -Wall -Wextra -Wno-deprecated -Wno-deprecated-declarations \
 		   -Wdisabled-optimization -Wctor-dtor-privacy \
 		   -Woverloaded-virtual -Wno-unused -Wno-missing-field-initializers
@@ -9,11 +10,16 @@ EXE =
 ifneq ($(filter MINGW%,$(shell uname)),)
   EXE = .exe
   ifeq ($(MSYSTEM),UCRT64)
-    # MSYS2 UCRT64 toolchain packages (CI integration). Headers/libs are on the
-    # default g++ search path; do not pull the Gyan/MinGW download layout.
     CXX = g++
     LDLIBS = -pthread
   else
+    CXX = x86_64-w64-mingw32-g++
+    USE_PINNED_WINDOWS_DEPS ?= 1
+  endif
+
+  # UCRT64 normally uses MSYS2 packages. Release builds opt into the
+  # downloaded Gyan/SDL headers and import libraries with the same compiler.
+  ifeq ($(USE_PINNED_WINDOWS_DEPS),1)
     include windows_deps.mk
     FFMPEG_VERSION = $(GYAN_FFMPEG_VERSION)-$(GYAN_FFMPEG_VARIANT)
 
@@ -21,7 +27,6 @@ ifneq ($(filter MINGW%,$(shell uname)),)
     SDL3_PATH = SDL3-devel-$(SDL3_VERSION)-mingw/SDL3-$(SDL3_VERSION)/x86_64-w64-mingw32
     SDL3_TTF_PATH = SDL3_ttf-devel-$(SDL3_TTF_VERSION)-mingw/SDL3_ttf-$(SDL3_TTF_VERSION)/x86_64-w64-mingw32
 
-    CXX = x86_64-w64-mingw32-g++
     CXXFLAGS += -I$(FFMPEG_PATH)/include/ \
                 -I$(SDL3_PATH)/include/ \
                 -I$(SDL3_TTF_PATH)/include/
@@ -97,8 +102,8 @@ $(target): $(obj)
 
 -include $(dep)
 
-%.d: %.cpp
-	@$(CXX) $(CXXFLAGS) $< -MM -MT $(@:.d=.o) >$@
+%.o: %.cpp
+	$(COMPILE.cpp) -MMD -MP -o $@ $<
 
 include tests/tests.mk
 
