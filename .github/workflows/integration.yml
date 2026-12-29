@@ -74,7 +74,7 @@ jobs:
         run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" -j"$(nproc)"
 
       - name: Unit tests
-        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" check check-pixvqa-extension
+        run: make USE_PKG_CONFIG=1 SDL3_PREFIX="${SDL3_PREFIX}" -j"$(nproc)" check check-pixvqa-extension
 
       - name: Accelerated progress rendering equivalence (Mesa OpenGL)
         run: |
@@ -119,7 +119,7 @@ jobs:
         run: make CXX="$LLVM_CXX" -j"$(sysctl -n hw.ncpu)"
 
       - name: Unit tests
-        run: make CXX="$LLVM_CXX" check
+        run: make CXX="$LLVM_CXX" -j"$(sysctl -n hw.ncpu)" check
 
       - name: HDR native display warning (single SDL3 runtime)
         run: |
@@ -204,7 +204,7 @@ jobs:
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          make check
+          make -j"$(nproc)" check
 
       - name: Integration tests
         shell: msys2 {0}
