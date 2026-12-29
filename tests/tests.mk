@@ -10,6 +10,7 @@ integration_obj = $(integration_src:.cpp=.o)
 integration_dep = $(integration_obj:.o=.d)
 integration_bin = tests/integration_video_compare$(EXE)
 integration_app_obj = $(filter-out src/main.o,$(obj))
+INTEGRATION_PARALLEL ?= 1
 integration_timeout_s ?= 45
 stress_timeout_s ?= 35
 # Override with STRESS_RUNS=100 make stress
@@ -308,6 +309,37 @@ integration: $(integration_bin) tests/test_pixvqa_client$(EXE) tests/test_playba
 	trap 'rm -rf "$$media"' EXIT; \
 	echo "Generating integration fixtures in $$media"; \
 	tests/generate_integration_media.sh "$$media"; \
+	$(run_integration)
+
+# Keep the real-time sync checks together. All three groups read the same fixtures.
+ifeq ($(INTEGRATION_PARALLEL),1)
+# Background shells ignore Ctrl+C. Track their PIDs in "$@" and let each
+# finish its current test before the parent removes the shared fixtures.
+run_integration = \
+	echo "Running integration groups in parallel (seek and display, sync, playback and navigation)"; \
+	set --; \
+	trap 'trap "" HUP INT TERM; kill "$$@" 2>/dev/null || :; wait; exit 1' HUP INT TERM; \
+	( trap 'exit 1' TERM; $(integration_seek); $(integration_display) ) >"$$media/seek.log" 2>&1 & set -- "$$@" $$!; \
+	( trap 'exit 1' TERM; $(integration_sync) ) >"$$media/sync.log" 2>&1 & set -- "$$@" $$!; \
+	( trap 'exit 1' TERM; $(integration_playback); $(integration_navigation) ) >"$$media/playback.log" 2>&1 & set -- "$$@" $$!; \
+	status=0; \
+	while [ -n "$$1" ]; do \
+		wait "$$1" || status=$$?; \
+		shift; \
+	done; \
+	trap - HUP INT TERM; \
+	cat "$$media/seek.log" "$$media/sync.log" "$$media/playback.log"; \
+	exit "$$status"
+else
+run_integration = \
+	$(integration_seek); \
+	$(integration_playback); \
+	$(integration_sync); \
+	$(integration_navigation); \
+	$(integration_display)
+endif
+
+integration_seek = \
 	echo "Running fractional frame rate synchronization"; \
 	$$wrap ./tests/test_video_filterer$(EXE) "$$media/left_25.mp4" "$$media/right_ntsc.mp4"; \
 	$$wrap ./tests/test_video_filterer$(EXE) "$$media/left_offset_25.mp4" "$$media/right_ntsc.mp4" 20000; \
@@ -330,7 +362,9 @@ integration: $(integration_bin) tests/test_pixvqa_client$(EXE) tests/test_playba
 	echo "Running tests/test_playback_keyframe with indexed GOP fixture"; \
 	./tests/test_playback_keyframe "$$media/seek_right_gop25.mp4"; \
 	echo "Running tests/test_demuxer_keyframe_seekable (pipe nonseekable gate)"; \
-	./tests/test_demuxer_keyframe_seekable "$$media/seek_right_gop25.mp4" "$$media/kf_ffv1_default.mkv" "$$media/kf_ffv1_gop1.mkv"; \
+	./tests/test_demuxer_keyframe_seekable "$$media/seek_right_gop25.mp4" "$$media/kf_ffv1_default.mkv" "$$media/kf_ffv1_gop1.mkv"
+
+integration_playback = \
 	echo "Running $(integration_bin) baseline"; \
 	$$wrap ./$(integration_bin) baseline "$$media/left_25.mp4" "$$media/right0_25.mp4"; \
 	(unset PIXVQA_BIN; $$wrap ./$(integration_bin) frame-metrics "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"); \
@@ -346,7 +380,9 @@ integration: $(integration_bin) tests/test_pixvqa_client$(EXE) tests/test_playba
 	echo "Running $(integration_bin) startup-still-seek"; \
 	$$wrap ./$(integration_bin) startup-still-seek docs/images/screenshot_1.jpg docs/images/screenshot_2.jpg; \
 	echo "Running $(integration_bin) sync-mismatch"; \
-	$$wrap ./$(integration_bin) sync-mismatch "$$media/sync_left_25.mp4" "$$media/sync_right_30.mp4"; \
+	$$wrap ./$(integration_bin) sync-mismatch "$$media/sync_left_25.mp4" "$$media/sync_right_30.mp4"
+
+integration_sync = \
 	echo "Running $(integration_bin) multi-right-sync"; \
 	$$wrap ./$(integration_bin) multi-right-sync "$$media/multi_sync_left_30.mp4" "$$media/multi_sync_right0_25.mp4" "$$media/multi_sync_right1_25.mp4"; \
 	echo "Running $(integration_bin) multi-right-sync with three different rates"; \
@@ -382,7 +418,9 @@ integration: $(integration_bin) tests/test_pixvqa_client$(EXE) tests/test_playba
 		KEYFRAME_NAV_SHIFT_MS=$$shift $$wrap ./$(integration_bin) mixed-rate-keyframes "$$media/seek_left_25.mp4" "$$media/multi_sync_60.mp4" "$$media/multi_sync_24.mp4"; \
 	done; \
 	$$wrap ./$(integration_bin) shift-across-tab "$$media/seek_left_25.mp4" "$$media/multi_sync_right0_25.mp4" "$$media/multi_sync_60.mp4"; \
-	$$wrap ./$(integration_bin) empty-crop "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
+	$$wrap ./$(integration_bin) empty-crop "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"
+
+integration_navigation = \
 	echo "Running $(integration_bin) time-shift-sync"; \
 	$$wrap ./$(integration_bin) time-shift-sync "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
 	echo "Running $(integration_bin) shared-decoder-eof"; \
@@ -438,7 +476,9 @@ integration: $(integration_bin) tests/test_pixvqa_client$(EXE) tests/test_playba
 	echo "Running $(integration_bin) buffer-forward-only"; \
 	$$wrap ./$(integration_bin) buffer-forward-only "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
 	echo "Running $(integration_bin) buffer-pingpong"; \
-	$$wrap ./$(integration_bin) buffer-pingpong "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"; \
+	$$wrap ./$(integration_bin) buffer-pingpong "$$media/seek_left_25.mp4" "$$media/seek_right_25.mp4"
+
+integration_display = \
 	echo "Running $(integration_bin) crop-copy"; \
 	$$wrap ./$(integration_bin) crop-copy "$$media/crop_left_320.mp4" "$$media/crop_right0_640.mp4" "$$media/crop_right1_320.mp4" "$$media/crop_right2_160.mp4"; \
 	echo "Running $(integration_bin) interactive-crop"; \

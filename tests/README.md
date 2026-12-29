@@ -22,6 +22,8 @@ Other targets (not part of `check`):
 
 GitHub Actions runs `make`, `make check`, and `make integration` on Ubuntu 24.04, macOS 15 (Apple Silicon), and Windows/MSYS2 UCRT64.
 
+`make integration` runs three groups of scenarios in parallel by default, both locally and in CI. The groups share read-only fixtures and print their logs in order after all three finish. Use `make integration INTEGRATION_PARALLEL=0` to run scenarios in sequence with live output.
+
 `multi-right-sync` and `quantized-sync` disable simulated VSync on the dummy renderer so that only the player paces the comparison. Both check the displayed timestamp against elapsed time.
 
 Integration scenarios (one fresh process each):
