@@ -9,12 +9,17 @@ namespace fipc {
 constexpr size_t max_options = 64;
 constexpr size_t max_presets = 16;
 
+// Only finite scores are numeric. Perfect matches use the token "inf".
+// Finite limits also work in clients compiled with -ffast-math.
+constexpr double lowest_score = std::numeric_limits<double>::lowest();
+constexpr double highest_score = std::numeric_limits<double>::max();
+
 inline double real(const std::string& text) {
   std::istringstream input(text);
   input.imbue(std::locale::classic());
   double value;
   input >> std::noskipws >> value;
-  require(input && input.eof() && std::isfinite(value), "invalid decimal");
+  require(input && input.eof() && text.find_first_not_of("0123456789.+-eE") == std::string::npos, "invalid decimal");
   return value;
 }
 
@@ -65,13 +70,13 @@ struct Metric {
   std::vector<std::string> flags;
   int decimals = 2;
   Bounds qcs{};
-  double minimum = -std::numeric_limits<double>::infinity(), maximum = std::numeric_limits<double>::infinity();
+  double minimum = lowest_score, maximum = highest_score;
 
   bool has(const std::string& flag) const { return contains(flags, flag); }
   bool independent() const { return has("side"); }
   bool preload() const { return model == "device" || model == "cpu"; }
   bool supports_qcs() const { return qcs.first < qcs.second; }
-  bool accepts(double value) const { return std::isfinite(value) && value >= minimum && value <= maximum; }
+  bool accepts(double value) const { return value >= minimum && value <= maximum; }
 
   static Metric read(const Record& row) {
     row.check("METRIC", {"name", "label", "brief", "unit", "decimals", "kind", "pooling", "delivery",

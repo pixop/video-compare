@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include "fipc_fixture.h"
 #include "metrics_options.h"
@@ -53,6 +54,14 @@ int main() {
   for (const auto& entry : catalog.options) {
     expect(help.find(entry.first + "=" + entry.second.initial) != std::string::npos, "option missing from help");
   }
+
+  // An absent score limit includes the whole finite range, even with -Ofast.
+  const double limit = std::numeric_limits<double>::max();
+  const auto& unbounded = catalog.metrics.at("simplevqa");
+  const auto& positive = catalog.metrics.at("psnr");
+
+  expect(unbounded.accepts(-limit) && unbounded.accepts(limit), "unbounded score clipped");
+  expect(!positive.accepts(-1) && positive.accepts(limit), "one-sided score range");
 
   const auto defaults = configured({}, {}, {}, {});
   expect(defaults.builtin && !defaults.external() && !defaults.preload, "built-in default");
@@ -157,13 +166,15 @@ int main() {
            "duration=inf",
            "duration=0x1",
            "cvqa-interval=-1",
+           "cvqa-interval=inf",
+           "cvqa-interval=1e999",
 
            "nr-sides=test",
            "duration=5:",
            "python=app",
            "qcs=on=off",
        }) {
-    invalid({"auto"}, {value});
+    invalid({"auto,nr"}, {value});
   }
 
   for (const char* value : {
