@@ -446,6 +446,14 @@ int test_optimized_hdr_upload() {
           const auto want = hdr_rgb48_full_range_pixel_to_scrgb_linear(rgb[0], rgb[1], rgb[2], transfer, white, {kDefaultSdrWhiteNits, c.hlg});
           const auto* actual = output.data() + 4 + 4 * i;
 
+          // Moving the split by one column must reproduce the exact FP16 texel from a full redraw.
+          uint16_t strip[4];
+          convert(rgb, strip, 1, white, c.hlg);
+
+          if (!std::equal(strip, strip + 4, actual)) {
+            return fail("HDR upload depends on strip width: transfer " + std::to_string(transfer) + ", white " + std::to_string(white) + ", pixel " + std::to_string(pixel));
+          }
+
           if (actual[3] != 0x3c00U) {
             return fail("HDR upload alpha must be exactly one");
           }

@@ -427,7 +427,7 @@ namespace {
 
 template <bool Hlg>
 void convert_hdr_upload_row(const uint16_t* input, uint16_t* output, const int width, const float scrgb_white_nits, const HlgReference hlg) {
-  constexpr int block_width = 128;
+  constexpr int block_width = 16;
   const float denom = std::max(scrgb_white_nits, 1.0F);
   const auto& lut = Hlg ? g_hlg_rgb48_signal_to_relative : g_pq_rgb48_full_to_nits;
 
@@ -436,9 +436,20 @@ void convert_hdr_upload_row(const uint16_t* input, uint16_t* output, const int w
 
   for (int x = 0; x < width; x += block_width) {
     const int count = std::min(block_width, width - x);
+    const uint16_t* src = input + 3 * x;
 
-    for (int i = 0; i < count; ++i, input += 3) {
-      const float ri = lut[input[0]], gi = lut[input[1]], bi = lut[input[2]];
+    // Scalar tails can round differently from vectorized pixels under fast math.
+    // Pad the last block so even a one-column strip uses the full-row arithmetic.
+    uint16_t tail[block_width * 3];
+
+    if (count < block_width) {
+      std::fill_n(tail, block_width * 3, 0);
+      std::copy_n(src, count * 3, tail);
+      src = tail;
+    }
+
+    for (int i = 0; i < block_width; ++i, src += 3) {
+      const float ri = lut[src[0]], gi = lut[src[1]], bi = lut[src[2]];
       const float gain = Hlg ? hlg.rgb_gain(ri, gi, bi) : 1.0F;
 
       r[i] = gain * ri / denom;
@@ -447,7 +458,7 @@ void convert_hdr_upload_row(const uint16_t* input, uint16_t* output, const int w
     }
 
     // Contiguous component arrays let the compiler vectorize across pixels.
-    for (int i = 0; i < count; ++i) {
+    for (int i = 0; i < block_width; ++i) {
       const auto rgb = mat3_mul(kBt2020ToBt709Matrix, {r[i], g[i], b[i]});
       out_r[i] = rgb[0];
       out_g[i] = rgb[1];
