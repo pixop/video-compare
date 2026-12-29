@@ -1545,7 +1545,14 @@ void check_fake(const string& path) {
     submit(client, mode == "stall" || mode == "exit" || mode == "cancel" ? 512 : 32);
 
     if (mode == "cancel") {
-      SDL_Delay(50);
+      // The worker stalls after ACCEPT. Cancelling during startup can leave it alive for the retry.
+      const auto deadline = Clock::now() + seconds(3);
+
+      while (client.stage() != Stage::Scoring && Clock::now() < deadline) {
+        SDL_Delay(1);
+      }
+
+      expect(client.stage() == Stage::Scoring, "stalled worker did not reach scoring");
       expect(client.cancel() && !client.cancel(), "duplicate cancellation");
     }
 
