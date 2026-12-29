@@ -52,7 +52,7 @@ jobs:
       - name: Build pinned SDL3 prefix
         env:
           SDL3_PREFIX: ${{ github.workspace }}/.cache/sdl3-prefix
-          JOBS: 2
+          JOBS: 4
         run: |
           set -euo pipefail
           chmod +x scripts/build_sdl3_prefix.sh
