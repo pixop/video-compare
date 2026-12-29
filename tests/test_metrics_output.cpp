@@ -99,9 +99,28 @@ void sequence() {
   contains(text, "64 frames (2.56 s)");
   contains(text, "VMAF(98.34), QCS(94.6%)");
   contains(text, "Left   CVQA-HDR-NR(8.89), est. MOS(3.78), QCS(86.0%) [HLG → PQ, 1000 nits]");
-  contains(text, "Right  SimpleVQA(3.56), QCS(90.0%)  Predictions(3.40, 3.72)");
+  contains(text, "Right  SimpleVQA(3.56), QCS(90.0%)  Samples(3.40, 3.72)");
   expect(text.find('=') == std::string::npos && text.find('#') == std::string::npos, text);
-  contains(metrics::console_report(result, options, true), "sample metric=simplevqa side=right index=32");
+
+  const auto verbose = metrics::console_report(result, options, true);
+  contains(verbose, "sample metric=simplevqa side=right index=32");
+  expect(verbose.find("predictions=[") == std::string::npos, "duplicate sample list");
+
+  result.scores[1].mos_method = "future-method";
+  result.scores[1].mos_height = 720;
+  expect(metrics::console_report(result, options, false) == text, "unexpected MOS method in summary");
+
+  auto& properties = result.models[cvqa.metric.name].properties;
+  properties.push_back({"mos-note-right", "text", "other_side"});
+  expect(metrics::console_report(result, options, false) == text, "wrong MOS note");
+
+  properties.push_back({"mos-note-left", "text", "720p,_provisional"});
+  contains(metrics::console_report(result, options, false), "est. MOS(3.78) [720p, provisional]");
+  contains(metrics::console_report(result, options, true), "future-method, 720p");
+
+  result.scores[1].mos_method.clear();
+  result.scores[1].mos_unavailable = "calibration-unavailable";
+  contains(metrics::console_report(result, options, false), "MOS unavailable, QCS(86.0%)");
 
   result.files = {"result.csv", "result.json"};
   options.export_format = metrics::Export::Both;
@@ -116,12 +135,21 @@ void sequence() {
 
   contains(metrics::console_report(result, options, false), "capture ended early");
 
+  result.timeline.resize(32);
   result.scores = {simple};
+  result.scores.front().samples.resize(1);
   result.scores.front().qcs_unavailable = "need-two-samples";
+  expect(std::string(result.status()) == "partial", "early EOF");
   contains(metrics::console_report(result, options, false), "QCS needs 64 frames");
 
   result.short_eof = false;
+  expect(std::string(result.status()) == "complete", "single window without QCS");
   contains(metrics::result_message(result, options), "SimpleVQA QCS needs 64 frames");
+
+  result.timeline.resize(64);
+  result.scores.front().excluded = 1;
+  expect(std::string(result.status()) == "partial", "excluded sample");
+  contains(metrics::result_message(result, options), "Some frames were skipped");
 
   options.qcs = false;
   expect(metrics::console_report(result, options, false).find("QCS") == std::string::npos, "QCS disabled");
@@ -245,20 +273,27 @@ void errors() {
   contains(text, "SimpleVQA needs 32 frames");
   expect(text.find("SimpleVQA") == text.rfind("SimpleVQA"), "duplicate failure");
 
+  result.scores[1].hint = "requires a longer capture";
+  contains(metrics::console_report(result, options, false), "Right  SimpleVQA requires a longer capture");
+
   result.scores = {scored("cvqa-hdr-nr")};
   result.timeline.resize(49);
   result.scores.front().sampling = {"interval", 25, 12, 2, 0};
   result.scores.front().unavailable = "need-two-complete-intervals";
   contains(metrics::result_message(result, options), "needs 50 frames");
 
+  result.scores.front().hint = "needs another interval";
+  contains(metrics::result_message(result, options), "needs another interval");
+
   result.timeline.resize(50);
+  result.scores.front().hint.clear();
   result.scores.front().unavailable = "new-worker-error";
   contains(metrics::console_report(result, options, false), "use -v");
   contains(metrics::console_report(result, options, true), "new-worker-error");
 
   result.models["cvqa-hdr-nr"].label = fixture::catalog().metrics.at("cvqa-hdr-nr").label;
   result.models["cvqa-hdr-nr"].unavailable = "cvqa-not-configured";
-  expect(metrics::preload_message(result, false) == "CVQA-HDR-NR is not configured in PixVQA\n", "model setup message");
+  expect(metrics::preload_message(result, false) == "CVQA-HDR-NR unavailable (use -v for details)\n", "model setup message");
   contains(metrics::preload_message(result, true), "cvqa-not-configured");
 
   contains(metrics::failure_message(ErrorCode::NotFound), "--pixvqa");

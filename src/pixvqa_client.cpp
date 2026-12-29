@@ -812,8 +812,7 @@ const char* Result::status() const {
 
   for (const auto& score : scores) {
     usable |= score.unavailable.empty() || !score.samples.empty();
-    partial |=
-        !score.unavailable.empty() || score.excluded != 0 || (!score.qcs_unavailable.empty() && score.qcs_unavailable != "disabled" && !(score.sampling.window && score.qcs_unavailable == "need-two-samples" && score.samples.size() == 1));
+    partial |= !score.unavailable.empty() || score.excluded != 0;
   }
 
   return !usable ? "unavailable" : partial ? "partial" : "complete";

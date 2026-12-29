@@ -2807,8 +2807,6 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
              "sample metric=simplevqa side=right index=32 pts-us=1280000 ",
 
              "samples=2 excluded=0",
-             " predictions=[0:",
-             ",32:",
              " estimated-mos=",
              " mos-version=",
          }) {

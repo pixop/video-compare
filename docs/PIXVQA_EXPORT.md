@@ -94,6 +94,8 @@ text when comparing to JSON. Signed numeric columns retain their sign.
 * `job.status` is `complete`, `partial`, `unavailable` or `failed`. Read
   `job.error` for a terminal failure. A partial job can have valid results
   and a skipped metric, an incomplete trace, or an early end of file.
+  A job can be `complete` even when QCS is unavailable. Check `qcs_status`
+  and `qcs_reason` in each summary.
   `coverage` describes the window separately. `partial-eof` marks a
   shortened capture. Compare `requested_s` with `span_us`, including the
   last frame duration. `pairs` counts timeline entries. `submitted_pairs`

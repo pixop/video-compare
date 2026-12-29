@@ -176,7 +176,10 @@ are unchanged. **M** gives a single-frame estimate without MOS.
 | `interpolated` | Between 1080 and 2160. Uses log-height interpolation. |
 | `extrapolated` | Below 1080 or above 2160. Uses a bounded adjustment. |
 
-These are model estimates. The two extended methods are provisional.
+PixVQA marks interpolated and extrapolated estimates as provisional, e.g.
+`est. MOS(3.78) [720p, provisional]`. Use `-v` or a [report](PIXVQA_EXPORT.md)
+for the method and source height.
+
 The height comes from each side after any input filters, independently
 of the visible crop and the other input's size. Scaling and cropping
 can still change the pixels scored by the model. Use `roi=full` for
@@ -381,7 +384,7 @@ Changing the frame rate changes the time covered by a window. An
 incomplete tail contributes no prediction. For example, a 50-frame
 buffer uses frames 0–31 and leaves 18 frames unused. With two to eight
 predictions, the console shows each score in order, e.g.
-`Predictions(3.29, 3.35)`. Use `-v` or a [report](PIXVQA_EXPORT.md) for
+`Samples(3.29, 3.35)`. Use `-v` or a [report](PIXVQA_EXPORT.md) for
 the full series with start indices, timestamps and the unused frame count. The same 32 inputs use the same regression batch size even when
 later windows are present.
 

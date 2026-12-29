@@ -33,54 +33,21 @@ std::string number(const Score& score) {
   return text;
 }
 
-// Protocol reasons stay in verbose output and machine-readable reports.
+// Keep player-specific recovery advice here. PixVQA supplies the model hints.
 std::string reason_text(const std::string& reason) {
-  if (reason == "need-two-samples") {
-    return "needs two samples";
-  }
   if (reason == "requires-sequence") {
     return "requires Ctrl+M or Alt+M";
-  }
-
-  if (reason == "missing-python") {
-    return "requires Python. Check the PixVQA configuration";
-  }
-  if (reason == "out-of-memory") {
-    return "ran out of memory. Try device=cpu";
-  }
-  if (reason == "load-timeout" || reason == "inference-timeout") {
-    return "timed out";
   }
 
   if (reason == "mixed-sdr-hdr-use-builtin") {
     return "requires matching inputs. Try --metrics builtin for mixed SDR and HDR";
   }
 
-  if (reason == "unknown-cadence") {
-    return "requires a known frame rate";
+  if (reason == "out-of-memory") {
+    return "ran out of memory. Try device=cpu";
   }
-  if (reason == "irregular-cadence") {
-    return "requires evenly spaced frames";
-  }
-  if (reason == "unsupported-cadence") {
-    return "cannot use this frame rate";
-  }
-
   if (reason == "unsupported-device") {
     return "cannot use this device. Try device=auto";
-  }
-  if (reason == "unsupported-metric") {
-    return "requires a newer PixVQA";
-  }
-  if (reason.find("not-configured") != std::string::npos || reason == "invalid-learned-config" || reason.find("missing-") == 0) {
-    return "is not configured in PixVQA";
-  }
-
-  if (reason == "calibration-unavailable") {
-    return "calibration unavailable";
-  }
-  if (reason == "incomplete-samples" || reason == "no-valid-samples") {
-    return "incomplete";
   }
 
   return "unavailable (use -v for details)";
@@ -89,7 +56,7 @@ std::string reason_text(const std::string& reason) {
 std::string issue(const Score& score, const Options& options, size_t frames) {
   const auto required = score.sampling.minimum * score.sampling.step;
 
-  if (frames && frames < required) {
+  if (score.hint.empty() && frames && frames < required) {
     return "needs " + std::to_string(required) + " frames";
   }
 
@@ -103,11 +70,28 @@ std::string issue(const Score& score, const Options& options, size_t frames) {
 }
 
 std::string qcs_issue(const Score& score) {
-  if (score.sampling.step > 1 && score.qcs_unavailable == "need-two-samples") {
-    return "QCS needs " + std::to_string(2 * score.sampling.step) + " frames";
+  if (score.qcs_unavailable == "need-two-samples") {
+    return score.sampling.step > 1 ? "QCS needs " + std::to_string(2 * score.sampling.step) + " frames" : "QCS needs two samples";
   }
 
-  return "QCS " + reason_text(score.qcs_unavailable);
+  return "QCS unavailable";
+}
+
+std::string mos_note(const Result& result, const Score& score) {
+  const auto model = result.models.find(score.metric.name);
+  if (model == result.models.end()) {
+    return {};
+  }
+
+  const auto key = "mos-note-" + score.side;
+
+  for (const auto& property : model->second.properties) {
+    if (property.type == "text" && property.name == key) {
+      return " [" + fipc::display_text(property.value) + "]";
+    }
+  }
+
+  return {};
 }
 
 std::string transfer_note(const Result& result, const Score& score) {
@@ -146,13 +130,9 @@ void print_score(std::ostream& out, const Result& result, const Score& score, co
   }
 
   if (!score.mos_method.empty()) {
-    out << string_sprintf(", est. MOS(%.2f)", score.estimated_mos);
-
-    if (score.mos_method != "anchor") {
-      out << " [" << score.mos_height << "p, " << score.mos_method << "]";
-    }
+    out << string_sprintf(", est. MOS(%.2f)", score.estimated_mos) << mos_note(result, score);
   } else if (!score.mos_unavailable.empty()) {
-    out << ", MOS " << reason_text(score.mos_unavailable);
+    out << ", MOS unavailable";
   }
 
   if (!frame && options.qcs && score.supports_qcs()) {
@@ -164,14 +144,15 @@ void print_score(std::ostream& out, const Result& result, const Score& score, co
   }
 
   if (score.sampling.window && score.samples.size() > 1 && score.samples.size() <= 8) {
-    out << "  Predictions(";
+    out << "  Samples(";
 
     for (size_t i = 0; i < score.samples.size(); ++i) {
       if (i) {
         out << ", ";
       }
 
-      out << string_sprintf("%.*f", score.metric.decimals, score.samples[i].value);
+      const auto& sample = score.samples[i];
+      out << (sample.perfect ? "inf" : string_sprintf("%.*f", score.metric.decimals, sample.value));
     }
 
     out << ")";
@@ -254,8 +235,9 @@ std::string summary(const Result& result, const Options& options) {
     }
 
     // A missing model or short buffer often affects both sides.
-    const bool both = !score.unavailable.empty() && !score.paired() &&
-                      std::any_of(result.scores.begin(), result.scores.end(), [&](const Score& other) { return other.metric.name == score.metric.name && other.side != score.side && other.unavailable == score.unavailable; });
+    const bool both = !score.unavailable.empty() && !score.paired() && std::any_of(result.scores.begin(), result.scores.end(), [&](const Score& other) {
+      return other.metric.name == score.metric.name && other.side != score.side && other.unavailable == score.unavailable && other.hint == score.hint && other.retry_full == score.retry_full;
+    });
 
     if (both && score.side == "right") {
       continue;
@@ -372,26 +354,6 @@ void describe_consistency(std::ostream& out, const Result& result, const Score& 
     }
 
     out << " bounds=" << fipc::decimal(score.bounds.first) << ":" << fipc::decimal(score.bounds.second);
-  }
-
-  if (score.sampling.window && score.qcs_unavailable == "need-two-samples") {
-    out << " (" << 2 * score.sampling.step << " frames needed for QCS)";
-  }
-
-  if (score.sampling.window && score.samples.size() > 1 && score.samples.size() <= 8) {
-    out << " predictions=[";
-
-    for (size_t i = 0; i < score.samples.size(); ++i) {
-      const auto& sample = score.samples[i];
-
-      if (i) {
-        out << ",";
-      }
-
-      out << sample.index << ":" << sample.value;
-    }
-
-    out << "]";
   }
 
   for (const auto& sample : score.samples) {
@@ -549,13 +511,7 @@ std::string preload_message(const Result& result, bool verbose) {
     const auto& model = entry.second;
 
     if (!model.unavailable.empty()) {
-      out << model.label << " " << reason_text(model.unavailable);
-
-      if (verbose) {
-        out << " (" << model.unavailable << ")";
-      }
-
-      out << "\n";
+      out << model.label << " " << (verbose ? "unavailable (" + model.unavailable + ")" : reason_text(model.unavailable)) << "\n";
     } else if (verbose && !model.device.empty()) {
       out << "PixVQA preloaded";
 
@@ -621,7 +577,7 @@ std::string result_message(const Result& result, const Options& options) {
         title = "Some frames were skipped";
       }
 
-      if (options.qcs && !frame && !score.qcs_unavailable.empty() && score.qcs_unavailable != "disabled") {
+      if (title.empty() && options.qcs && !frame && !score.qcs_unavailable.empty() && score.qcs_unavailable != "disabled") {
         title = score.metric.label + " " + qcs_issue(score);
       }
     }

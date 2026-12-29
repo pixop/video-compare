@@ -171,13 +171,16 @@ def offline(root, client):
         return folder
 
     stem = "left_right_metrics_0001"
-    for name in ("off", "cancel", "json", "csv", "both", "simple", "windows", "failed-windows", "frame", "failed", "names", "disabled"):
+    for name in ("off", "cancel", "json", "csv", "both", "simple", "windows", "failed-windows", "frame", "failed", "names", "disabled", "no-qcs"):
         folder = root / name
         shutil.copytree(TESTS / "fixtures", folder / "tests" / "fixtures")
-        if name == "disabled":
+        if name in ("disabled", "no-qcs"):
             fixture = folder / "tests" / "fixtures" / "fipc35.golden"
-            fixture.write_text(fixture.read_text().replace("qcs=on", "qcs=off").replace(
-                "qcs=100 qcs-reason=none", "qcs=none qcs-reason=disabled"))
+            data = fixture.read_text()
+            if name == "disabled":
+                data = data.replace("qcs=on", "qcs=off")
+            reason = "disabled" if name == "disabled" else "irregular-cadence"
+            fixture.write_text(data.replace("qcs=100 qcs-reason=none", f"qcs=none qcs-reason={reason}"))
         run(name)
         expected = [] if name in ("off", "cancel") else [name] if name in ("json", "csv") else ["csv", "json"]
         assert sorted(p.suffix[1:] for p in folder.iterdir() if p.is_file()) == expected
@@ -210,6 +213,10 @@ def offline(root, client):
             assert report["sampling"]["simplevqa"]["strategy"] == "native"
             assert report["summaries"][0]["samples"] == 8 and not report["options"]["qcs_enabled"]
             assert report["timeline"][-1]["shift_us"] == -25000
+        elif name == "no-qcs":
+            assert status == "complete" and report["options"]["qcs_enabled"]
+            assert all(s["qcs_status"] == "unavailable" and s["qcs_reason"] == "irregular-cadence"
+                       and s["qcs"] is None for s in report["summaries"])
         elif name == "disabled":
             assert not report["options"]["qcs_enabled"] and status == "complete"
             assert all(s["qcs_status"] == "disabled" and s["qcs"] is None for s in report["summaries"])
