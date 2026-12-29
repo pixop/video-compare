@@ -40,8 +40,13 @@ jobs:
         id: ucrt
         uses: actions/cache/restore@v6
         with:
-          path: C:/msys64/ucrt64
-          key: windows-2025-${{ runner.arch }}-ucrt64-gcc-16.2-v1
+          path: ${{ runner.temp }}/ucrt64.7z
+          key: windows-2025-${{ runner.arch }}-ucrt64-gcc-16.2-v2
+
+      - name: Unpack UCRT64 toolchain
+        if: steps.ucrt.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: 7z x "$env:RUNNER_TEMP\ucrt64.7z" -oC:\msys64 -aoa
 
       - name: Setup MSYS2 (UCRT64)
         uses: msys2/setup-msys2@v2
@@ -68,11 +73,20 @@ jobs:
           mingw32-make --version
           /usr/bin/make --version
 
+      # Native 7-Zip handles the many small files faster than Git's tar.
+      # Store without compression since actions/cache compresses the archive.
+      - name: Pack UCRT64 toolchain
+        if: steps.ucrt.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Set-Location C:\msys64
+          7z a -mx=0 "$env:RUNNER_TEMP\ucrt64.7z" ucrt64
+
       - name: Save UCRT64 toolchain
         if: steps.ucrt.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
-          path: C:/msys64/ucrt64
+          path: ${{ runner.temp }}/ucrt64.7z
           key: ${{ steps.ucrt.outputs.cache-primary-key }}
 
       - name: Download FFmpeg
