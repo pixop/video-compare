@@ -24,7 +24,9 @@ Other targets (not part of `check`):
 
 GitHub Actions runs `make`, `make check`, and `make integration` on Ubuntu 26.04, macOS 15 (Apple Silicon), and Windows/MSYS2 UCRT64. Both Linux jobs use Ubuntu's `libsdl3-dev` and `libsdl3-ttf-dev` packages. The [Linux setup action](../.github/actions/setup-linux/action.yml) pins the FFmpeg 9.1 headers, libraries and CLI together because Ubuntu's FFmpeg 8.0.1 fails the HDR YUV color check.
 
-Both Windows workflows use UCRT and set `USE_PINNED_WINDOWS_DEPS=1` for the Gyan FFmpeg and SDL versions in [windows_deps.mk](../windows_deps.mk). Integration uses the runner's MinGW compiler and Python. Native `mingw32-make` builds the player and integration executable together and runs the unit tests. MSYS2's `make` runs the longer integration recipe using the bundled FFmpeg CLI. The release job installs the MSYS2 UCRT64 compiler and checks the stripped executable with only Windows directories on `PATH`.
+Both Windows workflows use UCRT and set `USE_PINNED_WINDOWS_DEPS=1` for the Gyan FFmpeg and SDL versions in [windows_deps.mk](../windows_deps.mk). Integration uses the runner's MinGW compiler and Python. Native `mingw32-make` builds the player and integration executable together and runs the unit tests. MSYS2's `make` runs the longer integration recipe using the bundled FFmpeg CLI.
+
+The Windows release job installs the MSYS2 UCRT64 compiler and copies `libgcc_s_seh-1.dll`, `libstdc++-6.dll` and `libwinpthread-1.dll` from the directory containing the active `g++`. It checks the player and all three DLLs for x64 UCRT linkage, then tests the stripped executable with only Windows directories on `PATH`. SHA-256 checks compare the DLLs with the compiler's originals after copying and again before packaging the release ZIP.
 
 Release builds and Windows integration use `DEBUG_FLAGS=-g0`. Local builds and the integration jobs on Linux and macOS retain the `-g3` default.
 

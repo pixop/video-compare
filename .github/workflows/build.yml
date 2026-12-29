@@ -74,13 +74,42 @@ jobs:
           set -euxo pipefail
           mingw32-make -j$(nproc)
 
-      - name: Verify UCRT linkage and copy compiler runtime DLLs
+      - name: Bundle and verify the compiler runtime DLLs
         shell: msys2 {0}
         run: |
-          set -euxo pipefail
-          objdump -p video-compare.exe | grep -Ei 'DLL Name: (api-ms-win-crt-math-.*|ucrtbase)\.dll'
-          # MINGW64 has identically named DLLs built for a different C runtime.
-          cp -v /ucrt64/bin/{libgcc_s_seh-1,libstdc++-6,libwinpthread-1}.dll .
+          set -euo pipefail
+
+          # Other toolchains ship DLLs with the same names. Use the active compiler's copies.
+          compiler=$(command -v g++)
+          compiler_bin=$(dirname "$compiler")
+          "$compiler" --version
+
+          runtime=(libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
+
+          (cd "$compiler_bin" && sha256sum --binary "${runtime[@]}") > windows-runtime.sha256
+          for dll in "${runtime[@]}"; do
+            cp -v "$compiler_bin/$dll" .
+          done
+          sha256sum --strict --check windows-runtime.sha256
+
+          for binary in video-compare.exe "${runtime[@]}"; do
+            imports=$("$compiler_bin/objdump" -p "$binary")
+            if ! grep -Eq 'file format (pei|coff)-x86-64' <<< "$imports" ||
+               ! grep -Eiq 'DLL Name: (api-ms-win-crt-.*|ucrtbase)\.dll' <<< "$imports" ||
+               grep -Eiq 'DLL Name: msvcrt\.dll' <<< "$imports"; then
+              echo "Expected an x64 UCRT binary: $binary" >&2
+              exit 1
+            fi
+
+            # The HLG conversion path relies on UCRT math.
+            if [[ $binary == video-compare.exe ]] &&
+               ! grep -Eiq 'DLL Name: (api-ms-win-crt-math-.*|ucrtbase)\.dll' <<< "$imports"; then
+              echo "Missing UCRT math imports in $binary" >&2
+              exit 1
+            fi
+
+            echo "Verified x64 UCRT linkage for $binary"
+          done
 
       - name: Run unit tests
         shell: msys2 {0}
@@ -127,6 +156,7 @@ jobs:
           path: |
             video-compare.exe
             *.dll
+            windows-runtime.sha256
             README.md
             docs/HDR_STATUS.md
             docs/benchmark_hdr_*.md
@@ -164,9 +194,10 @@ jobs:
           cp -a licenses docs release/
           test -s release/docs/HDR_STATUS.md
           cp -f *.dll release/
-          for dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll; do
-            test -s "release/$dll"
-          done
+
+          # Require the exact set of compiler DLLs and their original checksums.
+          (cd release && sha256sum --binary libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll) |
+            diff -u windows-runtime.sha256 -
 
           rm -f "$ZIP_NAME"
           (cd release && zip -r "../$ZIP_NAME" .)
