@@ -246,6 +246,7 @@ class Display {
   int keyframe_navigation_delta_{0};
   int shift_right_frames_{0};
   bool seek_from_start_{false};
+  bool mouse_seek_{false};
   bool save_image_frames_{false};
   bool print_mouse_position_and_color_{false};
   bool print_image_similarity_metrics_{false};
@@ -543,6 +544,7 @@ class Display {
   bool get_swap_left_right() const;
   float get_seek_relative() const;
   bool get_seek_from_start() const;
+  bool get_mouse_seek() const { return mouse_seek_; }
   int get_frame_buffer_offset_delta() const;
   int get_frame_navigation_delta() const;
   int get_keyframe_navigation_delta() const;

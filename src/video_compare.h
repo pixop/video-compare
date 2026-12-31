@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 #include "config.h"
+#include "click_landing.h"
 #include "core_types.h"
 #include "demuxer.h"
 #include "display.h"
@@ -224,6 +225,7 @@ class VideoCompare {
   std::map<Side, std::unique_ptr<PacketQueue>> packet_queues_;
   std::map<Side, std::shared_ptr<DecodedFrameQueue>> decoded_frame_queues_;
   std::map<Side, std::unique_ptr<FrameQueue>> filtered_frame_queues_;
+  std::map<Side, ClickLanding<AVFrameUniquePtr>> click_landings_;
   std::map<Side, std::unique_ptr<FrameQueue>> converted_frame_queues_;
 
   std::map<Side, std::vector<CropState>> crop_history_;

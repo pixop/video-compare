@@ -332,7 +332,7 @@ Note that root privileges are required to perform this operation in most environ
 
 1. Audio playback is not supported.
 2. Keep time-shifts below a few seconds for the best experience.
-3. Seeks require re-synchronization on the closest keyframe (i.e., I-frame).
+3. Left-click seeks decode forward from a keyframe to the nearest frame on each input before synchronization. This can take longer for large GOPs. With custom filters, a time shift or a time multiplier, the previous keyframe-based synchronization is used.
 
 ## Practical tips
 

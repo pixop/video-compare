@@ -3267,6 +3267,7 @@ void Display::update_playback_speed(const float playback_speed_level_delta) {
 void Display::begin_input_frame() {
   seek_relative_ = 0.0F;
   seek_from_start_ = false;
+  mouse_seek_ = false;
   frame_buffer_offset_delta_ = 0;
   frame_navigation_delta_ = 0;
   keyframe_navigation_delta_ = 0;
@@ -3432,6 +3433,7 @@ void Display::handle_event(const SDL_Event& event) {
       } else if (event_.button.button != SDL_BUTTON_RIGHT && duration_ > 0 && window_width_ > 0) {
         seek_relative_ = static_cast<float>(mouse_x_) / static_cast<float>(window_width_);
         seek_from_start_ = true;
+        mouse_seek_ = event_.button.button == SDL_BUTTON_LEFT;
       }
       update_cursor();
       break;
@@ -3654,6 +3656,7 @@ void Display::handle_event(const SDL_Event& event) {
                 } else {
                   seek_relative_ = static_cast<float>(position / duration_);
                   seek_from_start_ = true;
+                  mouse_seek_ = false;
                   notify_user(string_sprintf("Timestamp pasted: %s", timestamp.c_str()));
                 }
               } catch (const std::logic_error&) {

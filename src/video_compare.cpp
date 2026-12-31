@@ -257,6 +257,7 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
     packet_queues_[side] = std::make_unique<PacketQueue>(QUEUE_SIZE);
     decoded_frame_queues_[side] = std::make_shared<DecodedFrameQueue>(QUEUE_SIZE);
     filtered_frame_queues_[side] = std::make_unique<FrameQueue>(QUEUE_SIZE);
+    click_landings_.emplace(side, ClickLanding<AVFrameUniquePtr>{});
     converted_frame_queues_[side] = std::make_unique<FrameQueue>(QUEUE_SIZE);
 
     // Initialize media frame detection state
@@ -548,6 +549,10 @@ bool VideoCompare::process_packet(const Side& side, AVPacket* packet) {
 }
 
 void VideoCompare::filter_decoded_frame(const Side& side, AVFrameSharedPtr frame_decoded) {
+  auto& landing = click_landings_.at(side);
+  const auto push = [&](AVFrameUniquePtr&& picture) {
+    return filtered_frame_queues_.at(side)->push(std::move(picture));
+  };
   // send decoded frame to filterer
   if (!video_filterers_[side]->send(frame_decoded.get())) {
     throw std::runtime_error("Error while feeding the filter graph");
@@ -561,9 +566,12 @@ void VideoCompare::filter_decoded_frame(const Side& side, AVFrameSharedPtr frame
       break;
     }
 
-    if (!filtered_frame_queues_[side]->push(std::move(frame_filtered))) {
+    if (!landing.submit(std::move(frame_filtered), push)) {
       return;
     }
+  }
+  if (!frame_decoded) {
+    landing.finish(push);
   }
 
   return;
@@ -1406,12 +1414,12 @@ void VideoCompare::compare() {
 
         // update decoder mode
         update_decoder_mode(static_right_time_shift);
-
         // consume filter changes
         consume_filter_changes();
 
         // reinit filter graphs
         for (auto& pair : video_filterers_) {
+          click_landings_.at(pair.first).reset();
           pair.second->discard_through(AV_NOPTS_VALUE);
           pair.second->reinit();
         }
@@ -1507,6 +1515,28 @@ void VideoCompare::compare() {
           }
         }
 
+        // Arm the per-stream selectors while workers are idle. Filtered
+        // timestamps are relative to the start of each stream.
+        // Preserve the existing synchronization path for shifted clocks or
+        // custom filters. They can rebase PTS or require asymmetric preroll.
+        if (!seek_failed && seek_from_start && display_->get_mouse_seek() && !keyframe_seek &&
+            seek_request.unadjusted_static_right_time_shift == 0 &&
+            seek_request.time_shift_multiplier.num == seek_request.time_shift_multiplier.den &&
+            config_.left.video_filters.empty() &&
+            std::all_of(config_.right_videos.begin(), config_.right_videos.end(),
+                        [](const InputVideo& input) { return input.video_filters.empty(); })) {
+          size_t index = 0;
+          for (const auto& entry : side_states) {
+            const auto& side = entry.first;
+            const bool right = side.is_right();
+            const auto& input = right ? seek_request.rights.at(index) : seek_request.left;
+            const double position = right ? seek_plan.rights.at(index++).target_position : seek_plan.left_target_position;
+            if (!input.single_frame) {
+              const double relative = std::max(0.0, position - input.start_time);
+              click_landings_.at(side).start(std::llround(relative * AV_TIME_BASE));
+            }
+          }
+        }
         seeking_ = false;
 
         // allow packet and frame queues to receive data again
