@@ -30,6 +30,7 @@ ifneq ($(filter MINGW%,$(shell uname)),)
               -L$(SDL2_PATH)/lib/ \
               -L$(SDL2_TTF_PATH)/lib/
   endif
+  LDLIBS += -limm32
 else
   CXX = g++
   LDLIBS = -pthread
