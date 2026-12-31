@@ -40,6 +40,35 @@ echo 'PASS per-input CLI options and right-file overrides'
 
 # Discovery works without input files or a PixVQA executable.
 help=$("$app" --no-auto-options-file --help 2>&1)
+sections=$(printf '%s\n' "$help" | awk '
+    { sub(/\r$/, "") }
+    /^[[:alpha:]].*:$/ { print }
+    /^    -/ && $NF ~ /^--(options-file|no-auto-options-file|mode|time-shift|tone-map-mode|hdr|filters|no-auto-filters|scope-size|metrics)$/ { print $NF }
+')
+expected_sections='General:
+--options-file
+--no-auto-options-file
+Display and interface:
+--mode
+Playback and comparison:
+--time-shift
+Color and tone mapping:
+--tone-map-mode
+HDR playback:
+--hdr
+Filters and decoding:
+--filters
+--no-auto-filters
+Video scopes:
+--scope-size
+Quality metrics:
+--metrics'
+if [ "$sections" != "$expected_sections" ]; then
+    echo "Unexpected --help sections or option placement:" >&2
+    echo "$sections" >&2
+    exit 1
+fi
+
 case "$help" in
     *"simplevqa-step="*) echo "Detailed metrics help leaked into --help" >&2; exit 1 ;;
     *"--metrics help"*) ;;
@@ -66,6 +95,11 @@ tmp=$(mktemp -d)
 original_directory=$PWD
 trap 'cd "$original_directory" && rm -rf "$tmp"' EXIT
 cd "$tmp"
+if [ "$("$app" 2>&1)" != "$("$app" --help 2>&1)" ]; then
+    echo "Expected the same help with no arguments and --help" >&2
+    exit 1
+fi
+
 echo '--metrics ssim --metrics-options device=cuda:qcs=off' > video-compare.opt
 echo '--metrics vmaf --metrics-options threads=1 --pixvqa "my folder/pixvqa"' > first.opt
 echo '--metrics psnr --metrics-options qcs=on --qcs-range psnr=30:50' > second.opt

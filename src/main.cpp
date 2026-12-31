@@ -667,98 +667,126 @@ int main(int argc, char** argv) {
 #endif
 
   try {
-    argagg::parser argparser{{
-        {"help", {"-h", "--help"}, "print help and exit", 0},
-        {"version", {"-V", "--version"}, "print version and exit", 0},
-        {"show-controls", {"-c", "--show-controls"}, "print controls and exit", 0},
-        {"verbose", {"-v", "--verbose"}, "enable verbose output, including information such as library versions and rendering details", 0},
-        {"options-file", {"-o", "--options-file"}, "read additional command-line options from a file (contents are inserted before other arguments)", 1},
+    struct OptionSection {
+      const char* title;
+      std::vector<argagg::definition> options;
+    };
 
-        {"fullscreen", {"-u", "--fullscreen"}, "start in fullscreen mode (desktop fullscreen without changing display mode/refresh rate)", 0},
-        {"high-dpi", {"-d", "--high-dpi"}, "allow high DPI mode for e.g. displaying UHD content on Retina displays", 0},
-        {"font", {"-g", "--font"}, "UI font, 'auto' selects a bundled font that can display both filenames (default), 'scp' or 'sarasa' selects a bundled font, otherwise load a font file from the specified path", 1},
-        {"ui-scale", {"-U", "--ui-scale"}, "UI scale multiplier for on-screen text (e.g. 1.25), default is 1.0", 1},
-        {"10-bpc", {"-b", "--10-bpc"}, "use 10 bits per color component instead of 8", 0},
-        {"fast-alignment", {"-F", "--fast-alignment"}, "toggle fast bilinear scaling for aligning input source resolutions, replacing high-quality bicubic and chroma-accurate interpolation", 0},
-        {"bilinear-texture", {"-I", "--bilinear-texture"}, "toggle bilinear video texture interpolation, replacing nearest-neighbor filtering", 0},
-        {"subtraction-mode", {"-S", "--subtraction-mode"}, "start in subtraction (difference) view", 0},
+    const OptionSection sections[] = {
+        {"General",
+         {
+             {"help", {"-h", "--help"}, "print help and exit", 0},
+             {"version", {"-V", "--version"}, "print version and exit", 0},
+             {"show-controls", {"-c", "--show-controls"}, "print controls and exit", 0},
+             {"verbose", {"-v", "--verbose"}, "enable verbose output, including information such as library versions and rendering details", 0},
+             {"options-file", {"-o", "--options-file"}, "read additional command-line options from a file (contents are inserted before other arguments)", 1},
+             {"disable-auto-options-file", {"--no-auto-options-file"}, string_sprintf("do not read options from '%s' automatically", AUTO_OPTIONS_FILE_NAME.c_str()), 0},
+         }},
+        {"Display and interface",
+         {
+             {"fullscreen", {"-u", "--fullscreen"}, "start in fullscreen mode (desktop fullscreen without changing display mode/refresh rate)", 0},
+             {"high-dpi", {"-d", "--high-dpi"}, "allow high DPI mode for e.g. displaying UHD content on Retina displays", 0},
+             {"font", {"-g", "--font"}, "UI font, 'auto' selects a bundled font that can display both filenames (default), 'scp' or 'sarasa' selects a bundled font, otherwise load a font file from the specified path", 1},
+             {"ui-scale", {"-U", "--ui-scale"}, "UI scale multiplier for on-screen text (e.g. 1.25), default is 1.0", 1},
+             {"bilinear-texture", {"-I", "--bilinear-texture"}, "toggle bilinear video texture interpolation, replacing nearest-neighbor filtering", 0},
+             {"display-number", {"-n", "--display-number"}, "open main window on specific display (e.g. 0, 1 or 2), default is 0", 1},
+             {"display-mode", {"-m", "--mode"}, "display mode (layout), 'split' for split screen (default), 'vstack' for vertical stack, 'hstack' for horizontal stack", 1},
+             {"window-size", {"-w", "--window-size"}, "override window size, specified as [width]x[height] (e.g. 800x600, 1280x or x480)", 1},
+             {"window-fit-display", {"-W", "--window-fit-display"}, "calculate the window size to fit within the usable display bounds while maintaining the video aspect ratio", 0},
+             {"aspect-lock", {"-k", "--aspect-lock"}, "aspect lock mode during resizing: 'off' (default), 'window' for initial window ratio, 'content' for current video/content ratio", 1},
+             {"aspect-view-mode", {"-x", "--aspect-view-mode"}, "initial aspect view mode: 'stretch' (default), 'original' (shared canvas), 'dynamic' (left input aspect, even after swap), '16:9', '4:3' or '1:1'", 1},
+         }},
+        {"Playback and comparison",
+         {
+             {"auto-loop-mode", {"-a", "--auto-loop-mode"}, "auto-loop playback when buffer fills, 'off' for continuous streaming (default), 'on' for forward-only mode, 'pp' for ping-pong mode", 1},
+             {"frame-buffer-size", {"-f", "--frame-buffer-size"}, "frame buffer size (e.g. 10, 70 or 150), default is 50", 1},
+             {"time-shift", {"-t", "--time-shift"}, "shift the time stamps of the right video by a user-specified time offset, optionally with a multiplier (e.g. 0.150, -0.1, x1.04+0.1, x25.025/24-1:30.5)", 1},
+             {"wheel-sensitivity", {"-s", "--wheel-sensitivity"}, "mouse wheel sensitivity (e.g. 0.5, -1 or 1.7), default is 1; negative values invert the input direction", 1},
+             {"subtraction-mode", {"-S", "--subtraction-mode"}, "start in subtraction (difference) view", 0},
+             {"fast-alignment", {"-F", "--fast-alignment"}, "toggle fast bilinear scaling for aligning input source resolutions, replacing high-quality bicubic and chroma-accurate interpolation", 0},
+             {"conversion-size", {"--conversion-size"}, "shared conversion canvas size: 'max' (default, axis-wise maximum of filtered destinations) or an explicit [width]x[height] (e.g. 1920x1440)", 1},
+             {"conversion-fit", {"--conversion-fit"}, "how filtered frames are placed on the conversion canvas: 'stretch' (default, scale to fill) or 'native' (1:1 centered samples with black padding)", 1},
+         }},
+        {"Color and tone mapping",
+         {
+             {"10-bpc", {"-b", "--10-bpc"}, "use 10 bits per color component instead of 8", 0},
+             {"color-space", {"-C", "--color-space"}, "set the color space matrix, specified as [matrix] for the same on both sides, or [l-matrix?]:[r-matrix?] for different values (e.g. 'bt709' or 'bt2020nc:')", 1},
+             {"color-range", {"-A", "--color-range"}, "set the color range, specified as [range] for the same on both sides, or [l-range?]:[r-range?] for different values (e.g. 'tv', ':pc' or 'pc:tv')", 1},
+             {"color-primaries", {"-P", "--color-primaries"}, "set the color primaries, specified as [primaries] for the same on both sides, or [l-primaries?]:[r-primaries?] for different values (e.g. 'bt709' or 'bt2020:bt709')", 1},
+             {"color-trc", {"-N", "--color-trc"}, "set the transfer characteristics (transfer curve), specified as [trc] for the same on both sides, or [l-trc?]:[r-trc?] for different values (e.g. 'bt709' or 'smpte2084:')", 1},
+             {"tone-map-mode", {"-T", "--tone-map-mode"}, "adapt tones for sRGB display: 'auto' (default) for automatic HDR, 'off' for none, 'on' for full-range mapping, 'rel' for relative comparison (e.g. 'on', 'auto:off', ':rel')", 1},
+             {"tone-map-algorithm",
+              {"-M", "--tone-map-algorithm"},
+              "HDR tone-map algorithm when -T is not off: 'clip' (default), 'mobius', 'hable', or 'reinhard'; ignored with -T off; 'rel' requires clip (e.g. 'mobius', ':hable', 'reinhard:clip')",
+              1},
+             {"left-peak-nits", {"-L", "--left-peak-nits"}, "left video peak luminance in nits (e.g. 850 or 1000), default is 100 for SDR and 500 for HDR", 1},
+             {"right-peak-nits", {"-R", "--right-peak-nits"}, "right video peak luminance in nits; see --left-peak-nits", 1},
+             {"boost-tone", {"-B", "--boost-tone"}, "adjust tone-mapping strength factor, globally or per side (e.g. '0.6', ':3' or '2:1.5'); clip accepts any positive factor, nonlinear algorithms use exposure (gain 0.125–8)", 1},
+         }},
+        {"HDR playback",
+         {
+             {"hdr", {"--hdr"}, "HDR analysis and playback for BT.601/BT.709 SDR, PQ and HLG (can be mixed, implies --10-bpc and -T off)", 0},
+             {"hdr-output", {"--hdr-output"}, "presentation with --hdr: 'auto' (default, native HDR when available), 'native' (require HDR/EDR) or 'sdr' (tone-mapped preview)", 1},
+             {"hdr-exposure", {"--hdr-exposure"}, "initial exposure of the tone-mapped SDR preview with --hdr, in stops (-16 to 16, default 0)", 1},
+             {"hdr-gain", {"--hdr-gain"}, "adjust input brightness in linear light with --hdr, including analysis and PNG exports. Use one positive factor or left:right (e.g. '2', '2.03:1' or ':0.5', default 1)", 1},
+             {"hdr-text-boost", {"--hdr-text-boost"}, "overlay text luminance multiplier with --hdr (default 2)", 1},
+             {"sdr-white-nits", {"--sdr-white-nits"}, "SDR reference white with --hdr. Use one value or left:right (e.g. '100:203' or ':203', 1 to 10000 nits, default 100)", 1},
+             {"hlg-peak-nits", {"--hlg-peak-nits"}, "HLG reference peak with --hdr. Use one value or left:right (e.g. '600:1000' or '600:', 1 to 10000 nits, default 1000). System gamma adjusts automatically", 1},
+         }},
+        {"Filters and decoding",
+         {
+             {"filters", {"-i", "--filters"}, "specify a comma-separated list of FFmpeg filters to be applied to both sides (e.g. scale=1920:-2,delogo=x=10:y=10:w=100:h=70)", 1},
+             {"left-filters", {"-l", "--left-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the left video (e.g. format=gray,crop=iw:ih-240)", 1},
+             {"right-filters", {"-r", "--right-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the right video (e.g. yadif,hqdn3d,pad=iw+320:ih:160:0)", 1},
+             {"disable-auto-filters", {"--no-auto-filters"}, "disable the default behaviour of automatically injecting filters for deinterlacing, DAR correction, frame rate harmonization, rotation and colorimetry", 0},
+             {"find-filters", {"--find-filters"}, "find FFmpeg video filters that match the provided search term (e.g. 'scale', 'libvmaf' or 'dnn'; use \"\" to list all)", 1},
 
-        {"display-number", {"-n", "--display-number"}, "open main window on specific display (e.g. 0, 1 or 2), default is 0", 1},
-        {"display-mode", {"-m", "--mode"}, "display mode (layout), 'split' for split screen (default), 'vstack' for vertical stack, 'hstack' for horizontal stack", 1},
-        {"window-size", {"-w", "--window-size"}, "override window size, specified as [width]x[height] (e.g. 800x600, 1280x or x480)", 1},
-        {"window-fit-display", {"-W", "--window-fit-display"}, "calculate the window size to fit within the usable display bounds while maintaining the video aspect ratio", 0},
-        {"aspect-lock", {"-k", "--aspect-lock"}, "aspect lock mode during resizing: 'off' (default), 'window' for initial window ratio, 'content' for current video/content ratio", 1},
-        {"aspect-view-mode", {"-x", "--aspect-view-mode"}, "initial aspect view mode: 'stretch' (default), 'original' (shared canvas), 'dynamic' (left input aspect, even after swap), '16:9', '4:3' or '1:1'", 1},
+             {"find-protocols", {"--find-protocols"}, "find FFmpeg input protocols that match the provided search term (e.g. 'ipfs', 'srt', or 'rtmp'; use \"\" to list all)", 1},
 
-        {"auto-loop-mode", {"-a", "--auto-loop-mode"}, "auto-loop playback when buffer fills, 'off' for continuous streaming (default), 'on' for forward-only mode, 'pp' for ping-pong mode", 1},
-        {"frame-buffer-size", {"-f", "--frame-buffer-size"}, "frame buffer size (e.g. 10, 70 or 150), default is 50", 1},
-        {"time-shift", {"-t", "--time-shift"}, "shift the time stamps of the right video by a user-specified time offset, optionally with a multiplier (e.g. 0.150, -0.1, x1.04+0.1, x25.025/24-1:30.5)", 1},
-        {"wheel-sensitivity", {"-s", "--wheel-sensitivity"}, "mouse wheel sensitivity (e.g. 0.5, -1 or 1.7), default is 1; negative values invert the input direction", 1},
+             {"demuxer", {"--demuxer"}, "left FFmpeg video demuxer name for both sides, specified as [type?][:options?] (e.g. 'rawvideo:pixel_format=rgb24,video_size=320x240,framerate=10')", 1},
+             {"left-demuxer", {"--left-demuxer"}, "left FFmpeg video demuxer name, specified as [type?][:options?]", 1},
+             {"right-demuxer", {"--right-demuxer"}, "right FFmpeg video demuxer name, specified as [type?][:options?]", 1},
+             {"find-demuxers", {"--find-demuxers"}, "find FFmpeg video demuxers that match the provided search term (e.g. 'matroska', 'mp4', 'vapoursynth' or 'pipe'; use \"\" to list all)", 1},
 
-        {"color-space", {"-C", "--color-space"}, "set the color space matrix, specified as [matrix] for the same on both sides, or [l-matrix?]:[r-matrix?] for different values (e.g. 'bt709' or 'bt2020nc:')", 1},
-        {"color-range", {"-A", "--color-range"}, "set the color range, specified as [range] for the same on both sides, or [l-range?]:[r-range?] for different values (e.g. 'tv', ':pc' or 'pc:tv')", 1},
-        {"color-primaries", {"-P", "--color-primaries"}, "set the color primaries, specified as [primaries] for the same on both sides, or [l-primaries?]:[r-primaries?] for different values (e.g. 'bt709' or 'bt2020:bt709')", 1},
-        {"color-trc", {"-N", "--color-trc"}, "set the transfer characteristics (transfer curve), specified as [trc] for the same on both sides, or [l-trc?]:[r-trc?] for different values (e.g. 'bt709' or 'smpte2084:')", 1},
-        {"tone-map-mode", {"-T", "--tone-map-mode"}, "adapt tones for sRGB display: 'auto' (default) for automatic HDR, 'off' for none, 'on' for full-range mapping, 'rel' for relative comparison (e.g. 'on', 'auto:off', ':rel')", 1},
-        {"tone-map-algorithm",
-         {"-M", "--tone-map-algorithm"},
-         "HDR tone-map algorithm when -T is not off: 'clip' (default), 'mobius', 'hable', or 'reinhard'; ignored with -T off; 'rel' requires clip (e.g. 'mobius', ':hable', 'reinhard:clip')",
-         1},
-        {"left-peak-nits", {"-L", "--left-peak-nits"}, "left video peak luminance in nits (e.g. 850 or 1000), default is 100 for SDR and 500 for HDR", 1},
-        {"right-peak-nits", {"-R", "--right-peak-nits"}, "right video peak luminance in nits; see --left-peak-nits", 1},
-        {"boost-tone", {"-B", "--boost-tone"}, "adjust tone-mapping strength factor, globally or per side (e.g. '0.6', ':3' or '2:1.5'); clip accepts any positive factor, nonlinear algorithms use exposure (gain 0.125–8)", 1},
+             {"decoder", {"--decoder"}, "FFmpeg video decoder name for both sides, specified as [type?][:options?] (e.g. ':strict=unofficial', ':strict=-2', 'vvc:strict=experimental' or ':threads=4')", 1},
+             {"left-decoder", {"--left-decoder"}, "left FFmpeg video decoder name, specified as [type?][:options?] (e.g. ':strict=-2,trust_dec_pts=1' or 'h264:trust_dec_pts=1,rewrite_duration=1')", 1},
+             {"right-decoder", {"--right-decoder"}, "right FFmpeg video decoder name, specified as [type?][:options?] (e.g. ':rewrite_duration=1')", 1},
+             {"find-decoders", {"--find-decoders"}, "find FFmpeg video decoders that match the provided search term (e.g. 'h264', 'hevc', 'av1' or 'cuvid'; use \"\" to list all)", 1},
 
-        {"filters", {"-i", "--filters"}, "specify a comma-separated list of FFmpeg filters to be applied to both sides (e.g. scale=1920:-2,delogo=x=10:y=10:w=100:h=70)", 1},
-        {"left-filters", {"-l", "--left-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the left video (e.g. format=gray,crop=iw:ih-240)", 1},
-        {"right-filters", {"-r", "--right-filters"}, "specify a comma-separated list of FFmpeg filters to be applied to the right video (e.g. yadif,hqdn3d,pad=iw+320:ih:160:0)", 1},
+             {"hwaccel", {"--hwaccel"}, "FFmpeg video hardware acceleration for both sides, specified as [type][:device?[:options?]] (e.g. 'videotoolbox' or 'vaapi:/dev/dri/renderD128')", 1},
+             {"left-hwaccel", {"--left-hwaccel"}, "left FFmpeg video hardware acceleration, specified as [type][:device?[:options?]] (e.g. 'cuda', 'cuda:1' or 'vulkan')", 1},
+             {"right-hwaccel", {"--right-hwaccel"}, "right FFmpeg video hardware acceleration, specified as [type][:device?[:options?]]", 1},
+             {"find-hwaccels", {"--find-hwaccels"}, "find FFmpeg video hardware acceleration types that match the provided search term (e.g. 'videotoolbox' or 'vulkan'; use \"\" to list all)", 1},
+         }},
+        {"Video scopes",
+         {
+             {"histogram-window", {"--histogram-window"}, "open the histogram window on top", 0},
+             {"vectorscope-window", {"--vectorscope-window"}, "open the vectorscope window on top", 0},
+             {"waveform-window", {"--waveform-window"}, "open the waveform window on top", 0},
+             {"histogram-options", {"--histogram-options"}, "set histogram options (e.g. 'display_mode=parade' for SDR or 'levels_mode=logarithmic' with --hdr)", 1},
+             {"vectorscope-options", {"--vectorscope-options"}, "set vectorscope options (e.g. 'mode=color4' for SDR or 'zoom=4:intensity=0.8' with --hdr)", 1},
+             {"waveform-options", {"--waveform-options"}, "set waveform options (e.g. 'display=stack:scale=ire' for SDR or 'max_nits=1000' with --hdr)", 1},
+             {"scope-color-mode", {"--scope-color-mode"}, "choose 'luminance', 'rgb' or 'yuv' for all scopes or set histogram:vectorscope:waveform (e.g. '::rgb' for waveform only)", 1},
+             {"scope-size", {"--scope-size"}, "set initial scope window size as WxH (total width by height); default 1024x256", 1},
+             {"scope-notop", {"--scope-notop"}, "do not keep scope windows always on top", 0},
+         }},
+        {"Quality metrics",
+         {
+             {"metrics", {"--metrics"}, "select metrics ('builtin' by default, 'auto' for PixVQA). See --metrics help", 1},
+             {"metrics-options", {"--metrics-options"}, "set PixVQA options (e.g. 'duration=5:export=csv')", 1},
+             {"qcs-range", {"--qcs-range"}, "set quality consistency score (QCS) limits per metric (e.g. 'vmaf=70:100')", 1},
+             {"pixvqa", {"--pixvqa"}, "path to PixVQA (selects 'auto' if --metrics is omitted)", 1},
+             {"libvmaf-options", {"--libvmaf-options"}, "libvmaf FFmpeg filter options (e.g. 'model=version=vmaf_4k_v0.6.1' or 'model=version=vmaf_v0.6.1\\\\:name=hd|version=vmaf_4k_v0.6.1\\\\:name=4k')", 1},
+         }},
+    };
 
-        {"hdr", {"--hdr"}, "HDR analysis and playback for BT.601/BT.709 SDR, PQ and HLG (can be mixed, implies --10-bpc and -T off)", 0},
-        {"hdr-output", {"--hdr-output"}, "presentation with --hdr: 'auto' (default, native HDR when available), 'native' (require HDR/EDR) or 'sdr' (tone-mapped preview)", 1},
-        {"hdr-exposure", {"--hdr-exposure"}, "initial exposure of the tone-mapped SDR preview with --hdr, in stops (-16 to 16, default 0)", 1},
-        {"hdr-gain", {"--hdr-gain"}, "adjust input brightness in linear light with --hdr, including analysis and PNG exports. Use one positive factor or left:right (e.g. '2', '2.03:1' or ':0.5', default 1)", 1},
-        {"hdr-text-boost", {"--hdr-text-boost"}, "overlay text luminance multiplier with --hdr (default 2)", 1},
-        {"sdr-white-nits", {"--sdr-white-nits"}, "SDR reference white with --hdr. Use one value or left:right (e.g. '100:203' or ':203', 1 to 10000 nits, default 100)", 1},
-        {"hlg-peak-nits", {"--hlg-peak-nits"}, "HLG reference peak with --hdr. Use one value or left:right (e.g. '600:1000' or '600:', 1 to 10000 nits, default 1000). System gamma adjusts automatically", 1},
+    argagg::parser argparser;
 
-        {"find-filters", {"--find-filters"}, "find FFmpeg video filters that match the provided search term (e.g. 'scale', 'libvmaf' or 'dnn'; use \"\" to list all)", 1},
-        {"conversion-size", {"--conversion-size"}, "shared conversion canvas size: 'max' (default, axis-wise maximum of filtered destinations) or an explicit [width]x[height] (e.g. 1920x1440)", 1},
-        {"conversion-fit", {"--conversion-fit"}, "how filtered frames are placed on the conversion canvas: 'stretch' (default, scale to fill) or 'native' (1:1 centered samples with black padding)", 1},
-
-        {"histogram-window", {"--histogram-window"}, "open the histogram window on top", 0},
-        {"vectorscope-window", {"--vectorscope-window"}, "open the vectorscope window on top", 0},
-        {"waveform-window", {"--waveform-window"}, "open the waveform window on top", 0},
-        {"histogram-options", {"--histogram-options"}, "set histogram options (e.g. 'display_mode=parade' for SDR or 'levels_mode=logarithmic' with --hdr)", 1},
-        {"vectorscope-options", {"--vectorscope-options"}, "set vectorscope options (e.g. 'mode=color4' for SDR or 'zoom=4:intensity=0.8' with --hdr)", 1},
-        {"waveform-options", {"--waveform-options"}, "set waveform options (e.g. 'display=stack:scale=ire' for SDR or 'max_nits=1000' with --hdr)", 1},
-        {"scope-color-mode", {"--scope-color-mode"}, "choose 'luminance', 'rgb' or 'yuv' for all scopes or set histogram:vectorscope:waveform (e.g. '::rgb' for waveform only)", 1},
-        {"scope-size", {"--scope-size"}, "set initial scope window size as WxH (total width by height); default 1024x256", 1},
-        {"scope-notop", {"--scope-notop"}, "do not keep scope windows always on top", 0},
-
-        {"find-protocols", {"--find-protocols"}, "find FFmpeg input protocols that match the provided search term (e.g. 'ipfs', 'srt', or 'rtmp'; use \"\" to list all)", 1},
-        {"demuxer", {"--demuxer"}, "left FFmpeg video demuxer name for both sides, specified as [type?][:options?] (e.g. 'rawvideo:pixel_format=rgb24,video_size=320x240,framerate=10')", 1},
-        {"left-demuxer", {"--left-demuxer"}, "left FFmpeg video demuxer name, specified as [type?][:options?]", 1},
-        {"right-demuxer", {"--right-demuxer"}, "right FFmpeg video demuxer name, specified as [type?][:options?]", 1},
-        {"find-demuxers", {"--find-demuxers"}, "find FFmpeg video demuxers that match the provided search term (e.g. 'matroska', 'mp4', 'vapoursynth' or 'pipe'; use \"\" to list all)", 1},
-
-        {"decoder", {"--decoder"}, "FFmpeg video decoder name for both sides, specified as [type?][:options?] (e.g. ':strict=unofficial', ':strict=-2', 'vvc:strict=experimental' or ':threads=4')", 1},
-        {"left-decoder", {"--left-decoder"}, "left FFmpeg video decoder name, specified as [type?][:options?] (e.g. ':strict=-2,trust_dec_pts=1' or 'h264:trust_dec_pts=1,rewrite_duration=1')", 1},
-        {"right-decoder", {"--right-decoder"}, "right FFmpeg video decoder name, specified as [type?][:options?] (e.g. ':rewrite_duration=1')", 1},
-        {"find-decoders", {"--find-decoders"}, "find FFmpeg video decoders that match the provided search term (e.g. 'h264', 'hevc', 'av1' or 'cuvid'; use \"\" to list all)", 1},
-
-        {"hwaccel", {"--hwaccel"}, "FFmpeg video hardware acceleration for both sides, specified as [type][:device?[:options?]] (e.g. 'videotoolbox' or 'vaapi:/dev/dri/renderD128')", 1},
-        {"left-hwaccel", {"--left-hwaccel"}, "left FFmpeg video hardware acceleration, specified as [type][:device?[:options?]] (e.g. 'cuda', 'cuda:1' or 'vulkan')", 1},
-        {"right-hwaccel", {"--right-hwaccel"}, "right FFmpeg video hardware acceleration, specified as [type][:device?[:options?]]", 1},
-        {"find-hwaccels", {"--find-hwaccels"}, "find FFmpeg video hardware acceleration types that match the provided search term (e.g. 'videotoolbox' or 'vulkan'; use \"\" to list all)", 1},
-
-        {"libvmaf-options", {"--libvmaf-options"}, "libvmaf FFmpeg filter options (e.g. 'model=version=vmaf_4k_v0.6.1' or 'model=version=vmaf_v0.6.1\\\\:name=hd|version=vmaf_4k_v0.6.1\\\\:name=4k')", 1},
-        {"metrics", {"--metrics"}, "select metrics ('builtin' by default, 'auto' for PixVQA). See --metrics help", 1},
-        {"metrics-options", {"--metrics-options"}, "set PixVQA options (e.g. 'duration=5:export=csv')", 1},
-        {"qcs-range", {"--qcs-range"}, "set quality consistency score (QCS) limits per metric (e.g. 'vmaf=70:100')", 1},
-        {"pixvqa", {"--pixvqa"}, "path to PixVQA (selects 'auto' if --metrics is omitted)", 1},
-
-        {"disable-auto-options-file", {"--no-auto-options-file"}, string_sprintf("do not read options from '%s' automatically", AUTO_OPTIONS_FILE_NAME.c_str()), 0},
-        {"disable-auto-filters", {"--no-auto-filters"}, "disable the default behaviour of automatically injecting filters for deinterlacing, DAR correction, frame rate harmonization, rotation and colorimetry", 0},
-    }};
+    for (const auto& section : sections) {
+      for (const auto& option : section.options) {
+        argparser.definitions.push_back(option);
+      }
+    }
 
     argagg::parser_results initial_args;
     initial_args = argparser.parse(argc, argv_decoded);
@@ -811,12 +839,13 @@ int main(int argc, char** argv) {
       const auto paths = option_values(args["pixvqa"]);
       std::cout << pixvqa_ipc::metric_help(metrics::parse({}, {}, {}, paths).executable);
     } else if (args["help"] || args.count() == 0) {
-      std::ostringstream usage;
-      usage << "video-compare " << VersionInfo::version << " " << VersionInfo::copyright << std::endl << std::endl;
-      usage << "Usage: " << argv[0] << " [OPTIONS]... LEFT RIGHT [RIGHT2 RIGHT3 ...]" << std::endl << std::endl;
-
       argagg::fmt_ostream fmt(std::cerr);
-      fmt << usage.str() << argparser;
+      fmt << "video-compare " << VersionInfo::version << " " << VersionInfo::copyright << "\n\n";
+      fmt << "Usage: " << argv[0] << " [OPTIONS]... LEFT RIGHT [RIGHT2 RIGHT3 ...]\n";
+
+      for (const auto& section : sections) {
+        fmt << "\n" << section.title << ":\n" << argagg::parser{section.options};
+      }
     } else {
       VideoCompareConfig config;
 
