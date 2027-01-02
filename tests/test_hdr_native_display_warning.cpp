@@ -43,9 +43,9 @@ int main() {
     return EXIT_FAILURE;
   }
 
-  if (!check(hdr_output::format_native_hdr_output(active) == "[OUTPUT] Native HDR active", "startup must report only activation") ||
+  if (!check(hdr_output::format_native_hdr_output(active) == "Native HDR active", "startup must report only activation") ||
       !check(hdr_output::format_hdr_headroom(active.hdr_headroom) == "16.0× SDR white", "verbose headroom must include the SDR white reference") ||
-      !check(hdr_output::format_native_hdr_output(inactive, &active) == std::string("[OUTPUT] WARNING: ") + hdr_output::kNativeHdrDisplayInactiveWarning, "report HDR loss") ||
+      !check(hdr_output::format_native_hdr_output(inactive, &active) == std::string("WARNING: ") + hdr_output::kNativeHdrDisplayInactiveWarning, "report HDR loss") ||
       !check(hdr_output::format_native_hdr_output(inactive, &inactive).empty(), "repeated inactive events must stay quiet")) {
     return EXIT_FAILURE;
   }
@@ -54,7 +54,7 @@ int main() {
   updated.hdr_headroom = 2.5F;
 
   if (!check(hdr_output::format_native_hdr_output(updated, &active).empty(), "changing headroom alone must not spam the console") ||
-      !check(hdr_output::format_native_hdr_output(updated, &inactive) == "[OUTPUT] Native HDR restored", "restoration must report only the state change") ||
+      !check(hdr_output::format_native_hdr_output(updated, &inactive) == "Native HDR restored", "restoration must report only the state change") ||
       !check(hdr_output::format_hdr_headroom(updated.hdr_headroom) == "2.5× SDR white", "verbose headroom must preserve fractional values") ||
       !check(hdr_output::format_hdr_headroom(0.0F) == "unavailable", "missing headroom must not be reported as a measurement")) {
     return EXIT_FAILURE;

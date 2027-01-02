@@ -138,10 +138,10 @@ std::string format_native_hdr_output(const NativeHdrStatus& status, const Native
   }
 
   if (!status.display_hdr_enabled) {
-    return std::string("[OUTPUT] WARNING: ") + kNativeHdrDisplayInactiveWarning;
+    return std::string("WARNING: ") + kNativeHdrDisplayInactiveWarning;
   }
 
-  return previous ? "[OUTPUT] Native HDR restored" : "[OUTPUT] Native HDR active";
+  return previous ? "Native HDR restored" : "Native HDR active";
 }
 
 std::string format_hdr_headroom(float headroom) {

@@ -11,7 +11,7 @@ namespace hdr_output {
 enum class Mode { Auto, Native, Sdr };
 
 constexpr float kExposureLimit = 16.0F;
-constexpr const char* kPreviewMessage = "[OUTPUT] HDR analysis active (tone-mapped SDR display)";
+constexpr const char* kPreviewMessage = "HDR analysis active (tone-mapped SDR display)";
 
 struct Options {
   Mode mode{Mode::Auto};
