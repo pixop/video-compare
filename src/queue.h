@@ -76,6 +76,7 @@ bool Queue<T>::push_impl(U&& data) {
       empty_.notify_all();
       return true;
     }
+
     full_.wait(lock);
   }
 
@@ -94,9 +95,11 @@ bool Queue<T>::pop(T& data) {
       full_.notify_all();
       return true;
     }
+
     if (queue_.empty() && stopped_) {
       return false;
     }
+
     empty_.wait(lock);
   }
 
@@ -129,6 +132,7 @@ bool Queue<T>::is_stopped() {
 template <class T>
 bool Queue<T>::is_drained() {
   std::unique_lock<std::mutex> lock(mutex_);
+
   return stopped_ && queue_.empty();
 }
 
@@ -149,6 +153,7 @@ void Queue<T>::quit() {
 template <class T>
 bool Queue<T>::is_empty() {
   std::lock_guard<std::mutex> lock(mutex_);
+
   return queue_.empty();
 }
 
@@ -166,5 +171,6 @@ void Queue<T>::empty() {
 template <class T>
 int Queue<T>::size() {
   std::lock_guard<std::mutex> lock(mutex_);
+
   return queue_.size();
 }

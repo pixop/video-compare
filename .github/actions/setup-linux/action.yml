@@ -1,0 +1,34 @@
+name: Set up Linux dependencies
+description: Install Ubuntu's SDL3 packages and a pinned BtbN FFmpeg shared build
+
+runs:
+  using: composite
+  steps:
+    - name: Install build and test dependencies
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential pkg-config libsdl3-dev libsdl3-ttf-dev \
+          xvfb xauth libgl1-mesa-dri
+
+    - name: Install FFmpeg 9.1 (Linux x64)
+      shell: bash
+      run: |
+        # BtbN retains the last build of each month for two years.
+        # Rotate the pin annually to another month-end build and update its SHA-256.
+        release=autobuild-2026-11-30-12-45
+        archive=ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-shared-9.1.tar.xz
+        sha256=85073619134aceab23f39b27e60fc7fed27a59e15b40ad12555b172bf4b595a5
+        prefix="$RUNNER_TEMP/ffmpeg"
+
+        cd "$RUNNER_TEMP"
+        curl --fail --silent --show-error --location --retry 3 \
+          "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$release/$archive" -o "$archive"
+        echo "$sha256  $archive" | sha256sum -c -
+        mkdir -p "$prefix"
+        tar -xJf "$archive" --strip-components=1 -C "$prefix"
+
+        echo "$prefix/bin" >> "$GITHUB_PATH"
+        echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig" >> "$GITHUB_ENV"
+        echo "LD_LIBRARY_PATH=$prefix/lib" >> "$GITHUB_ENV"

@@ -31,6 +31,7 @@ std::string sa_format_string(const std::string& message) {
 
   if (log_side.is_valid()) {
     std::string side_label = log_side.to_string();
+
     if (message.empty()) {
       formatted_string = string_sprintf("[%s]", side_label.c_str());
     } else {
@@ -57,6 +58,7 @@ void sa_av_log_callback(void* ptr, int level, const char* fmt, va_list args) {
   }
 
   bool log_once = false;
+
   for (const auto& pattern : log_once_patterns) {
     if (message.find(pattern) != std::string::npos) {
       log_once = true;
@@ -108,6 +110,7 @@ void sa_invoke_av_log_callback(void* ptr, int level, const char* fmt, ...) {
 
 void sa_log(const Side& side, int level, const std::string& message) {
   std::lock_guard<std::recursive_mutex> lock(log_mutex);
+
   ScopedLogSide scoped_log_side(side);
 
   sa_invoke_av_log_callback(nullptr, level, "%s\n", message.c_str());
@@ -128,6 +131,7 @@ void sa_log_error(const Side& side, const std::string& message) {
 ScopedLogSide::ScopedLogSide(const Side& new_side) : previous_side_(log_side) {
   log_side = new_side;
 }
+
 ScopedLogSide::~ScopedLogSide() {
   log_side = previous_side_;
 }

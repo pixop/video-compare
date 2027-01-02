@@ -2,6 +2,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include "hdr_color.h"
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/frame.h>
@@ -20,6 +21,10 @@ class PngSaver {
   };
 
   static void save(const AVFrame* frame, const std::string& filename);
+  static void save_native_color(const AVFrame* frame, const std::string& filename);
+
+  // Both cutouts are full-range native RGB48. The caller owns the returned frame.
+  static AVFrame* concatenate_as_pq(const AVFrame& left, const AVFrame& right, hdr_color::ReferencePair levels);
 
  private:
   struct AVFrameDeleter {
@@ -51,7 +56,7 @@ class PngSaver {
   using AVCodecContextPtr = std::unique_ptr<AVCodecContext, AVCodecContextDeleter>;
   using AVPacketPtr = std::unique_ptr<AVPacket, AVPacketDeleter>;
 
-  static void save_with_ffmpeg(const AVFrame* frame, const std::string& filename);
+  static void save_with_ffmpeg(const AVFrame* frame, const std::string& filename, bool tagged);
   static void save_with_stb(const AVFrame* frame, const std::string& filename);
 
   static AVFrame* convert(const AVFrame* frame, const AVPixelFormat output_format);

@@ -18,6 +18,7 @@ constexpr size_t cstrlen(const char* s) {
   while (s[n] != '\0') {
     ++n;
   }
+
   return n;
 }
 
@@ -25,12 +26,15 @@ constexpr size_t cstrlen(const char* s) {
 template <size_t N>
 constexpr size_t longest_string_length(const char* const (&strings)[N]) {
   size_t max_len = 0;
+
   for (size_t i = 0; i < N; ++i) {
     const size_t len = cstrlen(strings[i]);
+
     if (len > max_len) {
       max_len = len;
     }
   }
+
   return max_len;
 }
 }  // namespace ConstexprStringUtils
@@ -46,7 +50,9 @@ static std::string string_sprintf(const std::string& format, Args... args) {
   std::snprintf(buf, length + 1, format.c_str(), args...);
 
   std::string str(buf);
+
   delete[] buf;
+
   return str;
 }
 
@@ -68,7 +74,7 @@ double parse_timestamps_to_seconds(const std::string& timestamp);
 
 int64_t parse_time_shift_offset_ms(const std::string& timestamp);
 
-double parse_timestamp_for_seek_seconds(const std::string& timestamp);
+double parse_timestamp_for_seek_seconds(const std::string& timestamp, double* requested_seconds = nullptr);
 
 std::string to_lower_case(const std::string& str);
 

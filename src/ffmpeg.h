@@ -27,6 +27,7 @@ inline int check(const int status) {
   if (status < 0) {
     throw ffmpeg::Error{status};
   }
+
   return status;
 }
 
@@ -34,6 +35,7 @@ inline int check(const std::string& file_name, const int status) {
   if (status < 0) {
     throw ffmpeg::Error{file_name, status};
   }
+
   return status;
 }
 

@@ -11,3 +11,7 @@ third_party/sorted_flat_deque.h linguist-vendored
 src/video_compare_icon.h linguist-generated -diff
 
 *.sh text eol=lf
+
+# Reference clips are for the source checkout only.
+patterns export-ignore
+patterns/*.mkv binary

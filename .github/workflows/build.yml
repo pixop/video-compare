@@ -1,4 +1,5 @@
-# .github/workflows/build.yml
+name: Build and test
+
 on:
   push:
     tags:
@@ -12,34 +13,68 @@ on:
 permissions:
   contents: read
 
+env:
+  # The release binaries are stripped before upload.
+  DEBUG_FLAGS: -g0
+
 jobs:
   build-windows:
     runs-on: windows-2025-vs2026
+    timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      USE_PINNED_WINDOWS_DEPS: '1'
+      UCRT_PACKAGES: >-
+        mingw-w64-ucrt-x86_64-gcc
+        mingw-w64-ucrt-x86_64-make
+        mingw-w64-ucrt-x86_64-binutils
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      - name: Setup MSYS2 (MINGW64)
+      # Cache the installed compiler separately from the runner's MSYS2 shell.
+      - name: Restore UCRT64 toolchain
+        id: ucrt
+        uses: actions/cache/restore@v6
+        with:
+          path: C:/msys64/ucrt64
+          key: windows-2025-${{ runner.arch }}-ucrt64-gcc-16.2-v3
+
+      - name: Setup MSYS2 (UCRT64)
         uses: msys2/setup-msys2@v2
         with:
-          # Release links the pinned Gyan/SDL MinGW import libs. UCRT64 is the
-          # integration-test toolchain and does not use that download layout.
-          msystem: MINGW64
-          suppress-deprecation-warnings: msystem-mingw64
-          release: true
-          update: true
+          msystem: UCRT64
+          # Use the runner's Python for tests and keep it out of the compiler cache.
+          path-type: inherit
+          release: false
+          cache: false
+          update: ${{ steps.ucrt.outputs.cache-hit != 'true' }}
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-make
-            mingw-w64-x86_64-binutils
-            mingw-w64-x86_64-ntldd
-            wget
-            unzip
-            tar
-            p7zip
+            make wget unzip tar p7zip
+            ${{ steps.ucrt.outputs.cache-hit != 'true' && env.UCRT_PACKAGES || '' }}
+
+      - name: Check Windows toolchain
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          command -v g++ python3 timeout
+          test "$(command -v g++)" = /ucrt64/bin/g++
+          g++ --version
+          if [[ $(g++ -dumpfullversion) != 16.2.* ]]; then
+            echo "Expected GCC 16.2 for the Windows release build" >&2
+            exit 1
+          fi
+          mingw32-make --version
+          /usr/bin/make --version
+
+      - name: Save UCRT64 toolchain
+        if: steps.ucrt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: C:/msys64/ucrt64
+          key: ${{ steps.ucrt.outputs.cache-primary-key }}
 
       - name: Download FFmpeg
         shell: msys2 {0}
@@ -47,67 +82,91 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euxo pipefail
-          ./download_and_extract_windows_deps.sh ffmpeg
+          ./scripts/download_and_extract_windows_deps.sh ffmpeg
 
-      - name: Download SDL2
+      - name: Download SDL3
         shell: msys2 {0}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euxo pipefail
-          ./download_and_extract_windows_deps.sh sdl2
+          ./scripts/download_and_extract_windows_deps.sh sdl3
 
-      - name: Download SDL2_ttf
+      - name: Download SDL3_ttf
         shell: msys2 {0}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euxo pipefail
-          ./download_and_extract_windows_deps.sh sdl2_ttf
+          ./scripts/download_and_extract_windows_deps.sh sdl3_ttf
 
       - name: Build
         shell: msys2 {0}
         run: |
           set -euxo pipefail
-          mingw32-make -j$(nproc)
+          mingw32-make -j"$(nproc)" tests/integration_video_compare.exe all
 
-      - name: Copy runtime DLLs
+      - name: Bundle and verify the compiler runtime DLLs
         shell: msys2 {0}
         run: |
-          set -euxo pipefail
+          set -euo pipefail
 
-          ntldd -R video-compare.exe | \
-            awk '/mingw64/ {print $1}' | \
-            sort -u | \
-            while read dll; do
-              cp -f "/mingw64/bin/$dll" .
-            done
+          # Other toolchains ship DLLs with the same names. Use the active compiler's copies.
+          compiler=$(command -v g++)
+          compiler_bin=$(dirname "$compiler")
 
-      - name: Run unit tests
-        shell: msys2 {0}
-        run: |
-          set -euxo pipefail
-          mingw32-make check
+          runtime=(libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll)
 
-      - name: Verify build output
-        shell: powershell
-        run: |
-          if (Test-Path "video-compare.exe") {
-            $file = Get-Item "video-compare.exe"
-            Write-Host "Build successful!"
-            Write-Host "File: $($file.Name)"
-            Write-Host "Size: $([math]::Round($file.Length / 1MB, 2)) MB"
-            Write-Host "Date: $($file.LastWriteTime)"
-          } else {
-            Write-Error "Build failed: video-compare.exe not found"
-            exit 1
-          }
+          (cd "$compiler_bin" && sha256sum --binary "${runtime[@]}") > windows-runtime.sha256
+          for dll in "${runtime[@]}"; do
+            cp -v "$compiler_bin/$dll" .
+          done
+          sha256sum --strict --check windows-runtime.sha256
+
+          for binary in video-compare.exe tests/integration_video_compare.exe "${runtime[@]}"; do
+            imports=$("$compiler_bin/objdump" -p "$binary")
+            if ! grep -Eq 'file format (pei|coff)-x86-64' <<< "$imports" ||
+               ! grep -Eiq 'DLL Name: (api-ms-win-crt-.*|ucrtbase)\.dll' <<< "$imports" ||
+               grep -Eiq 'DLL Name: msvcrt\.dll' <<< "$imports"; then
+              echo "Expected an x64 UCRT binary: $binary" >&2
+              exit 1
+            fi
+
+            # The HLG conversion path relies on UCRT math.
+            if [[ $binary == *.exe ]] &&
+               ! grep -Eiq 'DLL Name: (api-ms-win-crt-math-.*|ucrtbase)\.dll' <<< "$imports"; then
+              echo "Missing UCRT math imports in $binary" >&2
+              exit 1
+            fi
+
+            echo "Verified x64 UCRT linkage for $binary"
+          done
 
       - name: Strip executable
         shell: msys2 {0}
         run: |
           set -euxo pipefail
           strip video-compare.exe
+
+      - name: Run unit tests
+        shell: msys2 {0}
+        run: |
+          set -euxo pipefail
+          export PATH="$PATH:$PWD"
+          mingw32-make -j$(nproc) check
+
+      - name: Test the standalone Windows build without MSYS2 on PATH
+        shell: pwsh
+        run: |
+          $package = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\video-compare"
+          Copy-Item 'video-compare.exe', '*.dll' -Destination $package
+          Set-Location $package
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $decoders = .\video-compare.exe --find-decoders h264
+          if ($LASTEXITCODE -ne 0 -or !($decoders -match '\bh264\b')) {
+            throw "Standalone decoder check failed (exit $LASTEXITCODE)"
+          }
+          $decoders
 
       - name: Verify FFmpeg source manifest
         shell: msys2 {0}
@@ -128,14 +187,28 @@ jobs:
           path: |
             video-compare.exe
             *.dll
+            windows-runtime.sha256
             README.md
+            docs/HDR_STATUS.md
+            docs/benchmark_hdr_*.md
+            docs/images/
             LICENSE.md
             licenses/
           retention-days: 90
 
+      - name: Integration tests
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          ffmpeg_bin=$(cd ffmpeg-*/bin && pwd)
+          export PATH="$ffmpeg_bin:$PATH:$PWD"
+          ffmpeg -version
+          # Native mingw32-make truncates the long shell command for the three groups.
+          /usr/bin/make integration
+
   release-windows:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build-windows
+    needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -159,13 +232,13 @@ jobs:
 
           mkdir -p release
           cp -f video-compare.exe README.md LICENSE.md release/
-          cp -a licenses release/
-          # Copy all DLLs (if any) from the Windows artifact bundle.
-          shopt -s nullglob
-          dlls=( *.dll )
-          if [ "${#dlls[@]}" -gt 0 ]; then
-            cp -f *.dll release/
-          fi
+          cp -a licenses docs release/
+          test -s release/docs/HDR_STATUS.md
+          cp -f *.dll release/
+
+          # Require the exact set of compiler DLLs and their original checksums.
+          (cd release && sha256sum --binary libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll) |
+            diff -u windows-runtime.sha256 -
 
           rm -f "$ZIP_NAME"
           (cd release && zip -r "../$ZIP_NAME" .)
@@ -227,7 +300,8 @@ jobs:
           gh release upload "$tag" -R "$repo" sbom.spdx.json --clobber=false
 
   build-linux:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     permissions:
       contents: read
 
@@ -236,24 +310,19 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Install dependencies
+        uses: ./.github/actions/setup-linux
+
+      - name: Environment
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            libavformat-dev \
-            libavcodec-dev \
-            libavfilter-dev \
-            libavutil-dev \
-            libswscale-dev \
-            libswresample-dev \
-            libsdl2-dev \
-            libsdl2-ttf-dev
+          uname -s -m
+          g++ --version | head -1
+          ffmpeg -version | head -1
+          pkg-config --modversion sdl3
+          pkg-config --modversion sdl3-ttf
+          command -v timeout
 
       - name: Build
-        run: make -j$(nproc)
-
-      - name: Run unit tests
-        run: make check
+        run: make USE_PKG_CONFIG=1 -j"$(nproc)" tests/integration_video_compare all
 
       - name: Verify build output
         run: |
@@ -272,6 +341,17 @@ jobs:
           echo "Stripped executable. New size:"
           ls -lh video-compare
 
+      - name: Run unit tests
+        run: make USE_PKG_CONFIG=1 -j"$(nproc)" check check-pixvqa-extension
+
+      - name: Accelerated progress rendering equivalence (Mesa OpenGL)
+        env:
+          SDL_VIDEO_FORCE_EGL: '1'
+          SDL_RENDER_DRIVER: opengl
+        run: |
+          xvfb-run -a -s '-screen 0 1280x720x24' ./tests/test_progress_dots --accelerated
+          SDL_RENDER_LINE_METHOD=2 xvfb-run -a -s '-screen 0 1280x720x24' ./tests/test_progress_dots --accelerated
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -279,12 +359,19 @@ jobs:
           path: |
             video-compare
             README.md
+            docs/HDR_STATUS.md
+            docs/benchmark_hdr_*.md
+            docs/images/
             LICENSE.md
             licenses/
           retention-days: 90
 
+      - name: Integration tests
+        run: make USE_PKG_CONFIG=1 integration
+
   build-macos:
     runs-on: macos-26 # Apple Silicon; Intel Homebrew bottles are no longer maintained
+    timeout-minutes: 20
     permissions:
       contents: read
 
@@ -302,13 +389,22 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
           test "$(uname -m)" = arm64
-          brew install ffmpeg sdl2 sdl2_ttf
+          brew install llvm ffmpeg sdl3 sdl3_ttf pkg-config
+          llvm_cxx="$(brew --prefix llvm)/bin/clang++"
+          echo "LLVM_CXX=$llvm_cxx" >> "$GITHUB_ENV"
+
+      - name: Environment
+        run: |
+          uname -s -m
+          echo "HOMEBREW_PREFIX=${HOMEBREW_PREFIX:-}"
+          "$LLVM_CXX" --version
+          ffmpeg -version | head -1
+          pkg-config --modversion sdl3
+          pkg-config --modversion sdl3-ttf
+          command -v timeout || echo "timeout not installed (optional)"
 
       - name: Build
-        run: make -j$(sysctl -n hw.ncpu)
-
-      - name: Run unit tests
-        run: make check
+        run: make CXX="$LLVM_CXX" -j"$(sysctl -n hw.ncpu)" tests/integration_video_compare all
 
       - name: Verify build output
         run: |
@@ -327,6 +423,24 @@ jobs:
           echo "Stripped executable. New size:"
           ls -lh video-compare
 
+      - name: Run unit tests
+        run: make CXX="$LLVM_CXX" -j"$(sysctl -n hw.ncpu)" check
+
+      - name: HDR native display warning (single SDL3 runtime)
+        run: |
+          set -eu
+          set -o pipefail
+          log=$(mktemp)
+          sdl3_list=$(mktemp)
+          trap 'rm -f "$log" "$sdl3_list"' EXIT
+          DYLD_PRINT_LIBRARIES=1 ./tests/test_hdr_native_display_warning 2>&1 | tee "$log"
+          grep -F 'PASS HDR native display warning cache and display_output_may_clip' "$log"
+          grep -oE '/[^ ]+/libSDL3[^/]*\.dylib' "$log" | grep -v 'SDL3_ttf' | sort -u > "$sdl3_list" || true
+          sdl3_count=$(wc -l < "$sdl3_list" | tr -d ' ')
+          echo "Unique core libSDL3 dylib paths loaded: ${sdl3_count}"
+          cat "$sdl3_list"
+          test "${sdl3_count}" -eq 1
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -334,6 +448,12 @@ jobs:
           path: |
             video-compare
             README.md
+            docs/HDR_STATUS.md
+            docs/benchmark_hdr_*.md
+            docs/images/
             LICENSE.md
             licenses/
           retention-days: 90
+
+      - name: Integration tests
+        run: make CXX="$LLVM_CXX" integration

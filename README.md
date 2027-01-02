@@ -2,7 +2,7 @@
 
 [![GitHub release](https://img.shields.io/github/release/pixop/video-compare?v=2)](https://github.com/pixop/video-compare/releases)
 
-Split-screen video comparison tool written in C++14, utilizing FFmpeg libraries and SDL2. It provides
+Split-screen video comparison tool written in C++14, utilizing FFmpeg libraries and SDL3. It provides
 interactive navigation and playback controls, along with various analysis tools and customizable display options.
 
 `video-compare` can be used to visually compare the impact of codecs, resizing algorithms, and other modifications
@@ -151,17 +151,6 @@ Set the hardware acceleration type for the left video only:
 
     video-compare --left-hwaccel videotoolbox video1.mp4 video2.mp4
 
-By default, HDR videos are automatically color space converted to sRGB with an initial 500-nit peak light
-level. This default can be overridden with a custom peak light level, such as 850 nits. The specified peak
-light level is then dynamically adjusted during decoding based on any MaxCLL metadata:
-
-    video-compare -R 850 sdr_video.mp4 hdr_video.mp4
-
-Map a 500-nit peak light level HDR video for an sRGB SDR display, and adjust the tone of the SDR video
-to simulate the relative light level difference between the two videos on an actual HDR display:
-
-    video-compare -T rel -L 500 hdr_video.mp4 sdr_video.mp4
-
 Apply common filters to both videos and extend them with additional side-specific filters using the
 placeholder resolution functionality. This structure also works for demuxer, decoder, and hardware
 acceleration settings:
@@ -175,8 +164,9 @@ right videos, and the active right video can be switched within the UI:
 
     video-compare reference.mp4 rendition1.mp4 rendition2.mp4
 
-Override any command-line option for individual right videos using the `::` separator. Global settings
-apply to all right videos by default, but can be overridden per-video:
+Use the `::` separator to override input options such as filters, decoding, gain and
+reference levels for individual right videos. A left-hand `__` copies the first
+right video's filename and leaves its overrides on the right.
 
     video-compare -r yadif input.mp4 output1.mp4 \
         output2.mp4::filters=__,scale=1920:-1 \
@@ -185,11 +175,32 @@ apply to all right videos by default, but can be overridden per-video:
 The above features can be combined in any order, of course. Launch `video-compare` without any arguments to
 see all supported options.
 
+## Optional PixVQA metrics
+
+Use `--metrics` with [PixVQA](docs/PIXVQA.md) for HDR VMAF and no-reference quality scores
+from CVQA-HDR-NR and SimpleVQA. Measure a frame, the frame buffer or a timed capture.
+
+## HDR playback
+
+By default, `video-compare` tone-maps HDR video for SDR displays. Use `--hdr` to compare
+HDR10 (PQ), HLG and SDR inputs with HDR scopes and measurements on any display.
+
+Native HDR is supported on macOS (Metal) and Windows (Direct3D 11). On Linux and SDR
+displays, a tone-mapped SDR preview is used instead.
+
+    video-compare --hdr reference.mkv encode.mkv
+
+Use `--hdr-output` to select the output mode, `--hdr-exposure` to adjust preview
+brightness and `--hdr-gain` to adjust individual input brightness.
+
+See [HDR reference patterns](patterns/README.md) for animated gamut and luminance tests.
+
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory
-from which you run `video-compare`. The file is loaded automatically and can contain the same
-options you would normally pass on the command line. For example, to reverse the mouse wheel
+from which you run `video-compare`. The file is loaded automatically. Use the command line or
+an explicitly selected options file to set `--pixvqa` or enable PixVQA exports.
+For example, to reverse the mouse wheel
 zoom direction, add:
 
 ```text
@@ -240,12 +251,14 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 ### Advanced
 
 - `P`: Print mouse position and pixel value under cursor to console
-- `M`: Print image similarity metrics to console
+- `M`: Print frame metrics to console
 - `F`: Save both frames and the on-screen content as PNG images
 - `I`: Toggle fast/high-quality resizing for input alignment
 - `T`: Toggle nearest-neighbor/bilinear video texture filtering
 - `Y`: Cycle through subtraction modes
 - `U`: Toggle luminance-only subtraction mode
+- `B`: Decrease SDR preview exposure (HDR mode)
+- `N`: Increase SDR preview exposure (HDR mode)
 - `W`: Fit and center window to current video view
 - `X`: Show the current video frame and UI update rates (FPS)
 - `F1`: Toggle Histogram window
@@ -275,6 +288,8 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 - `Ctrl+Shift+1..0`: Switch directly to right video 1–10
 - `Ctrl+C` / `Cmd+C`: Copy the current timestamp of the left video to the clipboard
 - `Ctrl+V` / `Cmd+V`: Paste a timestamp from the clipboard and seek to that position
+- `Ctrl+M`: Start or cancel PixVQA analysis of buffered frames
+- `Alt+M`: Start or cancel a timed PixVQA capture
 - `Ctrl` + `+/-`: Time-shift right video by 10 frames
 - `Alt` + `+/-`: Time-shift right video by 100 frames
 
@@ -295,22 +310,21 @@ Availability may depend on conflicts with application shortcuts or operating sys
 
 ### Requirements
 
-Requires FFmpeg headers and development libraries to be installed, along with SDL2 and
-its TrueType font rendering add on (libsdl2_ttf). SDL2 version 2.0.10 or later is now
-specifically required for subpixel accuracy rendering capabilities. Users may need to
-upgrade their existing SDL2 installation before compiling.
+Requires FFmpeg development libraries, SDL3, and its TrueType font add-on SDL3_ttf.
 
-On Debian GNU/Linux the required development packages can be installed via `apt`:
+On Debian GNU/Linux where SDL3 is packaged, install the development packages via `apt`:
 
 ```sh
-apt install build-essential libavformat-dev libavcodec-dev libavfilter-dev libavutil-dev libswscale-dev libswresample-dev libsdl2-dev libsdl2-ttf-dev
+apt install build-essential libavformat-dev libavcodec-dev libavfilter-dev libavutil-dev libswscale-dev libswresample-dev libsdl3-dev libsdl3-ttf-dev
 ```
 
 On Fedora Linux the required development packages can be installed via `dnf`:
 
 ```sh
-dnf install make gcc-c++ ffmpeg-devel SDL2-devel SDL2_ttf-devel
+dnf install make gcc-c++ ffmpeg-devel SDL3-devel SDL3_ttf-devel
 ```
+
+If your distribution does not package SDL3, run `scripts/build_sdl3_prefix.sh` from the source checkout and pass its install path as `SDL3_PREFIX` to `make`.
 
 ### Instructions
 
@@ -370,7 +384,7 @@ We're always looking for ways to improve and expand the tool. Your feedback and 
 `video-compare` was created by Jon Frydensbjerg (email: jon@pixop.com). The code is mainly based on
 the excellent video player GitHub project: https://github.com/pockethook/player
 
-Many thanks to the [FFmpeg](https://github.com/FFmpeg/FFmpeg), [SDL2](https://github.com/libsdl-org/SDL) and
+Many thanks to the [FFmpeg](https://github.com/FFmpeg/FFmpeg), [SDL](https://github.com/libsdl-org/SDL) and
 [stb](https://github.com/nothings/stb) authors.
 
 ## License

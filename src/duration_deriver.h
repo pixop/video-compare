@@ -20,9 +20,11 @@ class DurationDeriver {
   struct Result {
     int64_t resolved_duration{0};
     Source source{Source::Fallback};
+
     int64_t pts_delta{0};
     int64_t predicted_duration{0};
     int64_t metadata_duration{0};
+
     bool source_changed{false};
     bool has_previous_source{false};
     Source previous_source{Source::Fallback};
