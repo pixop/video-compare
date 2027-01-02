@@ -221,7 +221,17 @@ bool Demuxer::seek(const float position, const bool backward) {
     }
 
     if (result >= 0) {
-      while (av_read_frame(format_context_, &seek_packet_) >= 0) {
+      int read_result = av_read_frame(format_context_, &seek_packet_);
+
+      // A seek to the start can reset the timestamp but leave the input at EOF.
+      // Rewind both positions once, then apply the usual keyframe checks.
+      if (read_result == AVERROR_EOF && !retry && position == video_start_time_seconds()) {
+        if (av_seek_frame(format_context_, -1, 0, AVSEEK_FLAG_BYTE) >= 0 && av_seek_frame(format_context_, -1, candidate, flags) >= 0) {
+          read_result = av_read_frame(format_context_, &seek_packet_);
+        }
+      }
+
+      while (read_result >= 0) {
         if (seek_packet_.stream_index == video_stream_index_) {
           const bool keyframe = (seek_packet_.flags & AV_PKT_FLAG_KEY) != 0;
 
@@ -243,6 +253,8 @@ bool Demuxer::seek(const float position, const bool backward) {
         } else {
           av_packet_unref(&seek_packet_);
         }
+
+        read_result = av_read_frame(format_context_, &seek_packet_);
       }
     }
 

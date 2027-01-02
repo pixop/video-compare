@@ -104,6 +104,27 @@ void test_missing_timestamps(const std::string& path) {
   std::printf("PASS %s: missing timestamps through picture %d\n", path.c_str(), decoded - 1);
 }
 
+void test_still_rewind(const std::string& path) {
+  Demuxer demuxer(Side::Left(), "", path, nullptr, nullptr);
+  AVPacket packet{};
+
+  // The decoder can reach EOF before the first display update. A startup
+  // seek then targets zero, followed by a backward rewind during recovery.
+  require(demuxer(packet), "read the still image");
+  const int size = packet.size;
+  const int64_t pts = packet.pts;
+  av_packet_unref(&packet);
+
+  for (const bool backward : {false, true}) {
+    require(!demuxer(packet), "expected EOF after the still image");
+    require(demuxer.seek(0, backward), "seek back to the still image");
+    require(demuxer(packet) && packet.size == size && packet.pts == pts, "reread the complete still image");
+    av_packet_unref(&packet);
+  }
+
+  std::puts("PASS still image can be read again after EOF");
+}
+
 void test_file(const std::string& path) {
   Demuxer demuxer(Side::Left(), "", path, nullptr, nullptr);
   VideoDecoder decoder(Side::Left(), "", "", demuxer.video_codec_parameters(), UNSET_PEAK_LUMINANCE, nullptr, nullptr);
@@ -154,6 +175,11 @@ void test_file(const std::string& path) {
 int main(int argc, char** argv) {
   if (argc == 1) {
     std::puts("SKIP seek decoder tests (requires generated media; run make integration)");
+    return EXIT_SUCCESS;
+  }
+
+  if (argc == 3 && std::string(argv[1]) == "--still") {
+    test_still_rewind(argv[2]);
     return EXIT_SUCCESS;
   }
 

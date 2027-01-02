@@ -374,6 +374,7 @@ integration_seek = \
 	$$wrap ./tests/test_video_filterer$(EXE) "$$media/left_25.mp4" "$$media/right_ntsc.mp4"; \
 	$$wrap ./tests/test_video_filterer$(EXE) "$$media/left_offset_25.mp4" "$$media/right_ntsc.mp4" 20000; \
 	echo "Running seek decoder regressions (MPEG-TS, MP4, Matroska)"; \
+	$$wrap ./tests/test_seek_decoder$(EXE) --still docs/images/screenshot_1.jpg; \
 	$$wrap ./tests/test_seek_decoder$(EXE) "$$media/seek_marked.ts" "$$media/seek_marked.mp4" "$$media/seek_marked.mkv"; \
 	for container in ts mp4 mkv; do \
 		echo "Running independently encoded seek synchronization ($$container)"; \
