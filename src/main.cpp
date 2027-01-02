@@ -773,7 +773,7 @@ int main(int argc, char** argv) {
          }},
         {"Quality metrics",
          {
-             {"metrics", {"--metrics"}, "select metrics ('builtin' by default, 'auto' for PixVQA). See --metrics help", 1},
+             {"metrics", {"--metrics"}, "select a comma-separated list of metrics and presets ('builtin' by default, 'auto' for PixVQA). See --metrics help", 1},
              {"metrics-options", {"--metrics-options"}, "set PixVQA options (e.g. 'duration=5:export=csv')", 1},
              {"qcs-range", {"--qcs-range"}, "set quality consistency score (QCS) limits per metric (e.g. 'vmaf=70:100')", 1},
              {"pixvqa", {"--pixvqa"}, "path to PixVQA (selects 'auto' if --metrics is omitted)", 1},

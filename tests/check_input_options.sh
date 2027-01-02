@@ -77,11 +77,17 @@ fi
 
 case "$help" in
     *"simplevqa-step="*) echo "Detailed metrics help leaked into --help" >&2; exit 1 ;;
-    *"--metrics help"*) ;;
+    *"Quality metrics:"*"comma-separated"*"--metrics help"*) ;;
     *) echo "Missing metrics help hint" >&2; exit 1 ;;
 esac
 metrics_help=$("$app" --no-auto-options-file --metrics help)
-for item in Ctrl+M Alt+M --pixvqa roi= export= --qcs-range; do
+case "$metrics_help" in
+    *"Ctrl+M"*|*"Alt+M"*|*"--qcs-range"*|*"Use -v"*) echo "Unexpected general help in --metrics help" >&2; exit 1 ;;
+    *"video-compare --"*"video-compare --"*) echo "Expected one example in --metrics help" >&2; exit 1 ;;
+    "--metrics"*"Individual metrics"*|"Install PixVQA"*"--pixvqa PATH"*) ;;
+    *) echo "Missing PixVQA metrics or installation hint" >&2; exit 1 ;;
+esac
+for item in --metrics-options roi=auto export=off "video-compare --metrics"; do
     case "$metrics_help" in
         *"$item"*) ;;
         *) echo "Missing $item in --metrics help" >&2; exit 1 ;;

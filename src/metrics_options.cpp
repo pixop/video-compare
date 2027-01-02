@@ -81,21 +81,20 @@ void set_option(Options& out, const std::string& key, const std::string& value) 
 std::string help(const fipc::Catalog* catalog) {
   std::ostringstream out;
 
-  out << R"(Press M to print frame metrics. The default is 'builtin'.
-
-With PixVQA, press Ctrl+M to measure the buffer or Alt+M to measure
-the next 10 seconds. Press the same shortcut again to cancel.
-
---metrics  Choose one or more names, separated by commas
-  builtin    Built-in frame metrics
-)";
-
   if (catalog) {
-    for (const auto& entry : catalog->presets) {
-      out << "  " << std::left << std::setw(10) << entry.first << " " << fipc::display_text(entry.second.help) << "\n";
+    out << "--metrics\n";
+
+    if (!catalog->presets.empty()) {
+      out << "  Presets\n";
+
+      for (const auto& entry : catalog->presets) {
+        out << "    " << std::left << std::setw(16) << entry.first << " " << fipc::display_text(entry.second.help) << "\n";
+      }
+
+      out << "\n";
     }
 
-    out << "\n  Individual metrics\n";
+    out << "  Individual metrics\n";
 
     for (const auto& entry : catalog->metrics) {
       const auto& m = entry.second;
@@ -125,21 +124,19 @@ the next 10 seconds. Press the same shortcut again to cancel.
       out << "\n";
     }
   } else {
-    out << "  auto      Use PixVQA for the current inputs\n\n"
-        << "Install PixVQA or add --pixvqa PATH to list its metrics and options.\n";
+    out << "Install PixVQA or specify --pixvqa PATH to list its metrics and options.\n";
   }
 
   out << R"(
---metrics-options  Separate settings with a colon
-  duration=10          Seconds to capture
-  roi=auto             Visible overlap, full picture for no-reference metrics
-                       Use 'visible' or 'full' to override both
-  export=off           Save 'csv', 'json' or 'both' in the current directory
-  nr-sides=both        Score 'left', 'right' or 'both' without a reference
-  qcs=on               Set to 'off' to skip quality consistency scores
-  device=auto          Select 'cpu', 'cuda' or experimental 'mps' for learned models
-  threads=0            CPU threads (0 selects automatically)
-  preload=off          Set to 'on' to load models at startup
+--metrics-options  Colon-separated key=value pairs (defaults shown)
+  duration=10          Capture duration in seconds (greater than 0)
+  roi=auto             Scoring area (auto, visible, full)
+  export=off           Save results (off, csv, json, both)
+  nr-sides=both        Sides for no-reference metrics (left, right, both)
+  qcs=on               Quality consistency scores (on, off)
+  device=auto          Model device (auto, cpu, cuda, gpu, mps [experimental])
+  threads=0            CPU threads (1-256 or 0 for automatic)
+  preload=off          Load models at startup (on, off)
 )";
 
   if (catalog) {
@@ -156,13 +153,8 @@ the next 10 seconds. Press the same shortcut again to cancel.
   }
 
   out << R"(
---qcs-range  Set limits as metric=lower:upper, separated by commas
---pixvqa     Path to PixVQA if it is outside PATH
-
-Use -v for individual samples and model details.
-
 Example
-  video-compare --hdr --metrics auto --metrics-options duration=5:export=csv a.mkv b.mkv
+  video-compare --metrics auto --metrics-options duration=5:export=csv a.mkv b.mkv
 )";
 
   return out.str();
