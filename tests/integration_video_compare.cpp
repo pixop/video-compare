@@ -1739,6 +1739,12 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     sleep_ms(700);
     push_copy_timestamp();
     sleep_ms(300);
+
+    // At 1.7875 s, ordinary backward seeking lands on 1.760 instead of the nearer 1.800.
+    push_seek_click(143);
+    sleep_ms(450);
+    push_copy_timestamp();
+    wait_for_copy(6);
   } else if (scenario == Scenario::SeekSync) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(300);
@@ -2548,6 +2554,38 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
   VideoCompareConfig config = make_config(resolved);
 
+  const char* expected_seek_info = nullptr;
+
+  if (scenario == Scenario::SeekAutoFps) {
+    // Exercise both sides of the player's automatic fps filter.
+    config.left.video_filters = "hflip|scale=iw:ih";
+    config.right_videos[0].video_filters = "vflip";
+    expected_seek_info = "true";
+  } else if (scenario == Scenario::SeekShift) {
+    if (config.right_videos.size() > 1) {
+      // The extra right uses an identity expression which auto cannot assume is safe.
+      config.right_videos.back().video_filters = "setpts=PTS";
+      config.nearest_frame_seeking = NearestFrameSeeking::Enabled;
+    }
+
+    expected_seek_info = "true";
+  } else if (scenario == Scenario::Seek) {
+    config.nearest_frame_seeking = NearestFrameSeeking::Disabled;
+    expected_seek_info = "false (--nearest-frame-seeking false)";
+  } else if (scenario == Scenario::StillSeek) {
+    config.nearest_frame_seeking = NearestFrameSeeking::Enabled;
+    // The startup setting is independent of the still-image check at seek time.
+    expected_seek_info = "true";
+  } else if (scenario == Scenario::TimeShiftSync) {
+    expected_seek_info = "false (time multiplier)";
+  } else if (scenario == Scenario::SharedDecoderEof) {
+    expected_seek_info = "false (custom filter: fps)";
+  } else if (scenario == Scenario::PipeSeek) {
+    expected_seek_info = "false (unseekable input)";
+  }
+
+  config.verbose = expected_seek_info != nullptr;
+
   if (scenario == Scenario::SimpleVqa) {
     const auto* worker = std::getenv("PIXVQA_BIN");
     if (!worker) {
@@ -2904,6 +2942,21 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   const std::string output = integration_stdout.snapshot();
   std::cout << output << std::flush;
 
+  const std::string label = "Nearest-frame seeking: ";
+  const auto pos = output.find(label);
+
+  if (expected_seek_info) {
+    const bool in_display_info = output.find("Main program version:") < pos && pos < output.find("SDL version:");
+
+    if (!in_display_info || pos != output.rfind(label) || output.find(label + expected_seek_info + "\n") != pos) {
+      std::fprintf(stderr, "FAIL expected nearest-frame seeking once in display info (%s)\n", expected_seek_info);
+      return EXIT_FAILURE;
+    }
+  } else if (!config.verbose && pos != std::string::npos) {
+    std::fprintf(stderr, "FAIL unexpected nearest-frame seeking output in quiet mode\n");
+    return EXIT_FAILURE;
+  }
+
 #ifdef TEST_WRAP_SEEK
   if (scenario == Scenario::MetricWindow && presentations.size() > 1) {
     std::vector<Uint64> intervals;
@@ -3179,8 +3232,8 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
   } else if (scenario == Scenario::Seek) {
     const std::vector<double> times = copied_positions(output);
 
-    if (times.size() < 5) {
-      std::fprintf(stderr, "FAIL seek expected 5 copied timestamps, got %zu\n", times.size());
+    if (times.size() != 6 || !pts_near(times[5], 1.760)) {
+      print_pts_sequence("FAIL seek expected six timestamps ending at 1.760 with nearest-frame seeking disabled: ", times);
       std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
 
       exit_code = EXIT_FAILURE;

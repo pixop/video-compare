@@ -462,10 +462,34 @@ VideoCompare::VideoCompare(const VideoCompareConfig& config, playback_keyframe::
     }
   }
 
+  has_unseekable_input_ = std::any_of(demuxers_.cbegin(), demuxers_.cend(), [](const auto& pair) { return pair.second->unseekable(); });
+
+  std::string nearest_seek_blocker;
+
+  if (config_.nearest_frame_seeking == NearestFrameSeeking::Disabled) {
+    nearest_seek_blocker = "--nearest-frame-seeking false";
+  } else if (has_unseekable_input_) {
+    nearest_seek_blocker = "unseekable input";
+  } else if (time_shift_.multiplier.num != time_shift_.multiplier.den) {
+    nearest_seek_blocker = "time multiplier";
+  } else if (config_.nearest_frame_seeking == NearestFrameSeeking::Auto) {
+    for (const auto& pair : video_filterers_) {
+      const auto& filter = pair.second->unsupported_seek_filter();
+
+      if (!filter.empty()) {
+        nearest_seek_blocker = "custom filter: " + filter;
+        break;
+      }
+    }
+  }
+
+  allow_nearest_ = nearest_seek_blocker.empty();
+
   display_ = std::make_unique<Display>(
       config_.display_number,
       config_.display_mode,
       config_.verbose,
+      std::move(nearest_seek_blocker),
       config_.fit_window_to_usable_bounds,
       config_.high_dpi_allowed,
       config_.ui_scale,
@@ -1316,12 +1340,6 @@ void VideoCompare::compare() {
     Side active_right = Side::Right(active_right_index_);
     SideState* right_ptr = &side_states.at(active_right);
 
-    const bool has_unseekable_input = std::any_of(demuxers_.cbegin(), demuxers_.cend(), [](const auto& pair) { return pair.second->unseekable(); });
-
-    // Custom filters and time scaling can rebase filtered timestamps.
-    const bool common_timeline = time_shift_.multiplier.num == time_shift_.multiplier.den && config_.left.video_filters.empty() &&
-                                 std::all_of(config_.right_videos.begin(), config_.right_videos.end(), [](const InputVideo& video) { return video.video_filters.empty(); });
-
     // The automatic fps filter generates exact frame times rounded to microseconds.
     const auto seek_tick_us = [&](const SideState& state) { return video_filterers_.at(state.side_)->has_fps_filter() ? int64_t{1} : state.timestamp_tick_us_; };
 
@@ -1559,7 +1577,7 @@ void VideoCompare::compare() {
 
       // Seeking repositions every input, including inactive rights. Reject it
       // before applying a crop, changing the time shift or draining any queues.
-      if (has_unseekable_input) {
+      if (has_unseekable_input_) {
         display_->reject_seek_requests();
       }
 
@@ -1693,7 +1711,7 @@ void VideoCompare::compare() {
 
       // Resolve shortcuts before playback can advance the displayed frame.
       if (metric_jobs) {
-        metric_jobs->input(active_right_index_, keyframe_seek || physical_seek_required, has_unseekable_input);
+        metric_jobs->input(active_right_index_, keyframe_seek || physical_seek_required, has_unseekable_input_);
       }
 
       if (keyframe_seek || physical_seek_required) {
@@ -1709,7 +1727,7 @@ void VideoCompare::compare() {
         const auto right_rate = video_filterers_.at(active_right)->comparison_frame_rate();
 
         const int64_t shift_delta =
-            common_timeline && shift_right_frames != 0 ? playback_seek::frame_shift_delta(shift_right_frames, requested_right_time_shift, right_rate, right_delta, right_ptr->cadence_error_us()) : shift_right_frames * right_delta;
+            allow_nearest_ && shift_right_frames != 0 ? playback_seek::frame_shift_delta(shift_right_frames, requested_right_time_shift, right_rate, right_delta, right_ptr->cadence_error_us()) : shift_right_frames * right_delta;
 
         static_right_time_shift = av_sat_add64(requested_right_time_shift, shift_delta);
 
@@ -1785,7 +1803,7 @@ void VideoCompare::compare() {
         const playback_seek::SeekPlan seek_plan = playback_seek::plan_seek(seek_request);
 
         const bool shift_current = shift_right_frames != 0 && !seek_from_start && seek_relative == 0.0F;
-        const bool seek_nearest = (seek_from_start || shift_current) && common_timeline && seek_request.all_sides_multi_frame && !force_seek_current_position;
+        const bool seek_nearest = (seek_from_start || shift_current) && allow_nearest_ && seek_request.all_sides_multi_frame && !force_seek_current_position;
 
         // A frame shift operates on the displayed pair, including buffered
         // pictures. At different rates, rounding the left PTS again can skip

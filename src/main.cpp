@@ -701,6 +701,7 @@ int main(int argc, char** argv) {
              {"auto-loop-mode", {"-a", "--auto-loop-mode"}, "auto-loop playback when buffer fills, 'off' for continuous streaming (default), 'on' for forward-only mode, 'pp' for ping-pong mode", 1},
              {"frame-buffer-size", {"-f", "--frame-buffer-size"}, "frame buffer size (e.g. 10, 70 or 150), default is 50", 1},
              {"time-shift", {"-t", "--time-shift"}, "shift the time stamps of the right video by a user-specified time offset, optionally with a multiplier (e.g. 0.150, -0.1, x1.04+0.1, x25.025/24-1:30.5)", 1},
+             {"nearest-frame-seeking", {"-j", "--nearest-frame-seeking"}, "seek to the closest frame on clicks, timestamp pastes and frame shifts: 'auto' (default), 'true' to trust custom filters or 'false' to disable", 1},
              {"wheel-sensitivity", {"-s", "--wheel-sensitivity"}, "mouse wheel sensitivity (e.g. 0.5, -1 or 1.7), default is 1; negative values invert the input direction", 1},
              {"subtraction-mode", {"-S", "--subtraction-mode"}, "start in subtraction (difference) view", 0},
              {"fast-alignment", {"-F", "--fast-alignment"}, "toggle fast bilinear scaling for aligning input source resolutions, replacing high-quality bicubic and chroma-accurate interpolation", 0},
@@ -1107,6 +1108,18 @@ int main(int argc, char** argv) {
           std::cout << string_sprintf("Timeshift config: multiplier=%d/%d (x%.6f), offset=%" PRId64 " ms", time_shift_config.multiplier.num, time_shift_config.multiplier.den, multiplier_value, time_shift_config.offset_ms) << std::endl;
         } catch (const std::logic_error& e) {
           throw std::logic_error{"Cannot parse time shift argument: " + std::string(e.what())};
+        }
+      }
+
+      if (args["nearest-frame-seeking"]) {
+        const auto& mode = static_cast<const std::string&>(args["nearest-frame-seeking"]);
+
+        if (mode == "true") {
+          config.nearest_frame_seeking = NearestFrameSeeking::Enabled;
+        } else if (mode == "false") {
+          config.nearest_frame_seeking = NearestFrameSeeking::Disabled;
+        } else if (mode != "auto") {
+          throw std::logic_error{"--nearest-frame-seeking expects auto, true or false"};
         }
       }
 

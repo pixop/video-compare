@@ -19,6 +19,8 @@ struct TimeShiftConfig {
   int64_t offset_ms{0};
 };
 
+enum class NearestFrameSeeking { Auto, Enabled, Disabled };
+
 enum class ConversionSizeMode { Max, Explicit };
 
 struct ConversionSize {
@@ -105,6 +107,7 @@ struct VideoCompareConfig {
   size_t frame_buffer_size{50};
 
   TimeShiftConfig time_shift;
+  NearestFrameSeeking nearest_frame_seeking{NearestFrameSeeking::Auto};
 
   float wheel_sensitivity{1};
 

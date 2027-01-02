@@ -305,6 +305,7 @@ class Display {
   bool is_fullscreen_{false};
   bool subtraction_mode_{false};
   bool pending_verbose_print_{false};
+  const std::string nearest_seek_blocker_;
 
   float seek_relative_{0.0F};
   AbsoluteSeek absolute_seek_;
@@ -587,6 +588,7 @@ class Display {
       const int display_number,
       const Mode mode,
       const bool verbose,
+      std::string nearest_seek_blocker,
       const bool fit_window_to_usable_bounds,
       const bool high_dpi_allowed,
       const float ui_scale,

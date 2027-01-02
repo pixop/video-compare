@@ -44,12 +44,12 @@ Integration scenarios (one fresh process each):
 
 - `baseline`
 - `event-injection`
-- `seek`
+- `seek` — checks relative seeks, recovery after seeking past EOF and a click with nearest-frame seeking disabled.
 - `pipe-seek` — feeds MPEG-TS through FFmpeg's `pipe:0` on the left, right and inactive right. Checks that unsupported commands leave filters and frame history intact, then steps forward and resumes playback. Linux also checks the HUD warning and that no demuxer seek was attempted.
 - `seek-sync` — checks both exported PNG picture numbers and the displayed timestamp after clicks, pasted timestamps and relative seeks. Covers midpoint ties, the next step, the last frame and recovery after a failed seek. Uses independent 25 fps encodes with different GOP lengths in MPEG-TS, MP4 and Matroska, plus 10-bit HEVC in Matroska when available.
 - `still-seek` and `startup-still-seek` — verify that both still images and the displayed comparison can be saved after a forward seek. The startup case queues pause and seek before the first frame is displayed.
-- `sync-mismatch` and `seek-auto-fps` — check both sides after a click, a paste and a forward step at native 25/30 and 24/23.976 fps, and with automatic 24 to 60 fps conversion.
-- `seek-shift` — checks clicks, pasted timestamps, interactive +/− shifts and stepping with ±200 ms offsets on native 25/30 fps inputs, including both ends of the comparison and switching right videos with Tab.
+- `sync-mismatch` and `seek-auto-fps` — check both sides after a click, a paste and a forward step at native 25/30 and 24/23.976 fps, and with spatial filters around automatic 24 to 60 fps conversion.
+- `seek-shift` — checks clicks, pasted timestamps, interactive +/− shifts and stepping with ±200 ms offsets on native 25/30 fps inputs, including both ends of the comparison and switching right videos with Tab. The multi-right case overrides the filter check for `setpts=PTS`.
 - `seek-precision` — compares 24 fps MP4 and Matroska copies in both input orders. Checks a click and a paste where millisecond rounding would pick opposite sides of a midpoint, then steps forward and repeats the paste after a ten-frame shift.
 - `multi-right-sync` — plays 30/25/25 and 60/30/25 fps inputs with automatic filters disabled. Switches the active right video during playback, seeks to zero by clicking the left edge, then checks that five steps advance all three inputs to 0.200 seconds. Repeats at 25 fps with ±19 ms offsets to catch post-seek rounding across a half-frame. The same test checks 25/30/25 fps with a millisecond Matroska clock at −10, 0 and +10 ms. On Linux it also checks the rendered HUD speed with a hidden 25 fps input.
 - `quantized-sync` — checks real-time playback, matching right frames immediately after seeking and five steps later at 23.976, 24, 30, 60 and 120 fps. Exercises mixed MP4 and Matroska clocks and three Matroska inputs near half-frame offsets. Also compares 30 fps against 60 fps at x1/2 and checks the comparison clock on builds with SDL_ttf wrapping.

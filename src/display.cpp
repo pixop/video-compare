@@ -241,6 +241,7 @@ Display::Display(
     const int display_number,
     const Mode mode,
     const bool verbose,
+    std::string nearest_seek_blocker,
     const bool fit_window_to_usable_bounds,
     const bool high_dpi_allowed,
     const float ui_scale,
@@ -288,6 +289,7 @@ Display::Display(
       start_in_fullscreen_{start_in_fullscreen},
       subtraction_mode_{start_in_subtraction_mode},
       pending_verbose_print_{verbose},
+      nearest_seek_blocker_{std::move(nearest_seek_blocker)},
       metric_shortcuts_{metric_shortcuts},
       diff_mode_{native_hdr ? DiffMode::LegacyAbs : DiffMode::AbsLinear},
       wheel_sensitivity_{wheel_sensitivity} {
@@ -895,6 +897,7 @@ void Display::print_verbose_info() {
   std::cout << "Aspect view mode:      " << aspect_view_mode_to_string(aspect_view_mode_) << std::endl;
   std::cout << "Use 10 bpc:            " << std::boolalpha << use_10_bpc_ << std::endl;
   std::cout << "Fast input alignment:  " << std::boolalpha << fast_input_alignment_ << std::endl;
+  std::cout << "Nearest-frame seeking: " << (nearest_seek_blocker_.empty() ? "true" : "false (" + nearest_seek_blocker_ + ")") << std::endl;
   std::cout << "Bilinear filtering:    " << std::boolalpha << bilinear_texture_filtering_ << std::endl;
   std::cout << "Conversion fit:        " << conversion_fit_to_string(conversion_fit_) << std::endl;
   std::cout << "Mouse whl sensitivity: " << wheel_sensitivity_ << std::endl;

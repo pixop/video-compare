@@ -88,6 +88,7 @@ Scores exercise_preview(hdr_output::Mode mode, const char* worker, bool nr) {
       0,
       Display::Mode::Split,
       false,
+      {},
       false,
       false,
       1,

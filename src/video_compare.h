@@ -239,6 +239,8 @@ class VideoCompare {
   const size_t frame_buffer_size_;
   const TimeShiftConfig time_shift_;
   const int64_t time_shift_offset_av_time_;
+  bool has_unseekable_input_{false};
+  bool allow_nearest_{false};
 
   std::map<Side, std::unique_ptr<Demuxer>> demuxers_;
   std::map<Side, std::unique_ptr<VideoDecoder>> video_decoders_;

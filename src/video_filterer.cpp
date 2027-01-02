@@ -92,11 +92,11 @@ VideoFilterer::VideoFilterer(
     pre_filters.push_back(custom_pre_filters);
   }
 
-  if (!disable_auto_filters) {
-    // deinterlacing
-    const bool this_is_interlaced = video_decoder->codec_context()->field_order != AV_FIELD_PROGRESSIVE && video_decoder->codec_context()->field_order != AV_FIELD_UNKNOWN;
+  const auto field_order = video_decoder->codec_context()->field_order;
+  const bool auto_deinterlace = !disable_auto_filters && field_order != AV_FIELD_PROGRESSIVE && field_order != AV_FIELD_UNKNOWN;
 
-    if (this_is_interlaced) {
+  if (!disable_auto_filters) {
+    if (auto_deinterlace) {
       pre_filters.push_back("bwdif");
       comparison_frame_rate_ = av_mul_q(comparison_frame_rate_, AVRational{2, 1});
     }
@@ -279,6 +279,12 @@ VideoFilterer::VideoFilterer(
   post_filter_description_ = string_join(post_filters, ",");
 
   init();
+
+  // Custom filters are fixed for the session. Inspect the configured graph
+  // once, before the filter thread can rebuild it for a crop or format change.
+  if (!custom_video_filters.empty()) {
+    unsupported_seek_filter_ = video_filterer_detail::unsupported_seek_filter(*filter_graph_, has_fps_filter_, auto_deinterlace);
+  }
 }
 
 VideoFilterer::~VideoFilterer() {

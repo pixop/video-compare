@@ -283,6 +283,25 @@ int main(int argc, char** argv) {
       return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
+    const auto check_seek_filter = [](const char* chain, const char* expected, bool auto_fps = false, bool auto_bwdif = false) {
+      auto graph = build_graph(320, 180, chain);
+      const auto filter = video_filterer_detail::unsupported_seek_filter(*graph.graph, auto_fps, auto_bwdif);
+      free_graph(graph);
+
+      expect_bool(chain, filter == expected, true);
+    };
+
+    check_seek_filter("hflip@setpts,scale='min(iw,320)':-2,crop=160:90,format=gray", "");
+    check_seek_filter("hflip,setpts@scale=PTS,vflip", "setpts");
+    check_seek_filter("select='gt(t,0.5)'", "select");
+    check_seek_filter("fps=30,scale=160:90", "", true);
+    check_seek_filter("fps=25,fps=30", "fps", true);
+
+    if (avfilter_get_by_name("bwdif")) {
+      check_seek_filter("bwdif,fps=60", "", true, true);
+      check_seek_filter("bwdif,bwdif", "bwdif", false, true);
+    }
+
     const std::string none = video_filter_state::compose_filters("", "", {}, false);
     ConfiguredGraph identity = build_graph(src_w, src_h, none);
 
@@ -439,6 +458,7 @@ int main(int argc, char** argv) {
 
     if (try_build_graph(src_w, src_h, "split[a][b];[a][b]hstack", &branch_g)) {
       expect_bool("non-linear post chain is unsupported", crop_supported(branch_g, "", false), false);
+      expect_bool("branched graph disables nearest-frame seeking", video_filterer_detail::unsupported_seek_filter(*branch_g.graph, false, false).empty(), false);
 
       free_graph(branch_g);
     }

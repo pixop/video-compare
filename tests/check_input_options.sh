@@ -38,12 +38,17 @@ for opt in hdr-gain sdr-white-nits hlg-peak-nits color-space color-range color-p
 done
 echo 'PASS per-input CLI options and right-file overrides'
 
+for mode in auto true false; do
+    expect_error 'Left: --hdr requires -T off' --nearest-frame-seeking "$mode" --hdr -T on left right
+done
+expect_error '--nearest-frame-seeking expects auto, true or false' --nearest-frame-seeking on left right
+
 # Discovery works without input files or a PixVQA executable.
 help=$("$app" --no-auto-options-file --help 2>&1)
 sections=$(printf '%s\n' "$help" | awk '
     { sub(/\r$/, "") }
     /^[[:alpha:]].*:$/ { print }
-    /^    -/ && $NF ~ /^--(options-file|no-auto-options-file|mode|time-shift|tone-map-mode|hdr|filters|no-auto-filters|scope-size|metrics)$/ { print $NF }
+    /^    -/ && $NF ~ /^--(options-file|no-auto-options-file|mode|time-shift|nearest-frame-seeking|tone-map-mode|hdr|filters|no-auto-filters|scope-size|metrics)$/ { print $NF }
 ')
 expected_sections='General:
 --options-file
@@ -52,6 +57,7 @@ Display and interface:
 --mode
 Playback and comparison:
 --time-shift
+--nearest-frame-seeking
 Color and tone mapping:
 --tone-map-mode
 HDR playback:
