@@ -47,6 +47,7 @@ VideoFilterer::VideoFilterer(
     const hdr_metadata::NativeColorTags* native_color_tags)
     : SideAware(side),
       demuxer_(demuxer),
+      comparison_frame_rate_(demuxer->guess_frame_rate()),
       tone_mapping_mode_(tone_mapping_mode),
       tone_map_algorithm_(tone_map_algorithm),
       boost_tone_(boost_tone),
@@ -97,14 +98,10 @@ VideoFilterer::VideoFilterer(
 
     if (this_is_interlaced) {
       pre_filters.push_back("bwdif");
+      comparison_frame_rate_ = av_mul_q(comparison_frame_rate_, AVRational{2, 1});
     }
 
-    double this_frame_rate_dbl = av_q2d(demuxer->guess_frame_rate());
     const AVRational max_other_frame_rate = video_filter_context->get_max_frame_rate_excluding(side);
-
-    if (this_is_interlaced) {
-      this_frame_rate_dbl *= 2.0;
-    }
 
     // stretch to display aspect ratio
     if (video_decoder->is_anamorphic(demuxer_)) {
@@ -116,13 +113,15 @@ VideoFilterer::VideoFilterer(
     }
 
     // harmonize the frame rate to the most frames per second
-    if (this_frame_rate_dbl < (av_q2d(max_other_frame_rate) * 0.9995)) {
+    if (av_q2d(comparison_frame_rate_) < (av_q2d(max_other_frame_rate) * 0.9995)) {
       // Round on the comparison timeline. Rounding absolute PTS before
       // subtracting the stream start can shift the cadence and lose a frame.
       // Keep this origin fixed across seeks and graph rebuilds.
       fps_origin_ticks_ = av_rescale_q(demuxer->video_start_time(), AV_R_MICROSECONDS, time_base_);
 
       // Keep fractional rates exact so the filter clock cannot accumulate drift.
+      comparison_frame_rate_ = max_other_frame_rate;
+      has_fps_filter_ = true;
       pre_filters.push_back(string_sprintf("fps=%d/%d", max_other_frame_rate.num, max_other_frame_rate.den));
     }
 
@@ -504,6 +503,19 @@ AVRational VideoFilterer::output_frame_rate() const {
   const auto filtered = av_buffersink_get_frame_rate(buffersink_ctx_);
 
   return filtered.num > 0 && filtered.den > 0 ? filtered : demuxer_->guess_frame_rate();
+}
+
+int64_t VideoFilterer::seek_preroll_pts(int64_t target_pts) const {
+  if (!has_fps_filter_) {
+    return target_pts;
+  }
+
+  // The fps filter can round a keyframe forward. Start no later than the
+  // preceding output tick so both candidates are available at a midpoint.
+  const AVRational period = av_inv_q(comparison_frame_rate_);
+  const int64_t tick = av_rescale_q_rnd(target_pts, AV_R_MICROSECONDS, period, AV_ROUND_DOWN);
+
+  return av_rescale_q(tick, period, AV_R_MICROSECONDS);
 }
 
 bool VideoFilterer::receive(AVFrame* filtered_frame) {

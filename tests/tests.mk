@@ -410,7 +410,16 @@ integration_playback = \
 	echo "Running $(integration_bin) startup-still-seek"; \
 	$$wrap ./$(integration_bin) startup-still-seek docs/images/screenshot_1.jpg docs/images/screenshot_2.jpg; \
 	echo "Running $(integration_bin) sync-mismatch"; \
-	$$wrap ./$(integration_bin) sync-mismatch "$$media/sync_left_25.mp4" "$$media/sync_right_30.mp4"
+	$$wrap ./$(integration_bin) sync-mismatch "$$media/sync_left_25.mp4" "$$media/sync_right_30.mp4"; \
+	$$wrap ./$(integration_bin) sync-mismatch "$$media/multi_sync_24.mp4" "$$media/multi_sync_ntsc.mkv"; \
+	$$wrap ./$(integration_bin) seek-auto-fps "$$media/multi_sync_24.mp4" "$$media/multi_sync_60.mp4"; \
+	$$wrap ./$(integration_bin) seek-auto-fps "$$media/multi_sync_24.mkv" "$$media/multi_sync_60.mkv"; \
+	KEYFRAME_NAV_SHIFT_MS=-200 $$wrap ./$(integration_bin) seek-shift "$$media/sync_left_25.mp4" "$$media/sync_right_30.mp4"; \
+	$$wrap ./$(integration_bin) seek-shift "$$media/sync_left_25.mp4" "$$media/sync_right_30.mp4" "$$media/sync_right_30.mp4"; \
+	KEYFRAME_NAV_SHIFT_MS=-100 $$wrap ./$(integration_bin) seek-auto-fps "$$media/multi_sync_60.mp4" "$$media/multi_sync_24.mp4"; \
+	KEYFRAME_NAV_SHIFT_MS=500 $$wrap ./$(integration_bin) seek-precision "$$media/multi_sync_24.mp4" "$$media/multi_sync_24.mkv"; \
+	$$wrap ./$(integration_bin) seek-precision "$$media/multi_sync_24.mp4" "$$media/multi_sync_24.mkv"; \
+	$$wrap ./$(integration_bin) seek-precision "$$media/multi_sync_24.mkv" "$$media/multi_sync_24.mp4"
 
 integration_sync = \
 	echo "Running $(integration_bin) multi-right-sync"; \

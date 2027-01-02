@@ -109,6 +109,8 @@ void test_file(const std::string& path) {
   VideoDecoder decoder(Side::Left(), "", "", demuxer.video_codec_parameters(), UNSET_PEAK_LUMINANCE, nullptr, nullptr);
   const double origin = demuxer.video_start_time() * AV_TIME_TO_SEC;
 
+  // The ten seconds of video start after the audio in all three containers.
+  require(std::abs(demuxer.duration() - 10 * AV_TIME_BASE) < 5000, "video duration includes the audio lead-in");
   require(decode_first_frame(demuxer, decoder, false) == 0, "unexpected first picture");
 
   // Non-keyframe targets, both directions, repeated seeks, and the final GOP.

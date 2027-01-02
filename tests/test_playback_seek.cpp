@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <memory>
+#include <vector>
 #include "media_frame_detection.h"
 #include "playback_seek.h"
 
@@ -77,9 +79,130 @@ static float right_restore(const playback_seek::SeekRequest& request, const size
   return request.left_pts * AV_TIME_TO_SEC + request.rights[index].start_time;
 }
 
+static void test_nearest_frame() {
+  struct Picture {
+    int64_t pts;
+  };
+
+  using Frame = std::unique_ptr<Picture>;
+  playback_seek::NearestFrame<Frame> nearest;
+  std::vector<int64_t> output;
+
+  const auto push = [&](Frame frame) {
+    output.push_back(frame->pts);
+    return true;
+  };
+
+  const auto submit = [&](int64_t pts) { return nearest.submit(std::make_unique<Picture>(Picture{pts}), push); };
+
+  nearest.reset(60);
+
+  for (int pts : {0, 40, 80, 120}) {
+    submit(pts);
+  }
+
+  expect_bool("tie keeps earlier frame and its successor", output == std::vector<int64_t>{40, 80, 120}, true);
+
+  output.clear();
+  nearest.reset(90);
+  submit(5);
+  submit(99);
+
+  nearest.reset(150);
+  submit(124);
+  submit(150);
+
+  expect_bool("variable intervals and exact target", output == std::vector<int64_t>{99, 150}, true);
+
+  output.clear();
+  nearest.reset(210);
+  submit(190);
+  nearest.reset();
+  nearest.submit({}, push);
+
+  nearest.reset(200);
+  submit(170);
+  nearest.submit({}, push);
+  nearest.submit({}, push);
+
+  expect_bool("cancel old seek and drain final picture once", output == std::vector<int64_t>{170}, true);
+
+  nearest.reset(100);
+  submit(95);
+
+  int attempts = 0;
+
+  const bool accepted = nearest.submit(std::make_unique<Picture>(Picture{120}), [&](Frame) {
+    ++attempts;
+    return false;
+  });
+
+  expect_bool("stopped queue prevents a second push", !accepted && attempts == 1, true);
+
+  playback_seek::NearestFrame<Frame> finer;
+
+  const auto matched_picture = [&](int64_t target, int64_t before, int64_t after, int64_t fine_before, int64_t fine_after) {
+    const auto discard = [](Frame) { return true; };
+
+    finer.reset(target);
+    finer.submit(std::make_unique<Picture>(Picture{fine_before}), discard);
+    finer.submit(std::make_unique<Picture>(Picture{fine_after}), discard);
+
+    output.clear();
+    nearest.reset(target, 1000);
+    submit(before);
+    submit(after);
+
+    return output.at(nearest.take_next(output.at(0), finer) ? 1 : 0);
+  };
+
+  expect_i64("finer clock breaks a coarse tie", matched_picture(1021000, 1000000, 1042000, 1000000, 1041667), 1042000);
+  expect_i64("finer clock restores the earlier picture", matched_picture(1104100, 1083000, 1125000, 1083333, 1125000), 1083000);
+  expect_i64("rounded stream origin and frame PTS", matched_picture(104500, 84000, 125000, 83333, 125000), 125000);
+  expect_i64("different preceding picture", matched_picture(1104100, 1083000, 1125000, 1085000, 1125000), 1125000);
+  expect_i64("gap after target", matched_picture(1104100, 1083000, 1125000, 1083333, 1166667), 1125000);
+
+  using playback_seek::same_frame_grid;
+
+  expect_bool("rounded Matroska frame period", same_frame_grid({60000, 1001}, {19001, 317}), true);
+  expect_bool("60 and 59.94 are distinct", same_frame_grid({60, 1}, {60000, 1001}), false);
+  expect_bool("24 and 23.976 are distinct", same_frame_grid({24, 1}, {24000, 1001}), false);
+  expect_bool("whole frame at 24 fps", same_frame_grid({24, 1}, {24, 1}, -41667), true);
+  expect_bool("sub-frame shift at 24 fps", same_frame_grid({24, 1}, {24, 1}, 1000), false);
+  expect_bool("unknown rate", same_frame_grid({0, 1}, {0, 1}), false);
+}
+
 int main() {
   using playback_seek::compute_post_seek_static_right_time_shift;
   using playback_seek::plan_seek;
+
+  test_nearest_frame();
+
+  {
+    using playback_seek::frame_shift_delta;
+
+    expect_i64("100 frames on a millisecond clock", frame_shift_delta(100, 500000, {24, 1}, 41750, 125), 4166667);
+    expect_i64("reverse on a fractional clock", frame_shift_delta(-100, 4666667, {24, 1}, 41625, 125), -4166667);
+    expect_i64("different observed cadence", frame_shift_delta(10, 0, {24, 1}, 50000, 125), 500000);
+    expect_i64("unknown rate uses measured interval", frame_shift_delta(-1, 0, {0, 1}, 40000, 50), -40000);
+  }
+
+  {
+    auto request = base_request();
+    request.left.duration_seconds = 3;
+    request.rights[0].duration_seconds = 2;
+    request.unadjusted_static_right_time_shift = 200000;
+
+    expect_i64("shift inside overlap", playback_seek::clamp_to_overlap(request, 981250), 981250);
+    expect_i64("shift past right end", playback_seek::clamp_to_overlap(request, 1999000), 1760000);
+
+    request.unadjusted_static_right_time_shift = -200000;
+    expect_i64("shift before right start", playback_seek::clamp_to_overlap(request, 0), 200000);
+    expect_i64("negative shift past right end", playback_seek::clamp_to_overlap(request, 2500000), 2160000);
+
+    request.unadjusted_static_right_time_shift = 3000000;
+    expect_i64("no overlap", playback_seek::clamp_to_overlap(request, 0), AV_NOPTS_VALUE);
+  }
 
   {
     // A seek can drain exactly one picture from the decoder at startup.

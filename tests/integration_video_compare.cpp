@@ -195,6 +195,9 @@ enum class Scenario {
   StillSeek,
   StartupStillSeek,
   SyncMismatch,
+  SeekAutoFps,
+  SeekPrecision,
+  SeekShift,
   MultiRightSync,
   QuantizedSync,
   MixedRateKeyframes,
@@ -344,6 +347,12 @@ const char* scenario_name(const Scenario scenario) {
       return "startup-still-seek";
     case Scenario::SyncMismatch:
       return "sync-mismatch";
+    case Scenario::SeekAutoFps:
+      return "seek-auto-fps";
+    case Scenario::SeekPrecision:
+      return "seek-precision";
+    case Scenario::SeekShift:
+      return "seek-shift";
     case Scenario::MixedRateKeyframes:
       return "mixed-rate-keyframes";
     case Scenario::ShiftAcrossTab:
@@ -570,6 +579,15 @@ SDL_Keymod clipboard_mod() {
 
 void push_copy_timestamp() {
   push_keydown(SDLK_C, SDL_SCANCODE_C, 0, clipboard_mod());
+}
+
+void push_seek_click(int x) {
+  SDL_Event click{};
+  click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+  click.button.button = SDL_BUTTON_LEFT;
+  click.button.x = x;
+
+  SDL_PushEvent(&click);
 }
 
 void push_crop_gesture(const SDL_Keycode side_key, const SDL_Scancode side_scancode, const int x0, const int y0, const int x1, const int y1) {
@@ -1117,25 +1135,35 @@ struct DumpDirectory {
 // The two encodes carry the same source frame numbers but have different GOPs.
 struct SeekSyncAction {
   const char* timestamp;
-  double target_seconds;
+  int expected_picture;
   int direction;
   SDL_Keycode key{SDLK_UNKNOWN};
   SDL_Scancode scancode{SDL_SCANCODE_UNKNOWN};
+  int click_x{-1};
 };
 
 const SeekSyncAction seek_sync_actions[] = {
-    {"00:00:06.680", 6.68, 1},
-    {"00:00:02.440", 2.44, -1},
-    {"00:00:07.520", 7.52, 1},
-    {"00:00:01.120", 1.12, -1},
-    {nullptr, 0, 1, SDLK_RIGHT, SDL_SCANCODE_RIGHT},
-    {nullptr, 0, 1, SDLK_RIGHT, SDL_SCANCODE_RIGHT},
-    {nullptr, 0, -1, SDLK_LEFT, SDL_SCANCODE_LEFT},
+    {"00:00:06.680", 167, 1},
+    {"00:00:02.440", 61, -1},
+    {"00:00:07.520", 188, 1},
+
+    // At x=10 of 320, both the video and container durations round to picture 8.
+    {nullptr, 8, -1, SDLK_UNKNOWN, SDL_SCANCODE_UNKNOWN, 10},
+
+    // A millisecond timestamp exactly halfway between pictures 42 and 43.
+    {"00:00:01.700", 42, 1},
+    {nullptr, 43, 1, SDLK_D, SDL_SCANCODE_D},
+    {"00:00:09.999", 249, 1},
+    {"00:00:01.120", 28, -1},
+    {nullptr, -1, 1, SDLK_RIGHT, SDL_SCANCODE_RIGHT},
+    {nullptr, -1, 1, SDLK_RIGHT, SDL_SCANCODE_RIGHT},
+    {nullptr, -1, -1, SDLK_LEFT, SDL_SCANCODE_LEFT},
+
     // Step off the keyframe. A failed seek must preserve both this picture
     // and the position of the next one, even across different GOP lengths.
-    {nullptr, 0, 1, SDLK_D, SDL_SCANCODE_D},
-    {nullptr, 0, 0, SDLK_PAGEUP, SDL_SCANCODE_PAGEUP},
-    {nullptr, 0, 1, SDLK_D, SDL_SCANCODE_D},
+    {nullptr, -1, 1, SDLK_D, SDL_SCANCODE_D},
+    {nullptr, -1, 0, SDLK_PAGEUP, SDL_SCANCODE_PAGEUP},
+    {nullptr, -1, 1, SDLK_D, SDL_SCANCODE_D},
 };
 constexpr size_t seek_sync_count = sizeof(seek_sync_actions) / sizeof(seek_sync_actions[0]);
 
@@ -1718,7 +1746,9 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     for (size_t i = 0; i < seek_sync_count && !finished.load(); ++i) {
       const auto& action = seek_sync_actions[i];
 
-      if (action.timestamp != nullptr) {
+      if (action.click_x >= 0) {
+        push_seek_click(action.click_x);
+      } else if (action.timestamp != nullptr) {
         if (!set_test_clipboard(action.timestamp)) {
           break;
         }
@@ -1730,7 +1760,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
 
       // Allow the paused comparison to finish draining and resynchronizing
       // independently encoded GOPs on slower CI runners before sampling.
-      sleep_ms(action.key == SDLK_D || action.key == SDLK_PAGEUP ? 750 : 2000);
+      sleep_ms(action.key == SDLK_LEFT || action.key == SDLK_RIGHT ? 2000 : 750);
       push_keydown(SDLK_F, SDL_SCANCODE_F, 0);
 
       // Export first: F forces a refresh, while Ctrl/Cmd+C reads the
@@ -1792,12 +1822,90 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     // The startup case already sought past EOF before either still was displayed.
     push_keydown(SDLK_F, SDL_SCANCODE_F, 0);
     sleep_ms(500);
-  } else if (scenario == Scenario::SyncMismatch) {
-    // Natural playback only. The shared 1000 ms settle plus this extra wait
-    // give 25-vs-30 enough dual-pops for right to cross min_delta repeatedly.
+  } else if (scenario == Scenario::SyncMismatch || scenario == Scenario::SeekAutoFps || scenario == Scenario::SeekPrecision || scenario == Scenario::SeekShift) {
+    // Sample natural playback, then both sides of each paused comparison.
+    size_t copies = 0;
+
+    const auto copy = [&]() {
+      push_copy_timestamp();
+      wait_for_copy(++copies);
+    };
+
+    const auto sample_pair = [&]() {
+      sleep_ms(500);
+      copy();
+      toggle_swap();
+      copy();
+    };
+
     sleep_ms(800);
-    push_copy_timestamp();
-    sleep_ms(300);
+    copy();
+    push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
+
+    // At x=189 the nearest pictures exceed the playback tolerance in
+    // both native-rate fixtures. At 60 fps, 0.375 and 1.125 are ties.
+    int click_x = 189;
+    const char* timestamp = "0.981250";
+
+    if (scenario == Scenario::SeekAutoFps) {
+      click_x = 40;
+      timestamp = "1.125";
+    } else if (scenario == Scenario::SeekPrecision) {
+      // At 0.396 the millisecond clock picks one picture too early.
+      // At 1.1041 it picks one too late. Follow the finer clock both ways.
+      click_x = 132;
+      timestamp = "1.104100";
+    }
+
+    push_seek_click(click_x);
+    sample_pair();
+
+    if (set_test_clipboard(timestamp)) {
+      push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
+    }
+
+    sample_pair();
+
+    if (scenario == Scenario::SeekShift) {
+      // The left rounds up to 1.000, the right rounds down. Moving one
+      // right frame from the rounded left timestamp would skip a picture.
+      push_keydown(SDLK_EQUALS, SDL_SCANCODE_EQUALS, 0);
+      sample_pair();
+
+      // Switch to the other 30 fps input when present before undoing.
+      push_keydown(SDLK_TAB, SDL_SCANCODE_TAB, 0);
+      sleep_ms(200);
+      push_keydown(SDLK_MINUS, SDL_SCANCODE_MINUS, 0);
+      sample_pair();
+    }
+
+    push_keydown(SDLK_D, SDL_SCANCODE_D, 0, SDL_KMOD_SHIFT);
+    sample_pair();
+
+    if (scenario == Scenario::SeekShift) {
+      push_seek_click(0);
+      sample_pair();
+      push_seek_click(319);
+      sample_pair();
+    } else if (scenario == Scenario::SeekPrecision) {
+      // Ten frames must keep their exact duration on a millisecond clock.
+      push_keydown(SDLK_EQUALS, SDL_SCANCODE_EQUALS, 0, SDL_KMOD_CTRL);
+      sample_pair();
+
+      if (set_test_clipboard(timestamp)) {
+        push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
+      }
+
+      sample_pair();
+    } else {
+      // Native 24 and 23.976 fps remain independent even at the first
+      // interval. With fps=60 both outputs should follow the 60 fps clock.
+      if (set_test_clipboard(scenario == Scenario::SyncMismatch ? "0.020900" : "1.008400")) {
+        push_keydown(SDLK_V, SDL_SCANCODE_V, 0, clipboard_mod());
+      }
+
+      sample_pair();
+    }
   } else if (scenario == Scenario::MixedRateKeyframes || scenario == Scenario::ShiftAcrossTab) {
     push_keydown(SDLK_SPACE, SDL_SCANCODE_SPACE, 0);
     sleep_ms(200);
@@ -1848,12 +1956,7 @@ void run_event_script(const Scenario scenario, const Uint32 existing_window_id, 
     push_copy_timestamp();
     sleep_ms(200);
 
-    SDL_Event click{};
-    click.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
-    click.button.button = SDL_BUTTON_LEFT;
-    click.button.x = 0;
-
-    SDL_PushEvent(&click);
+    push_seek_click(0);
     sleep_ms(600);
     push_copy_timestamp();
     sleep_ms(100);
@@ -2554,11 +2657,19 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     config.metrics.export_format = metrics::Export::Both;
   }
 
+  if (scenario == Scenario::SeekPrecision) {
+    config.window_size = std::make_tuple(1000, 562);
+  }
+
   if (scenario == Scenario::HighDpiInput) {
     config.high_dpi_allowed = true;
 
     // The requested dimensions refer to physical pixels in high-DPI mode.
     config.window_size = std::make_tuple(640, 360);
+  }
+
+  if (scenario == Scenario::SeekShift) {
+    config.time_shift.offset_ms = 200;
   }
 
   const char* shift_env = std::getenv("KEYFRAME_NAV_SHIFT_MS");
@@ -2567,7 +2678,7 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     config.time_shift.offset_ms = std::strtol(shift_env, nullptr, 10);
   }
 
-  if (scenario == Scenario::SyncMismatch || scenario == Scenario::MultiRightSync || scenario == Scenario::CropCopy || scenario == Scenario::InteractiveCrop) {
+  if (scenario == Scenario::SyncMismatch || scenario == Scenario::SeekShift || scenario == Scenario::MultiRightSync || scenario == Scenario::CropCopy || scenario == Scenario::InteractiveCrop) {
     // Auto fps= would otherwise lift 25 fps to 30 and hide the sync path.
     // crop-copy also wants a clean Shift+X chain so crop= is the only extra filter.
     config.disable_auto_filters = true;
@@ -3116,11 +3227,10 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
 
         std::printf("seek-sync checkpoint %zu: PTS=%.3f left=%d right=%d\n", i + 1, times[i], left, right);
 
-        // Ordinary seeks can snap to GOP boundaries; do not require an
-        // exact target frame, but require a real seek in the right direction.
+        // Relative seeks can still snap to GOP boundaries.
         const bool exact_step = action.key == SDLK_D || action.key == SDLK_PAGEUP;
         const bool moved = previous < 0 || (exact_step ? left == previous + action.direction : (left - previous) * action.direction > 0);
-        const bool within_target = action.timestamp == nullptr || (times[i] >= action.target_seconds - 3.1 && times[i] <= action.target_seconds + 0.08);
+        const bool within_target = action.expected_picture < 0 || left == action.expected_picture;
 
         if (left != right || std::fabs(left / 25.0 - times[i]) > 0.005 || !moved || !within_target) {
           std::fprintf(stderr, "FAIL seek-sync checkpoint %zu: picture, timestamp or seek movement mismatch\n", i + 1);
@@ -3178,22 +3288,42 @@ int run_scenario(const Scenario scenario, const std::vector<std::string>& files)
     } else {
       std::printf("PASS clipboard paste 5.208 and 5.208333 both landed at %.3f\n", times[0]);
     }
-  } else if (scenario == Scenario::SyncMismatch) {
-    // Clipboard is left PTS only. A mid-clip timestamp after unpaused 25/30
-    // playback shows the loop kept presenting; it does not prove both sides'
-    // PTS stayed inside min_delta. Filter strings go to av_log/stderr, not here.
+  } else if (scenario == Scenario::SyncMismatch || scenario == Scenario::SeekAutoFps || scenario == Scenario::SeekPrecision || scenario == Scenario::SeekShift) {
     const std::vector<double> times = copied_positions(output);
 
-    if (times.size() < 1) {
-      std::fprintf(stderr, "FAIL sync-mismatch expected a copied timestamp after playback\n");
-      std::fprintf(stderr, "captured stdout:\n%s\n", output.c_str());
+    // Each sample swaps the display, alternating L/R and R/L.
+    std::vector<double> expected;
 
+    const double offset = config.time_shift.offset_ms / 1000.0;
+
+    if (scenario == Scenario::SeekShift) {
+      // Native 25/30 fps, +/-200 ms.
+      // Click L/R, paste R/L, + L/R, - R/L, step L/R, first R/L, last L/R.
+      expected = {1.200, 1.167 + offset, 0.967 + offset, 1.000, 1.000, 1.000 + offset, 0.967 + offset, 1.000, 1.040, 1.033 + offset};
+
+      if (offset > 0) {
+        expected.insert(expected.end(), {0.200, 0.000, 1.760, 1.967});
+      } else {
+        expected.insert(expected.end(), {0.000, 0.200, 1.960, 1.767});
+      }
+    } else if (scenario == Scenario::SeekAutoFps) {
+      expected = {0.367, 0.367 + offset, 1.117 + offset, 1.117, 1.133, 1.133 + offset, 1.017 + offset, 1.017};
+    } else if (scenario == Scenario::SeekPrecision) {
+      expected = {0.417, 0.417 + offset, 1.083 + offset, 1.083, 1.125, 1.125 + offset, 1.542 + offset, 1.125, 1.083, 1.500 + offset};
+    } else if (av_cmp_q(Demuxer(LEFT, "", files[0], nullptr, nullptr).guess_frame_rate(), AVRational{24, 1}) == 0) {
+      expected = {1.792, 1.752, 1.001, 1.000, 1.042, 1.043, 0.000, 0.042};
+    } else {
+      expected = {1.200, 1.167, 0.967, 1.000, 1.040, 1.033, 0.033, 0.040};
+    }
+
+    if (times.size() != expected.size() + 1 || !std::equal(expected.begin(), expected.end(), times.begin() + 1, [](double a, double b) { return std::fabs(a - b) < 0.0011; })) {
+      print_pts_sequence("FAIL timestamps after playback, click, paste and step: ", times);
       exit_code = EXIT_FAILURE;
     } else if (times[0] < 0.40 || times[0] > 2.20) {
-      std::fprintf(stderr, "FAIL sync-mismatch copied PTS %.3f not in [0.40, 2.20]\n", times[0]);
+      std::fprintf(stderr, "FAIL %s copied PTS %.3f not in [0.40, 2.20]\n", scenario_name(scenario), times[0]);
       exit_code = EXIT_FAILURE;
     } else {
-      std::printf("PASS sync-mismatch presented left PTS %.3f after mismatched-rate playback\n", times[0]);
+      std::printf("PASS %s playback, absolute seeks and single step\n", scenario_name(scenario));
     }
   } else if (scenario == Scenario::MixedRateKeyframes) {
     // Consecutive union keyframes can share the same displayed left picture.
@@ -4383,6 +4513,9 @@ void print_usage(const char* argv0) {
   std::fprintf(stderr, "  %s seek-sync LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s clipboard-seek LEFT RIGHT\n", argv0);
   std::fprintf(stderr, "  %s sync-mismatch LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s seek-auto-fps LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s seek-precision LEFT RIGHT\n", argv0);
+  std::fprintf(stderr, "  %s seek-shift LEFT RIGHT [RIGHT2]\n", argv0);
   std::fprintf(stderr, "  %s multi-right-sync LEFT RIGHT0 RIGHT1\n", argv0);
   std::fprintf(stderr, "  %s quantized-sync LEFT RIGHT0 RIGHT1\n", argv0);
   std::fprintf(stderr, "  %s mixed-rate-keyframes LEFT RIGHT0 RIGHT1\n", argv0);
@@ -4513,13 +4646,20 @@ int main(int argc, char** argv) {
       return run_scenario(name == "still-seek" ? Scenario::StillSeek : Scenario::StartupStillSeek, files);
     }
 
-    if (name == "sync-mismatch") {
+    if (name == "sync-mismatch" || name == "seek-auto-fps") {
       if (files.size() != 2) {
         print_usage(argv[0]);
         return EXIT_FAILURE;
       }
 
-      return run_scenario(Scenario::SyncMismatch, files);
+      return run_scenario(name == "sync-mismatch" ? Scenario::SyncMismatch : Scenario::SeekAutoFps, files);
+    }
+
+    if (name == "seek-shift" && (files.size() == 2 || files.size() == 3)) {
+      return run_scenario(Scenario::SeekShift, files);
+    }
+    if (name == "seek-precision" && files.size() == 2) {
+      return run_scenario(Scenario::SeekPrecision, files);
     }
 
     if (name == "mixed-rate-keyframes" && files.size() == 3) {

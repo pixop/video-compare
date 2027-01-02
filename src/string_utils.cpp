@@ -235,15 +235,21 @@ int64_t parse_time_shift_offset_ms(const std::string& timestamp) {
   return std::llround(seconds * 1000.0);
 }
 
-double parse_timestamp_for_seek_seconds(const std::string& timestamp) {
+double parse_timestamp_for_seek_seconds(const std::string& timestamp, double* requested_seconds) {
+  const double position = parse_timestamps_to_seconds(timestamp);
+
+  if (requested_seconds) {
+    *requested_seconds = position;
+  }
+
   // format_position() rounds to milliseconds. Use the upper boundary of
-  // that rounding interval so seeking backward includes the original frame.
+  // that interval for the demuxer only, never for nearest-frame selection.
   constexpr double kHalfMillisecondSeconds = 0.0005;
   const size_t decimal_point = timestamp.find('.');
 
   const bool millisecond_precision = decimal_point != std::string::npos && timestamp.size() - decimal_point - 1 == 3;
 
-  return parse_timestamps_to_seconds(timestamp) + (millisecond_precision ? kHalfMillisecondSeconds : 0.0);
+  return position + (millisecond_precision ? kHalfMillisecondSeconds : 0.0);
 }
 
 std::string to_lower_case(const std::string& str) {

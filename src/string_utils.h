@@ -74,7 +74,7 @@ double parse_timestamps_to_seconds(const std::string& timestamp);
 
 int64_t parse_time_shift_offset_ms(const std::string& timestamp);
 
-double parse_timestamp_for_seek_seconds(const std::string& timestamp);
+double parse_timestamp_for_seek_seconds(const std::string& timestamp, double* requested_seconds = nullptr);
 
 std::string to_lower_case(const std::string& str);
 

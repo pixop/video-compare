@@ -16,6 +16,7 @@
 #include "frame_metadata.h"
 #include "keyframe_navigation.h"
 #include "media_frame_detection.h"
+#include "playback_seek.h"
 #include "queue.h"
 #include "scope_manager.h"
 #include "timer.h"
@@ -246,6 +247,7 @@ class VideoCompare {
 
   std::map<Side, std::unique_ptr<PacketQueue>> packet_queues_;
   std::map<Side, std::shared_ptr<DecodedFrameQueue>> decoded_frame_queues_;
+  std::map<Side, playback_seek::NearestFrame<AVFrameUniquePtr>> seek_frames_;
   std::map<Side, std::unique_ptr<FrameQueue>> filtered_frame_queues_;
   std::map<Side, std::unique_ptr<FrameQueue>> converted_frame_queues_;
 

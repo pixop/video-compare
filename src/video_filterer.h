@@ -85,6 +85,11 @@ class VideoFilterer : public SideAware {
   bool receive(AVFrame* filtered_frame);
   AVRational output_frame_rate() const;
 
+  // Fixed comparison clock for seeking, independent of the live filter graph.
+  AVRational comparison_frame_rate() const { return comparison_frame_rate_; }
+  bool has_fps_filter() const { return has_fps_filter_; }
+  int64_t seek_preroll_pts(int64_t target_pts) const;
+
   std::string filter_description() const;
   std::string resolved_filter_description() const;
 
@@ -116,6 +121,8 @@ class VideoFilterer : public SideAware {
   void mark_filter_changed();
 
   const Demuxer* demuxer_;
+  AVRational comparison_frame_rate_;
+  bool has_fps_filter_{false};
   int64_t fps_origin_ticks_{0};
   int64_t next_input_pts_{AV_NOPTS_VALUE};
   int64_t discard_through_pts_{AV_NOPTS_VALUE};

@@ -81,6 +81,16 @@ Demuxer::Demuxer(const Side& side, const std::string& demuxer_name, const std::s
   video_start_time_ = stream_start_ != AV_NOPTS_VALUE ? av_rescale_q(stream_start_, time_base_, AV_R_MICROSECONDS) : container_start_time();
   duration_ = stream_duration_ != AV_NOPTS_VALUE ? av_rescale_q(stream_duration_, time_base_, AV_R_MICROSECONDS) : (format_context_->duration != AV_NOPTS_VALUE ? format_context_->duration : 0);
 
+  // The container duration may include audio before the first video
+  // picture. Shifted seeks need the end relative to the video origin.
+  if (stream_duration_ == AV_NOPTS_VALUE && duration_ > 0) {
+    const int64_t lead_in = av_sat_sub64(video_start_time_, container_start_time());
+
+    if (lead_in > 0 && lead_in < duration_) {
+      duration_ -= lead_in;
+    }
+  }
+
   // Snapshot before the demux thread starts. Demuxers without an AVIOContext
   // (e.g. image sequences) can implement their own seeking.
   const AVIOContext* io = format_context_->pb;

@@ -3231,7 +3231,7 @@ bool Display::possibly_refresh(const AVFrame* left_frame, const AVFrame* right_f
 
     if (mouse_is_inside_window_ && duration_ > 0) {
       // target seek position
-      float target_position = static_cast<float>(mouse_x_) / static_cast<float>(window_width_) * duration_;
+      const double target_position = mouse_x_ * duration_ / window_width_;
 
       const std::string target_pos_str = format_position(target_position, true);
       const HudTextCache& target_pos_text = cached_hud_text(HudLabel::SeekTarget, target_pos_str, TARGET_COLOR);
@@ -3813,7 +3813,7 @@ void Display::update_playback_speed(const float playback_speed_level_delta) {
 
 void Display::begin_input_frame() {
   seek_relative_ = 0.0F;
-  seek_from_start_ = false;
+  absolute_seek_ = {};
 
   frame_buffer_offset_delta_ = 0;
   frame_navigation_delta_ = 0;
@@ -3828,8 +3828,8 @@ void Display::begin_input_frame() {
 
 void Display::reject_seek_requests() {
   // Buffered A/D and forward decoding (Shift+D) do not reposition the inputs.
-  if (seek_from_start_ || seek_relative_ != 0.0F || frame_navigation_delta_ < 0 || keyframe_navigation_delta_ != 0 || shift_right_frames_ != 0) {
-    seek_from_start_ = false;
+  if (absolute_seek_.pts != AV_NOPTS_VALUE || seek_relative_ != 0.0F || frame_navigation_delta_ < 0 || keyframe_navigation_delta_ != 0 || shift_right_frames_ != 0) {
+    absolute_seek_ = {};
     seek_relative_ = 0.0F;
     frame_navigation_delta_ = std::max(0, frame_navigation_delta_);
     keyframe_navigation_delta_ = 0;
@@ -3994,8 +3994,10 @@ void Display::handle_event(const SDL_Event& event) {
 
         selection_end_ = selection_start_;
       } else if (event_.button.button != SDL_BUTTON_RIGHT && duration_ > 0 && window_width_ > 0) {
-        seek_relative_ = static_cast<float>(mouse_x_) / static_cast<float>(window_width_);
-        seek_from_start_ = true;
+        const double fraction = static_cast<double>(std::max(0, std::min(mouse_x_, window_width_))) / window_width_;
+
+        seek_relative_ = 0.0F;
+        absolute_seek_ = {std::llround(fraction * duration_ * AV_TIME_BASE), static_cast<float>(fraction)};
       }
 
       update_cursor();
@@ -4255,13 +4257,16 @@ void Display::handle_event(const SDL_Event& event) {
               const std::string timestamp = match.str();
 
               try {
-                const double position = parse_timestamp_for_seek_seconds(timestamp);
+                double requested_seconds;
+                const double position = parse_timestamp_for_seek_seconds(timestamp, &requested_seconds);
 
-                if (position > duration_) {
+                // Converting an integral duration to seconds can round one
+                // representable value below the same decimal timestamp.
+                if (requested_seconds > std::nextafter(duration_, std::numeric_limits<double>::max())) {
                   notify_user("Timestamp is beyond the end of the video.");
                 } else {
-                  seek_relative_ = static_cast<float>(position / duration_);
-                  seek_from_start_ = true;
+                  seek_relative_ = 0.0F;
+                  absolute_seek_ = {std::llround(requested_seconds * AV_TIME_BASE), static_cast<float>(std::min(position, duration_) / duration_)};
 
                   notify_user(string_sprintf("Timestamp pasted: %s", timestamp.c_str()));
                 }
@@ -4614,8 +4619,8 @@ float Display::get_seek_relative() const {
   return seek_relative_;
 }
 
-bool Display::get_seek_from_start() const {
-  return seek_from_start_;
+Display::AbsoluteSeek Display::get_absolute_seek() const {
+  return absolute_seek_;
 }
 
 int Display::get_frame_buffer_offset_delta() const {
