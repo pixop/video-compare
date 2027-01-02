@@ -1,8 +1,9 @@
 #pragma once
 
-#include "hdr_luminance_metrics.h"
+#include <SDL3/SDL_rect.h>
 #include <memory>
 #include <string>
+#include "hdr_luminance_metrics.h"
 
 namespace display_readout {
 

@@ -60,6 +60,30 @@ inline ContentRect content_rect_in_canvas(const ConversionFit fit, const int can
   return {(canvas_w - content_w) / 2, (canvas_h - content_h) / 2, content_w, content_h};
 }
 
+// Keep the requested canvas coordinates, excluding padding from either input.
+inline ContentRect common_content_in_canvas(ConversionFit fit, int canvas_w, int canvas_h, int left_w, int left_h, int right_w, int right_h, const CanvasRect& selection) {
+  if (selection.width <= 0 || selection.height <= 0) {
+    return {};
+  }
+
+  if (fit == ConversionFit::Stretch) {
+    return {selection.x, selection.y, selection.width, selection.height};
+  }
+
+  const auto left = content_rect_in_canvas(fit, canvas_w, canvas_h, left_w, left_h);
+  const auto right = content_rect_in_canvas(fit, canvas_w, canvas_h, right_w, right_h);
+  const int x0 = std::max({selection.x, left.x, right.x});
+  const int y0 = std::max({selection.y, left.y, right.y});
+  const int x1 = std::min({selection.x + selection.width, left.x + left.width, right.x + right.width});
+  const int y1 = std::min({selection.y + selection.height, left.y + left.height, right.y + right.height});
+
+  if (x1 <= x0 || y1 <= y0) {
+    return {};
+  }
+
+  return {x0, y0, x1 - x0, y1 - y0};
+}
+
 inline bool canvas_point_to_content(const ConversionFit fit, const int canvas_w, const int canvas_h, const int content_w, const int content_h, const int px, const int py, int* out_x, int* out_y) {
   if (out_x == nullptr || out_y == nullptr || canvas_w <= 0 || canvas_h <= 0 || content_w <= 0 || content_h <= 0) {
     return false;
@@ -69,8 +93,10 @@ inline bool canvas_point_to_content(const ConversionFit fit, const int canvas_w,
     if (px < 0 || py < 0 || px >= canvas_w || py >= canvas_h) {
       return false;
     }
+
     *out_x = px * content_w / canvas_w;
     *out_y = py * content_h / canvas_h;
+
     return true;
   }
 
@@ -81,6 +107,7 @@ inline bool canvas_point_to_content(const ConversionFit fit, const int canvas_w,
 
   *out_x = px - rect.x;
   *out_y = py - rect.y;
+
   return true;
 }
 
@@ -102,10 +129,12 @@ inline MappedContentRect canvas_selection_to_content_crop(const ConversionFit fi
     mapped.height = scale(selection.height, canvas_h, content_h);
   } else {
     const ContentRect content = content_rect_in_canvas(fit, canvas_w, canvas_h, content_w, content_h);
+
     const int x0 = std::max(selection.x, content.x);
     const int y0 = std::max(selection.y, content.y);
     const int x1 = std::min(selection.x + selection.width, content.x + content.width);
     const int y1 = std::min(selection.y + selection.height, content.y + content.height);
+
     if (x1 <= x0 || y1 <= y0) {
       return mapped;
     }
@@ -121,5 +150,6 @@ inline MappedContentRect canvas_selection_to_content_crop(const ConversionFit fi
   mapped.width = std::max(0, std::min(mapped.width, content_w - mapped.x));
   mapped.height = std::max(0, std::min(mapped.height, content_h - mapped.y));
   mapped.valid = mapped.width > 0 && mapped.height > 0;
+
   return mapped;
 }

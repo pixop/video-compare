@@ -19,6 +19,7 @@ static void expect_true(const char* label, const bool got) {
     failures++;
     return;
   }
+
   std::printf("PASS %s\n", label);
 }
 
@@ -28,6 +29,7 @@ static void expect_near(const char* label, const float got, const float expected
     failures++;
     return;
   }
+
   std::printf("PASS %s -> %.6f\n", label, got);
 }
 
@@ -42,11 +44,13 @@ static void expect_substr(const char* label, const std::string& haystack, const 
     failures++;
     return;
   }
+
   std::printf("PASS %s\n", label);
 }
 
 static void test_physical_startup_size() {
   using display_pixel_scale::window_size_for_drawable;
+
   expect_true("Physical startup size at 100%", window_size_for_drawable(1920, 800, 800, 4) == 1920);
   expect_true("Physical startup size at 125%", window_size_for_drawable(1920, 800, 1000, 4) == 1536);
   expect_true("Physical startup size at 150%", window_size_for_drawable(1920, 800, 1200, 4) == 1280);
@@ -68,6 +72,7 @@ static void test_uniform_1x_and_2x_dpi() {
   const float zoom_shift6 = zoom_preset_viewport_factor(2, true, 1.0F, 2.0F, 1.0F, 2.0F);
   expect_near("Shift+6 viewport on 2x DPI (base)", physical_1to1_viewport_zoom_base(1.0F, 2.0F, 1.0F, 2.0F), 0.5F);
   expect_near("Shift+6 viewport on 2x DPI", zoom_shift6, 0.5F);
+
   const PhysicalPixelScale after_shift6 = compute_physical_pixel_scale(zoom_shift6, 2.0F, 2.0F, 1.0F, 1.0F);
   expect_scale_pair("2x DPI Shift+6 physical 100%", after_shift6, 1.0F, 1.0F);
 }
@@ -77,12 +82,14 @@ static void test_letterboxed_aspect() {
   // across a narrower content viewport than height (e.g. pillarbox-style X/Y mismatch).
   const float video_x = 1920.0F / 1440.0F;
   const float video_y = 1.0F;
+
   const PhysicalPixelScale at_x1 = compute_physical_pixel_scale(1.0F, 1.0F, 1.0F, video_x, video_y);
   expect_near("letterbox scale_x", at_x1.x, 0.75F);
   expect_near("letterbox scale_y", at_x1.y, 1.0F);
 
   const float zoom_shift6_letterbox = zoom_preset_viewport_factor(2, true, video_x, 1.0F, video_y, 1.0F);
   expect_near("letterbox Shift+6 viewport", zoom_shift6_letterbox, 1.0F);
+
   const PhysicalPixelScale after_shift6_letterbox = compute_physical_pixel_scale(zoom_shift6_letterbox, 1.0F, 1.0F, video_x, video_y);
   expect_scale_pair("letterbox Shift+6 physical 100%", after_shift6_letterbox, 0.75F, 1.0F);
 }
@@ -94,6 +101,7 @@ static void test_nonuniform_dpi() {
 
 static void test_viewport_zoom_presets() {
   static const float k_expected[6] = {0.25F, 0.5F, 1.0F, 2.0F, 4.0F, 8.0F};
+
   for (int i = 0; i < 6; ++i) {
     expect_near(("plain key " + std::to_string(4 + i) + " viewport").c_str(), zoom_preset_viewport_factor(i, false, 1.0F, 1.0F, 1.0F, 1.0F), k_expected[i]);
   }
@@ -102,22 +110,26 @@ static void test_viewport_zoom_presets() {
 static void test_shift_physical_zoom_presets() {
   const float zoom_shift6_2x = zoom_preset_viewport_factor(2, true, 1.0F, 2.0F, 1.0F, 2.0F);
   expect_near("Shift+6 viewport on 2x DPI", zoom_shift6_2x, 0.5F);
+
   const PhysicalPixelScale shift6_phys = compute_physical_pixel_scale(zoom_shift6_2x, 2.0F, 2.0F, 1.0F, 1.0F);
   expect_scale_pair("Shift+6 physical 100% on 2x DPI", shift6_phys, 1.0F, 1.0F);
 
   const float video_x = 1920.0F / 1440.0F;
   const float zoom_shift6_letterbox = zoom_preset_viewport_factor(2, true, video_x, 1.0F, 1.0F, 1.0F);
   expect_near("Shift+6 letterbox viewport", zoom_shift6_letterbox, 1.0F);
+
   const PhysicalPixelScale shift6_letterbox_phys = compute_physical_pixel_scale(zoom_shift6_letterbox, 1.0F, 1.0F, video_x, 1.0F);
   expect_scale_pair("Shift+6 letterbox physical", shift6_letterbox_phys, 0.75F, 1.0F);
 
   const float zoom_shift4_2x = zoom_preset_viewport_factor(0, true, 1.0F, 2.0F, 1.0F, 2.0F);
   expect_near("Shift+4 viewport on 2x DPI", zoom_shift4_2x, 0.125F);
+
   const PhysicalPixelScale shift4_phys = compute_physical_pixel_scale(zoom_shift4_2x, 2.0F, 2.0F, 1.0F, 1.0F);
   expect_scale_pair("Shift+4 physical 25% on 2x DPI", shift4_phys, 0.25F, 0.25F);
 
   const float zoom_shift8 = zoom_preset_viewport_factor(4, true, 1.0F, 2.0F, 1.0F, 3.0F);
   expect_near("Shift+8 non-uniform DPI viewport", zoom_shift8, 4.0F / 3.0F);
+
   const PhysicalPixelScale shift8_phys = compute_physical_pixel_scale(zoom_shift8, 2.0F, 3.0F, 1.0F, 1.0F);
   expect_scale_pair("Shift+8 non-uniform DPI physical", shift8_phys, 8.0F / 3.0F, 4.0F);
 }
@@ -125,16 +137,19 @@ static void test_shift_physical_zoom_presets() {
 static void test_append_formatting() {
   std::string message = "Display state: window=800x600";
   display_pixel_scale::append_display_state_viewport_and_pixel_scale(message, 1.0F, 1.0F, 1.0F, 1.0F, 1.0F);
+
   expect_substr("uniform zoom field", message, " zoom=x1");
   expect_substr("uniform pixel_scale", message, " pixel_scale=100%");
 
   message = "Display state: window=800x600";
   display_pixel_scale::append_display_state_viewport_and_pixel_scale(message, 2.0F, 1.0F, 1.0F, 1.0F, 1.0F);
+
   expect_substr("x2 zoom", message, " zoom=x2");
   expect_substr("200% pixel_scale", message, " pixel_scale=200%");
 
   message = "Display state: window=1920x1080";
   display_pixel_scale::append_display_state_viewport_and_pixel_scale(message, 1.0F, 1.0F, 1.0F, 1920.0F / 1440.0F, 1.0F);
+
   expect_substr("split axis fields", message, " pixel_scale_x=75%");
   expect_substr("split axis fields y", message, " pixel_scale_y=100%");
 }
@@ -152,6 +167,8 @@ int main() {
     std::fprintf(stderr, "%d test(s) failed\n", failures);
     return EXIT_FAILURE;
   }
+
   std::printf("All display_pixel_scale tests passed\n");
+
   return EXIT_SUCCESS;
 }

@@ -1,10 +1,10 @@
 #pragma once
 
+#include <cstdint>
+#include <string>
 #include "conversion_geometry.h"
 #include "hdr_color.h"
 #include "hdr_scope_options.h"
-#include <cstdint>
-#include <string>
 
 extern "C" {
 #include <libavutil/frame.h>
@@ -35,20 +35,25 @@ struct NativeHdrWaveformJob {
   uint64_t submit_seq{0};
   std::string left_key;
   std::string right_key;
+
   int roi_x{0};
   int roi_y{0};
   int roi_w{0};
   int roi_h{0};
   ConversionFit fit{ConversionFit::Stretch};
+
   int left_content_w{0};
   int left_content_h{0};
   int right_content_w{0};
   int right_content_h{0};
+
   int pane_width{0};
   int pane_height{0};
   uint8_t output_mask{0};
+
   hdr_color::ReferencePair levels{};
   hdr_scope::Options options;
+
   FrameRef left;
   FrameRef right;
 };

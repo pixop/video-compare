@@ -22,6 +22,7 @@ constexpr float kDefaultSdrWhiteNits = 100.0F;
 
 // Reference-display BT.1886 with ideal black, in linear BT.709.
 float sdr_rgb48_sample_to_relative_linear(uint16_t sample);
+
 constexpr bool is_sdr_comparison_transfer(AVColorTransferCharacteristic trc) {
   return trc == AVCOL_TRC_BT709 || trc == AVCOL_TRC_IEC61966_2_1 || trc == AVCOL_TRC_SMPTE170M || trc == AVCOL_TRC_GAMMA28;
 }
@@ -35,11 +36,13 @@ constexpr float kPqSignalMaxNits = 10000.0F;
 float platform_scrgb_content_white_nits();
 
 // BT.709 <- BT.2020 (column vectors), matching SDL D3D11/Metal pixel shaders (mat2020to709).
+// clang-format off
 constexpr std::array<float, 9> kBt2020ToBt709Matrix = {{
     1.660496F, -0.587656F, -0.072840F,
     -0.124547F, 1.132895F, -0.008348F,
     -0.018154F, -0.100597F, 1.118751F,
 }};
+// clang-format on
 
 float pq_signal_to_linear_nits(float pq_signal);
 float linear_nits_to_pq_signal(float nits);
@@ -57,12 +60,14 @@ class HlgReference {
   explicit HlgReference(float peak_nits);
 
   float peak_nits() const { return peak_nits_; }
+
   float system_gamma() const { return system_gamma_; }
 
   float luminance_nits(float scene_y) const { return ootf_gain(scene_y) * scene_y; }
 
   // After the inverse OETF, apply one luminance-dependent gain to all channels.
   float rgb_gain(float r, float g, float b) const { return ootf_gain(kBt2020LumaCoeffR * r + kBt2020LumaCoeffG * g + kBt2020LumaCoeffB * b); }
+
   std::array<float, 3> rgb_nits(float r, float g, float b) const;
 
  private:
@@ -72,6 +77,7 @@ class HlgReference {
     if (system_gamma_ < 1.0F) {
       scene_y = std::max(scene_y, std::numeric_limits<float>::min());
     }
+
     return peak_nits_ * std::pow(scene_y, system_gamma_ - 1.0F);
   }
 
@@ -99,11 +105,13 @@ struct ReferencePair {
     if (transfer == AVCOL_TRC_ARIB_STD_B67) {
       return left.hlg.peak_nits() == right.hlg.peak_nits();
     }
+
     return !is_sdr_comparison_transfer(transfer) || left.sdr_white_nits == right.sdr_white_nits;
   }
 };
 
 float hlg_signal_to_relative_linear(float signal);
+
 // Neutral gray only (equal R=G=B HLG signals); uses BT.2100-3 OOTF on Y_scene, not per-channel gamma.
 float hlg_signal_to_display_nits(float signal, HlgReference hlg = {});
 float hlg_rgb48_full_range_sample_to_signal(uint16_t sample);
@@ -124,8 +132,8 @@ std::unique_ptr<Rgb48GainLut> make_rgb48_gain_lut(AVColorTransferCharacteristic 
 
 std::array<float, 3> linear_nits_bt2020_neutral_to_scrgb(float nits, float scrgb_content_white_nits);
 std::array<float, 3> pq_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, float scrgb_content_white_nits);
-std::array<float, 3> hdr_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float scrgb_content_white_nits,
-                                                               ReferenceLevels levels = {}, AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED);
+std::array<float, 3>
+hdr_rgb48_full_range_pixel_to_scrgb_linear(uint16_t r, uint16_t g, uint16_t b, AVColorTransferCharacteristic trc, float scrgb_content_white_nits, ReferenceLevels levels = {}, AVColorPrimaries primaries = AVCOL_PRI_UNSPECIFIED);
 
 float pq_rgb48_full_range_sample_to_nits(uint16_t sample);
 
@@ -181,6 +189,7 @@ class SdrUploadLut {
     float scale{0};
     std::unique_ptr<Table> table;
   };
+
   // Each transfer can have two simultaneous whites in a split upload.
   // BT.1886 (shared by BT.709 and SMPTE170M), sRGB, and gamma 2.8.
   std::array<std::array<Entry, 2>, 3> tables_;

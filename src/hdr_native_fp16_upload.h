@@ -1,12 +1,12 @@
 #pragma once
 
-#include "difference_view.h"
-#include "hdr_color.h"
-#include "hdr_native_upload_staging.h"
 #include <SDL3/SDL_rect.h>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include "difference_view.h"
+#include "hdr_color.h"
+#include "hdr_native_upload_staging.h"
 
 struct AVFrame;
 class RowWorkers;
@@ -19,6 +19,7 @@ struct StagingBuffer {
 
   uint16_t* ensure(size_t staging_elements);
   void reset_dimensions();
+
   size_t capacity() const { return capacity_elems; }
 };
 
@@ -56,14 +57,22 @@ struct PreparedTextureUpload {
 };
 
 // Staging conversion plus SDL upload arguments (Display::upload_native_hdr_video uses this).
-PreparedTextureUpload prepare_texture_upload(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, const SDL_Rect& texture_rect, bool tight_roi,
-                                             const UploadContext& ctx, const AVFrame* subtract_from = nullptr, Pane pane = Pane::Left);
+PreparedTextureUpload prepare_texture_upload(
+    StagingBuffer& staging,
+    int canvas_w,
+    int canvas_h,
+    const AVFrame& frame,
+    const SDL_Rect& roi,
+    const SDL_Rect& texture_rect,
+    bool tight_roi,
+    const UploadContext& ctx,
+    const AVFrame* subtract_from = nullptr,
+    Pane pane = Pane::Left);
 
 // A locked rectangle starts at its first pixel, even if its pitch includes padding.
 void convert_hdr_region(const AVFrame& frame, uint16_t* out_pixels, int out_pitch_bytes, const SDL_Rect& roi, bool tight_roi_buffer, const UploadContext& ctx, const AVFrame* subtract_from = nullptr, Pane pane = Pane::Left);
 
 // Production upload staging: grow-only buffer, conversion, SDL upload pointer/pitch.
-UploadView stage_region(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, bool tight_roi, const UploadContext& ctx,
-                        const AVFrame* subtract_from = nullptr, Pane pane = Pane::Left);
+UploadView stage_region(StagingBuffer& staging, int canvas_w, int canvas_h, const AVFrame& frame, const SDL_Rect& roi, bool tight_roi, const UploadContext& ctx, const AVFrame* subtract_from = nullptr, Pane pane = Pane::Left);
 
 }  // namespace hdr_native_fp16_upload

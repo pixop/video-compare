@@ -11,6 +11,7 @@ enum class EmbeddedFont { SourceCodePro, Sarasa };
 [[nodiscard]] const char* embedded_font_display_name(EmbeddedFont font);
 
 [[nodiscard]] TTF_Font* open_custom_font_file(const std::string& path, int point_size, const char* text_role);
+
 // text_role must be a controlled literal such as "small text" or "large text".
 
 [[nodiscard]] std::string format_custom_font_open_error(const std::string& path, int point_size, const char* text_role, const char* ttf_error);

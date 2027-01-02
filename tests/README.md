@@ -6,6 +6,8 @@ Headless regression suite (also run by GitHub Actions on Linux, macOS, and Windo
 make check
 ```
 
+By default, `make check` uses four jobs to build and run independent tests. Use `make -j2 check` to limit concurrency or `make check CHECK_JOBS=1` for a serial run. On failure, Make reports the failing target immediately, stops scheduling new tests and waits for running jobs to finish.
+
 The suite also runs `tests/check_input_options.sh` against the built executable to check per-input options, omitted sides, malformed values and right-file overrides before playback.
 
 One suite:
@@ -20,7 +22,21 @@ Other targets (not part of `check`):
 - `make integration` — real `VideoCompare` compare loop under SDL dummy/software. Uses ffmpeg-generated clips and the existing JPEG stills. Needs the `ffmpeg` CLI.
 - `make stress` — same binary as integration. Runs `seek-burst-forward` and `seek-burst-mixed` on longer GOP-1 clips, 20 times each by default (`STRESS_RUNS=100 make stress`). Not part of `integration` either.
 
-GitHub Actions runs `make`, `make check`, and `make integration` on Ubuntu 24.04, macOS 15 (Apple Silicon), and Windows/MSYS2 UCRT64.
+The [build and test workflow](../.github/workflows/build.yml) runs one job per platform on Ubuntu 26.04, macOS 26 (Apple Silicon) and Windows Server 2025. Each job builds the player and integration harness together with `DEBUG_FLAGS=-g0`. The harness links the same application objects with its own test entry point in place of `main.o`. Local builds retain the `-g3` default.
+
+Each job strips the player before `make check`, so the CLI tests exercise the executable uploaded as the build artifact. Integration runs after upload. On release tags, the Windows draft release waits for all three jobs to pass.
+
+The [Linux setup action](../.github/actions/setup-linux/action.yml) installs Ubuntu's `libsdl3-dev` and `libsdl3-ttf-dev` packages. It pins the FFmpeg 9.1 headers, libraries and CLI together because Ubuntu's FFmpeg 8.0.1 fails the HDR YUV color check.
+
+Windows caches the installed GCC, binutils and native Make in `C:/msys64/ucrt64`. A cache miss triggers an MSYS2 update and a fresh toolchain installation. On a hit, MSYS2 installs only the shell tools. Every run checks for UCRT64 GCC 16.2. Tests use the runner's Python.
+
+[GitHub scopes caches by branch](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache), so a new branch may need a fresh installation. Bump the cache key in `build.yml` to refresh the compiler packages or pick up runtime fixes. When changing GCC versions, update both the key and version check.
+
+Windows uses `USE_PINNED_WINDOWS_DEPS=1` for the Gyan FFmpeg and SDL versions in [windows_deps.mk](../windows_deps.mk). Native `mingw32-make` builds the binaries and runs the unit tests. MSYS2's `make` runs the longer integration recipe using the bundled FFmpeg CLI.
+
+The Windows job copies `libgcc_s_seh-1.dll`, `libstdc++-6.dll` and `libwinpthread-1.dll` from the directory containing the active `g++`. It checks both executables and all three DLLs for x64 UCRT linkage and tests the stripped player with only Windows directories on `PATH`. SHA-256 checks compare the DLLs with the compiler's originals after copying and again before packaging the release ZIP.
+
+`make integration` runs three groups of scenarios in parallel by default, both locally and in CI. The groups share read-only fixtures and print their logs in order after all three finish. Use `make integration INTEGRATION_PARALLEL=0` to run scenarios in sequence with live output.
 
 `multi-right-sync` and `quantized-sync` disable simulated VSync on the dummy renderer so that only the player paces the comparison. Both check the displayed timestamp against elapsed time.
 
@@ -28,11 +44,13 @@ Integration scenarios (one fresh process each):
 
 - `baseline`
 - `event-injection`
-- `seek`
+- `seek` — checks relative seeks, recovery after seeking past EOF and a click with nearest-frame seeking disabled.
 - `pipe-seek` — feeds MPEG-TS through FFmpeg's `pipe:0` on the left, right and inactive right. Checks that unsupported commands leave filters and frame history intact, then steps forward and resumes playback. Linux also checks the HUD warning and that no demuxer seek was attempted.
-- `seek-sync` — CPU-only, repeated absolute and relative seeks through the real app with independently encoded 25 fps marked pictures (different GOP lengths) in MPEG-TS, MP4 and Matroska. Reads the full-frame PNGs exported by the application and checks both source picture numbers, the copied timestamp, and seek movement. Steps past a keyframe, attempts a seek beyond EOF, then checks the retained picture and its successor. Also exercises 10-bit HEVC in Matroska when the FFmpeg CLI supports 10-bit x265.
+- `seek-sync` — checks both exported PNG picture numbers and the displayed timestamp after clicks, pasted timestamps and relative seeks. Covers midpoint ties, the next step, the last frame and recovery after a failed seek. Uses independent 25 fps encodes with different GOP lengths in MPEG-TS, MP4 and Matroska, plus 10-bit HEVC in Matroska when available.
 - `still-seek` and `startup-still-seek` — verify that both still images and the displayed comparison can be saved after a forward seek. The startup case queues pause and seek before the first frame is displayed.
-- `sync-mismatch`
+- `sync-mismatch` and `seek-auto-fps` — check both sides after a click, a paste and a forward step at native 25/30 and 24/23.976 fps, and with spatial filters around automatic 24 to 60 fps conversion.
+- `seek-shift` — checks clicks, pasted timestamps, interactive +/− shifts and stepping with ±200 ms offsets on native 25/30 fps inputs, including both ends of the comparison and switching right videos with Tab. The multi-right case overrides the filter check for `setpts=PTS`.
+- `seek-precision` — compares 24 fps MP4 and Matroska copies in both input orders. Checks a click and a paste where millisecond rounding would pick opposite sides of a midpoint, then steps forward and repeats the paste after a ten-frame shift.
 - `multi-right-sync` — plays 30/25/25 and 60/30/25 fps inputs with automatic filters disabled. Switches the active right video during playback, seeks to zero by clicking the left edge, then checks that five steps advance all three inputs to 0.200 seconds. Repeats at 25 fps with ±19 ms offsets to catch post-seek rounding across a half-frame. The same test checks 25/30/25 fps with a millisecond Matroska clock at −10, 0 and +10 ms. On Linux it also checks the rendered HUD speed with a hidden 25 fps input.
 - `quantized-sync` — checks real-time playback, matching right frames immediately after seeking and five steps later at 23.976, 24, 30, 60 and 120 fps. Exercises mixed MP4 and Matroska clocks and three Matroska inputs near half-frame offsets. Also compares 30 fps against 60 fps at x1/2 and checks the comparison clock on builds with SDL_ttf wrapping.
 - `mixed-rate-keyframes` — checks three successive keyframe landings with 25/60/24 fps inputs and ±16 ms shifts.

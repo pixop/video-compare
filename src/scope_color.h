@@ -14,9 +14,11 @@ struct ScopeColorModes {
 // SDR's original waveform is the Y′ plane of the YUV input.
 constexpr ScopeColorModes scope_color_defaults(bool native_hdr) {
   ScopeColorModes modes{};
+
   if (native_hdr) {
     modes.histogram = ScopeColorMode::Luminance;
   }
+
   return modes;
 }
 

@@ -35,7 +35,9 @@ class VMAFCalculator {
         throw std::runtime_error("Failed to allocate filter graph");
       }
     }
+
     ~AVFilterGraphRAII() { avfilter_graph_free(&graph_); }
+
     AVFilterGraph* get() { return graph_; }
 
    private:
@@ -54,12 +56,15 @@ class VMAFCalculator {
       inout_->filter_ctx = filter_ctx;
       inout_->next = next;
     }
+
     ~AVFilterInOutRAII() {
       if (root_) {
         avfilter_inout_free(&inout_);
       }
     }
+
     AVFilterInOut** get_pointer() { return &inout_; }
+
     AVFilterInOut* get() { return inout_; }
 
    private:
@@ -74,7 +79,9 @@ class VMAFCalculator {
         throw std::runtime_error("Failed to allocate frame");
       }
     }
+
     ~AVFrameRAII() { av_frame_free(&frame_); }
+
     AVFrame* get() { return frame_; }
 
    private:

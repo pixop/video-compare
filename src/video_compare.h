@@ -16,6 +16,7 @@
 #include "frame_metadata.h"
 #include "keyframe_navigation.h"
 #include "media_frame_detection.h"
+#include "playback_seek.h"
 #include "queue.h"
 #include "scope_manager.h"
 #include "timer.h"
@@ -41,9 +42,11 @@ class ReadyToSeek {
 
   bool get(const ProcessorThread i, const Side& j) const {
     auto it = ready_to_seek_[to_index(i)].find(j);
+
     if (it != ready_to_seek_[to_index(i)].end()) {
       return load(it->second);
     }
+
     // If not found, return false (not ready)
     return false;
   }
@@ -80,6 +83,7 @@ class ReadyToSeek {
 
  private:
   static constexpr size_t to_index(const ProcessorThread thread) { return static_cast<size_t>(thread); }
+
   static constexpr size_t kProcessorThreadCount = static_cast<size_t>(ProcessorThread::Count);
 
   std::array<std::map<Side, std::atomic_bool>, kProcessorThreadCount> ready_to_seek_;
@@ -89,6 +93,7 @@ class ExceptionHolder {
  public:
   void store_current_exception() {
     std::unique_lock<std::shared_timed_mutex> lock(mutex_);
+
     if (!exception_) {
       exception_ = std::current_exception();
     }
@@ -96,11 +101,13 @@ class ExceptionHolder {
 
   bool has_exception() const {
     std::shared_lock<std::shared_timed_mutex> lock(mutex_);
+
     return exception_ != nullptr;
   }
 
   void rethrow_stored_exception() const {
     std::shared_lock<std::shared_timed_mutex> lock(mutex_);
+
     if (exception_) {
       std::rethrow_exception(exception_);
     }
@@ -146,6 +153,7 @@ class VideoCompare {
   bool handle_pending_crop_request(const Side& active_right);
   bool handle_pending_crop_copy();
   bool handle_pending_crop_clear();
+
   bool push_crop_state_to_side(const Side& dest, const CropState& source);
   bool pop_crop_state_from_side(const Side& dest);
   bool undo_last_crop_operation();
@@ -176,6 +184,7 @@ class VideoCompare {
 
       bool operator==(const Sample& other) const {
         const bool same_frame_keys = left_frame_key == other.left_frame_key && right_frame_key == other.right_frame_key;
+
         return same_frame_keys && roi == other.roi && swapped == other.swapped;
       }
     };
@@ -208,9 +217,20 @@ class VideoCompare {
     bool was_playing{false};
   };
 
-  static void service_native_hdr_scope_for_playback(ScopeManager& manager, const VideoCompareConfig& config, ScopeUpdateState& update, NativeHdrScopePlaybackState& playback,
-                                                     const AVFrame* left, const AVFrame* right, const ScopeWindow::Roi& roi, bool decoder_playing, bool buffer_playing, bool swapped,
-                                                     int forward_navigate_frames, bool allow_new_submit, hdr_color::ReferencePair levels);
+  static void service_native_hdr_scope_for_playback(
+      ScopeManager& manager,
+      const VideoCompareConfig& config,
+      ScopeUpdateState& update,
+      NativeHdrScopePlaybackState& playback,
+      const AVFrame* left,
+      const AVFrame* right,
+      const ScopeWindow::Roi& roi,
+      bool decoder_playing,
+      bool buffer_playing,
+      bool swapped,
+      int forward_navigate_frames,
+      bool allow_new_submit,
+      hdr_color::ReferencePair levels);
 
   const VideoCompareConfig& config_;
   const bool same_decoded_video_both_sides_;
@@ -219,6 +239,8 @@ class VideoCompare {
   const size_t frame_buffer_size_;
   const TimeShiftConfig time_shift_;
   const int64_t time_shift_offset_av_time_;
+  bool has_unseekable_input_{false};
+  bool allow_nearest_{false};
 
   std::map<Side, std::unique_ptr<Demuxer>> demuxers_;
   std::map<Side, std::unique_ptr<VideoDecoder>> video_decoders_;
@@ -227,6 +249,7 @@ class VideoCompare {
 
   std::map<Side, std::unique_ptr<PacketQueue>> packet_queues_;
   std::map<Side, std::shared_ptr<DecodedFrameQueue>> decoded_frame_queues_;
+  std::map<Side, playback_seek::NearestFrame<AVFrameUniquePtr>> seek_frames_;
   std::map<Side, std::unique_ptr<FrameQueue>> filtered_frame_queues_;
   std::map<Side, std::unique_ptr<FrameQueue>> converted_frame_queues_;
 
@@ -251,6 +274,7 @@ class VideoCompare {
   std::unique_ptr<ScopeManager> scope_manager_;
   ScopeUpdateState scope_update_state_;
   NativeHdrScopePlaybackState native_hdr_scope_playback_;
+
   bool last_scope_roi_valid_{true};
   bool last_scope_swap_left_right_{false};
   ScopeWindow::Roi last_native_hdr_scope_roi_{0, 0, 0, 0};

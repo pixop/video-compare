@@ -57,18 +57,24 @@ static ProbeSample probe_index_timestamp(AVFormatContext* format_context, const 
     if (dts != AV_NOPTS_VALUE && dts == index_timestamp) {
       if (pts == AV_NOPTS_VALUE) {
         av_packet_unref(&packet);
+
         return sample;
       }
+
       sample.ok = true;
       sample.presentation_timestamp = pts;
+
       av_packet_unref(&packet);
+
       return sample;
     }
 
     if (pts != AV_NOPTS_VALUE && pts == index_timestamp) {
       sample.ok = true;
       sample.presentation_timestamp = pts;
+
       av_packet_unref(&packet);
+
       return sample;
     }
 
@@ -84,11 +90,14 @@ static int find_reference_keyframe_index_by_raw_timestamp(const KeyframeIndexSna
   }
 
   int best = -1;
+
   for (size_t i = 0; i < snapshot.entries.size(); ++i) {
     const IndexEntry& entry = snapshot.entries[i];
+
     if ((entry.flags & AVINDEX_KEYFRAME) == 0) {
       continue;
     }
+
     if (entry.timestamp <= reference_stream_timestamp) {
       best = static_cast<int>(i);
     } else {
@@ -102,21 +111,25 @@ static int find_reference_keyframe_index_by_raw_timestamp(const KeyframeIndexSna
 static std::vector<size_t> collect_keyframe_indices(const KeyframeIndexSnapshot& snapshot) {
   std::vector<size_t> keyframes;
   keyframes.reserve(snapshot.entries.size());
+
   for (size_t i = 0; i < snapshot.entries.size(); ++i) {
     if ((snapshot.entries[i].flags & AVINDEX_KEYFRAME) != 0) {
       keyframes.push_back(i);
     }
   }
+
   return keyframes;
 }
 
 static int64_t demuxer_seconds_to_stream_timestamp_local(const float demuxer_seconds, const AVRational& time_base) {
   const int64_t av_time = static_cast<int64_t>(static_cast<double>(demuxer_seconds) * static_cast<double>(AV_TIME_BASE));
+
   return av_rescale_q(av_time, AV_TIME_BASE_Q, time_base);
 }
 
 static std::vector<size_t> adjacent_probe_indices(const KeyframeIndexSnapshot& snapshot, const int direction, const int reference_index) {
   std::vector<size_t> indices;
+
   if (reference_index < 0) {
     return indices;
   }
@@ -127,11 +140,13 @@ static std::vector<size_t> adjacent_probe_indices(const KeyframeIndexSnapshot& s
     for (int i = reference_index; i >= 0; --i) {
       if ((snapshot.entries[static_cast<size_t>(i)].flags & AVINDEX_KEYFRAME) != 0) {
         indices.push_back(static_cast<size_t>(i));
+
         if (static_cast<int>(indices.size()) >= 2) {
           break;
         }
       }
     }
+
     return indices;
   }
 
@@ -139,6 +154,7 @@ static std::vector<size_t> adjacent_probe_indices(const KeyframeIndexSnapshot& s
     if ((snapshot.entries[static_cast<size_t>(i)].flags & AVINDEX_KEYFRAME) != 0) {
       indices.push_back(static_cast<size_t>(i));
     }
+
     if (static_cast<int>(indices.size()) >= 3) {
       break;
     }
@@ -155,11 +171,13 @@ bool probe_index_entry_presentation(AVFormatContext* format_context, const int v
   }
 
   IndexEntry& entry = snapshot.entries[entry_index];
+
   if (entry.presentation_timestamp != AV_NOPTS_VALUE) {
     return true;
   }
 
   const ProbeSample sample = probe_index_timestamp(format_context, video_stream_index, entry.timestamp);
+
   if (!sample.ok || sample.presentation_timestamp == AV_NOPTS_VALUE) {
     return false;
   }
@@ -182,13 +200,16 @@ bool prepare_adjacent_keyframe_probe(AVFormatContext* format_context, const int 
   }
 
   const std::vector<size_t> keyframes = collect_keyframe_indices(snapshot);
+
   if (keyframes.empty()) {
     snapshot.seekable = false;
     return false;
   }
 
   const int64_t reference_presentation_timestamp = demuxer_seconds_to_stream_timestamp_local(reference_demuxer_seconds, snapshot.time_base);
+
   int reference_index = find_reference_keyframe_index_by_raw_timestamp(snapshot, reference_presentation_timestamp);
+
   if (reference_index < 0) {
     reference_index = static_cast<int>(keyframes.front());
   }
@@ -199,6 +220,7 @@ bool prepare_adjacent_keyframe_probe(AVFormatContext* format_context, const int 
     for (int i = reference_index - 1; i >= 0; --i) {
       if ((snapshot.entries[static_cast<size_t>(i)].flags & AVINDEX_KEYFRAME) != 0) {
         const size_t prior = static_cast<size_t>(i);
+
         if (std::find(probe_targets.begin(), probe_targets.end(), prior) == probe_targets.end()) {
           probe_targets.insert(probe_targets.begin(), prior);
         }
@@ -224,11 +246,13 @@ bool prepare_adjacent_keyframe_probe(AVFormatContext* format_context, const int 
 
 KeyframeIndexSnapshot capture_verified_keyframe_index_snapshot(AVFormatContext* format_context, const int video_stream_index) {
   KeyframeIndexSnapshot snapshot = capture_keyframe_index_snapshot(format_context, video_stream_index);
+
   if (!snapshot.seekable || snapshot.entries.empty()) {
     return snapshot;
   }
 
   const std::vector<size_t> keyframes = collect_keyframe_indices(snapshot);
+
   if (keyframes.empty()) {
     snapshot.seekable = false;
     return snapshot;
@@ -238,6 +262,7 @@ KeyframeIndexSnapshot capture_verified_keyframe_index_snapshot(AVFormatContext* 
     if (!probe_index_entry_presentation(format_context, video_stream_index, snapshot, index)) {
       snapshot.presentation_mapping_verified = false;
       snapshot.seekable = false;
+
       return snapshot;
     }
   }

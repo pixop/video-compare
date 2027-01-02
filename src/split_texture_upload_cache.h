@@ -15,8 +15,10 @@ class SplitTextureUploadCache {
     width_ = width;
     left_valid_end_ = 0;
     right_valid_start_ = width;
+
     left_frame_ = nullptr;
     right_frame_ = nullptr;
+
     left_key_.clear();
     right_key_.clear();
   }
@@ -30,6 +32,7 @@ class SplitTextureUploadCache {
       left_key_ = left_key;
       left_valid_end_ = 0;
     }
+
     if (right_frame != right_frame_ || right_key != right_key_) {
       right_frame_ = right_frame;
       right_key_ = right_key;
@@ -40,9 +43,11 @@ class SplitTextureUploadCache {
   // For partial uploads only the gap between the valid prefix and suffix
   // needs new pixels. Read both limits before recording either upload.
   int left_valid_end() const { return left_valid_end_; }
+
   int right_valid_start() const { return right_valid_start_; }
 
   bool needs_left_upload(int split_x) const { return split_x > left_valid_end_; }
+
   bool needs_right_upload(int split_x) const { return split_x < right_valid_start_; }
 
   void left_uploaded(int split_x) {

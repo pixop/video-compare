@@ -4,18 +4,22 @@ namespace hdr_scope_job {
 
 bool FrameRef::adopt_ref(const AVFrame* src) {
   clear();
+
   if (src == nullptr) {
     return false;
   }
+
   frame = av_frame_alloc();
   if (frame == nullptr) {
     return false;
   }
+
   if (av_frame_ref(frame, src) < 0) {
     av_frame_free(&frame);
     frame = nullptr;
     return false;
   }
+
   return true;
 }
 
@@ -23,6 +27,7 @@ void FrameRef::clear() {
   if (frame != nullptr) {
     av_frame_unref(frame);
     av_frame_free(&frame);
+
     frame = nullptr;
   }
 }
@@ -39,8 +44,10 @@ FrameRef& FrameRef::operator=(FrameRef&& other) noexcept {
   if (this != &other) {
     clear();
     frame = other.frame;
+
     other.frame = nullptr;
   }
+
   return *this;
 }
 
@@ -50,6 +57,7 @@ bool fill_frame_refs(NativeHdrWaveformJob& job, const AVFrame* left, const AVFra
     job.right.clear();
     return false;
   }
+
   return true;
 }
 

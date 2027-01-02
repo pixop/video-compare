@@ -175,6 +175,11 @@ right video's filename and leaves its overrides on the right.
 The above features can be combined in any order, of course. Launch `video-compare` without any arguments to
 see all supported options.
 
+## Optional PixVQA metrics
+
+Use `--metrics` with [PixVQA](docs/PIXVQA.md) for HDR VMAF and no-reference quality scores
+from CVQA-HDR-NR and SimpleVQA. Measure a frame, the frame buffer or a timed capture.
+
 ## HDR playback
 
 By default, `video-compare` tone-maps HDR video for SDR displays. Use `--hdr` to compare
@@ -193,8 +198,9 @@ See [HDR reference patterns](patterns/README.md) for animated gamut and luminanc
 ## Configuration file
 
 To keep your preferred settings across launches, create a `video-compare.opt` file in the directory
-from which you run `video-compare`. The file is loaded automatically and can contain the same
-options you would normally pass on the command line. For example, to reverse the mouse wheel
+from which you run `video-compare`. The file is loaded automatically. Use the command line or
+an explicitly selected options file to set `--pixvqa` or enable PixVQA exports.
+For example, to reverse the mouse wheel
 zoom direction, add:
 
 ```text
@@ -245,7 +251,7 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 ### Advanced
 
 - `P`: Print mouse position and pixel value under cursor to console
-- `M`: Print image similarity metrics to console
+- `M`: Print frame metrics to console
 - `F`: Save both frames and the on-screen content as PNG images
 - `I`: Toggle fast/high-quality resizing for input alignment
 - `T`: Toggle nearest-neighbor/bilinear video texture filtering
@@ -282,6 +288,8 @@ all inputs to be seekable, including videos currently hidden by `Tab`.
 - `Ctrl+Shift+1..0`: Switch directly to right video 1–10
 - `Ctrl+C` / `Cmd+C`: Copy the current timestamp of the left video to the clipboard
 - `Ctrl+V` / `Cmd+V`: Paste a timestamp from the clipboard and seek to that position
+- `Ctrl+M`: Start or cancel PixVQA analysis of buffered frames
+- `Alt+M`: Start or cancel a timed PixVQA capture
 - `Ctrl` + `+/-`: Time-shift right video by 10 frames
 - `Alt` + `+/-`: Time-shift right video by 100 frames
 

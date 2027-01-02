@@ -29,23 +29,25 @@ static unsigned get_content_light_level_or_zero(const AVFrame* frame) {
   return UNSET_PEAK_LUMINANCE;
 }
 
-VideoFilterer::VideoFilterer(const Side& side,
-                             const Demuxer* demuxer,
-                             const VideoDecoder* video_decoder,
-                             const ToneMapping tone_mapping_mode,
-                             const ToneMapAlgorithm tone_map_algorithm,
-                             const float boost_tone,
-                             const std::string& custom_video_filters,
-                             const std::string& custom_color_space,
-                             const std::string& custom_color_range,
-                             const std::string& custom_color_primaries,
-                             const std::string& custom_color_trc,
-                             const VideoFilterContext* video_filter_context,
-                             const bool disable_auto_filters,
-                             const bool native_hdr_presentation,
-                             const hdr_metadata::NativeColorTags* native_color_tags)
+VideoFilterer::VideoFilterer(
+    const Side& side,
+    const Demuxer* demuxer,
+    const VideoDecoder* video_decoder,
+    const ToneMapping tone_mapping_mode,
+    const ToneMapAlgorithm tone_map_algorithm,
+    const float boost_tone,
+    const std::string& custom_video_filters,
+    const std::string& custom_color_space,
+    const std::string& custom_color_range,
+    const std::string& custom_color_primaries,
+    const std::string& custom_color_trc,
+    const VideoFilterContext* video_filter_context,
+    const bool disable_auto_filters,
+    const bool native_hdr_presentation,
+    const hdr_metadata::NativeColorTags* native_color_tags)
     : SideAware(side),
       demuxer_(demuxer),
+      comparison_frame_rate_(demuxer->guess_frame_rate()),
       tone_mapping_mode_(tone_mapping_mode),
       tone_map_algorithm_(tone_map_algorithm),
       boost_tone_(boost_tone),
@@ -90,20 +92,16 @@ VideoFilterer::VideoFilterer(const Side& side,
     pre_filters.push_back(custom_pre_filters);
   }
 
+  const auto field_order = video_decoder->codec_context()->field_order;
+  const bool auto_deinterlace = !disable_auto_filters && field_order != AV_FIELD_PROGRESSIVE && field_order != AV_FIELD_UNKNOWN;
+
   if (!disable_auto_filters) {
-    // deinterlacing
-    const bool this_is_interlaced = video_decoder->codec_context()->field_order != AV_FIELD_PROGRESSIVE && video_decoder->codec_context()->field_order != AV_FIELD_UNKNOWN;
-
-    if (this_is_interlaced) {
+    if (auto_deinterlace) {
       pre_filters.push_back("bwdif");
+      comparison_frame_rate_ = av_mul_q(comparison_frame_rate_, AVRational{2, 1});
     }
 
-    double this_frame_rate_dbl = av_q2d(demuxer->guess_frame_rate());
     const AVRational max_other_frame_rate = video_filter_context->get_max_frame_rate_excluding(side);
-
-    if (this_is_interlaced) {
-      this_frame_rate_dbl *= 2.0;
-    }
 
     // stretch to display aspect ratio
     if (video_decoder->is_anamorphic(demuxer_)) {
@@ -115,12 +113,15 @@ VideoFilterer::VideoFilterer(const Side& side,
     }
 
     // harmonize the frame rate to the most frames per second
-    if (this_frame_rate_dbl < (av_q2d(max_other_frame_rate) * 0.9995)) {
+    if (av_q2d(comparison_frame_rate_) < (av_q2d(max_other_frame_rate) * 0.9995)) {
       // Round on the comparison timeline. Rounding absolute PTS before
       // subtracting the stream start can shift the cadence and lose a frame.
       // Keep this origin fixed across seeks and graph rebuilds.
       fps_origin_ticks_ = av_rescale_q(demuxer->video_start_time(), AV_R_MICROSECONDS, time_base_);
+
       // Keep fractional rates exact so the filter clock cannot accumulate drift.
+      comparison_frame_rate_ = max_other_frame_rate;
+      has_fps_filter_ = true;
       pre_filters.push_back(string_sprintf("fps=%d/%d", max_other_frame_rate.num, max_other_frame_rate.den));
     }
 
@@ -138,9 +139,9 @@ VideoFilterer::VideoFilterer(const Side& side,
   }
 
   dynamic_range_ = video_decoder->infer_dynamic_range(custom_color_trc);
+
   const bool is_hdr_trc = dynamic_range_ != DynamicRange::Standard;
-  const bool must_tonemap =
-      !native_hdr_presentation_ && (tone_mapping_mode == ToneMapping::FullRange || tone_mapping_mode == ToneMapping::Relative || (tone_mapping_mode == ToneMapping::Auto && is_hdr_trc));
+  const bool must_tonemap = !native_hdr_presentation_ && (tone_mapping_mode == ToneMapping::FullRange || tone_mapping_mode == ToneMapping::Relative || (tone_mapping_mode == ToneMapping::Auto && is_hdr_trc));
 
   // resolve initial peak luminance
   peak_luminance_nits_ = video_decoder->safe_peak_luminance_nits(dynamic_range_);
@@ -161,27 +162,34 @@ VideoFilterer::VideoFilterer(const Side& side,
 
   // Only insert setparams for missing metadata or explicit overrides.
   const bool native_wide_gamut = native_hdr_presentation_ && is_hdr_trc;
+
   if (native_hdr_presentation_ || !disable_auto_filters || must_tonemap || !custom_color_space.empty() || !custom_color_range.empty() || !custom_color_primaries.empty() || !custom_color_trc.empty()) {
     std::vector<std::string> notes, setparams_options;
 
     const auto default_colorspace = [&]() -> std::string { return native_color_tags ? av_color_space_name(native_color_tags_.matrix) : (native_wide_gamut ? "bt2020nc" : "bt709"); };
     const auto default_primaries = [&]() -> std::string { return native_color_tags ? av_color_primaries_name(native_color_tags_.primaries) : (native_wide_gamut ? "bt2020" : "bt709"); };
+
     const auto default_trc = [&]() -> std::string {
       if (native_color_tags) {
         return av_color_transfer_name(native_color_tags_.trc);
       }
+
       if (native_wide_gamut) {
         return dynamic_range_ == DynamicRange::HLG ? "arib-std-b67" : "smpte2084";
       }
+
       return "bt709";
     };
+
     const auto default_range = [&]() -> std::string {
       if (native_color_tags) {
         return av_color_range_name(native_color_tags_.range);
       }
+
       if (native_hdr_presentation_) {
         return video_decoder->color_range() == AVCOL_RANGE_JPEG ? "pc" : "tv";
       }
+
       return "tv";
     };
 
@@ -189,30 +197,38 @@ VideoFilterer::VideoFilterer(const Side& side,
       if (!native_hdr_presentation_ && custom_color_space.empty()) {
         notes.push_back("'Color space' (colorspace)");
       }
+
       setparams_options.push_back("colorspace=" + (custom_color_space.empty() ? default_colorspace() : custom_color_space));
     }
+
     if ((video_decoder->color_range() == AVCOL_RANGE_UNSPECIFIED) || !custom_color_range.empty()) {
       if (!native_hdr_presentation_ && custom_color_range.empty()) {
         notes.push_back("'Color range' (range)");
       }
+
       setparams_options.push_back("range=" + (custom_color_range.empty() ? default_range() : custom_color_range));
     }
+
     if (((native_hdr_presentation_ || must_tonemap) && video_decoder->color_primaries() == AVCOL_PRI_UNSPECIFIED) || !custom_color_primaries.empty()) {
       if (!native_hdr_presentation_ && custom_color_primaries.empty()) {
         notes.push_back("'Color primaries' (color_primaries)");
       }
+
       setparams_options.push_back("color_primaries=" + (custom_color_primaries.empty() ? default_primaries() : custom_color_primaries));
     }
+
     if (((native_hdr_presentation_ || must_tonemap) && video_decoder->color_trc() == AVCOL_TRC_UNSPECIFIED) || !custom_color_trc.empty()) {
       if (!native_hdr_presentation_ && custom_color_trc.empty()) {
         notes.push_back("'Transfer characteristics' (color_trc)");
       }
+
       setparams_options.push_back("color_trc=" + (custom_color_trc.empty() ? default_trc() : custom_color_trc));
     }
 
     if (!notes.empty()) {
       log_warning(string_sprintf("Metadata is missing for %s; assuming limited range Rec. 709. It is recommended to manually set the missing properties to their correct values.", string_join(notes, ", ").c_str()));
     }
+
     if (!setparams_options.empty()) {
       pre_filters.push_back(string_sprintf("setparams=%s", string_join(setparams_options, ":").c_str()));
     }
@@ -228,12 +244,14 @@ VideoFilterer::VideoFilterer(const Side& side,
     if (!have_zscale) {
       warnings.push_back("zscale filter missing in libavfilter build");
     }
+
     if (tone_map_algorithm != ToneMapAlgorithm::Clip && !have_tonemap) {
       warnings.push_back("tonemap filter missing in libavfilter build");
     }
 
     if (warnings.empty()) {
       const unsigned other_peak_luminance_nits = video_filter_context->get_max_peak_luminance_excluding(side);
+
       const ToneMapFilterPlan plan = build_hdr_tone_map_filters(tone_mapping_mode, tone_map_algorithm, boost_tone, peak_luminance_nits_, other_peak_luminance_nits, have_zscale, have_tonemap);
 
       if (plan.post_filters.empty() && tone_map_algorithm != ToneMapAlgorithm::Clip) {
@@ -241,6 +259,7 @@ VideoFilterer::VideoFilterer(const Side& side,
       } else {
         inject_auto_peak_nits_ = plan.inject_peak_nits;
         inject_auto_tonemap_peak_ = plan.inject_auto_tonemap_peak;
+
         for (const std::string& filter : plan.post_filters) {
           post_filters.push_back(filter);
         }
@@ -260,6 +279,12 @@ VideoFilterer::VideoFilterer(const Side& side,
   post_filter_description_ = string_join(post_filters, ",");
 
   init();
+
+  // Custom filters are fixed for the session. Inspect the configured graph
+  // once, before the filter thread can rebuild it for a crop or format change.
+  if (!custom_video_filters.empty()) {
+    unsupported_seek_filter_ = video_filterer_detail::unsupported_seek_filter(*filter_graph_, has_fps_filter_, auto_deinterlace);
+  }
 }
 
 VideoFilterer::~VideoFilterer() {
@@ -294,12 +319,22 @@ int VideoFilterer::init_filters() {
     ret = AVERROR(ENOMEM);
   } else {
     const int sample_aspect_ratio_den = FFMAX(sample_aspect_ratio_.den, 1);
+
     std::string args =
 #if (LIBAVFILTER_VERSION_INT < AV_VERSION_INT(10, 1, 100))
         string_sprintf("video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d", width_, height_, pixel_format_, time_base_.num, time_base_.den, sample_aspect_ratio_.num, sample_aspect_ratio_den);
 #else
-        string_sprintf("video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d:colorspace=%d:range=%d", width_, height_, pixel_format_, time_base_.num, time_base_.den, sample_aspect_ratio_.num, sample_aspect_ratio_den, color_space_,
-                       color_range_);
+        string_sprintf(
+            "video_size=%dx%d:pix_fmt=%d:time_base=%d/%d:pixel_aspect=%d/%d:colorspace=%d:range=%d",
+            width_,
+            height_,
+            pixel_format_,
+            time_base_.num,
+            time_base_.den,
+            sample_aspect_ratio_.num,
+            sample_aspect_ratio_den,
+            color_space_,
+            color_range_);
 #endif
 
 #if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
@@ -356,16 +391,19 @@ bool VideoFilterer::send(AVFrame* decoded_frame) {
       log_warning("With --hdr, JPEG images use the resolved color tags (sRGB by default). The embedded ICC profile is ignored. Colors may differ if the profile is not sRGB.");
       warned_still_icc_ = true;
     }
+
     bool must_reinit = false;
 
     if (width_ != decoded_frame->width) {
       width_ = decoded_frame->width;
       must_reinit = true;
     }
+
     if (height_ != decoded_frame->height) {
       height_ = decoded_frame->height;
       must_reinit = true;
     }
+
     if (pixel_format_ != decoded_frame->format) {
       if (decoded_frame->format == AV_PIX_FMT_NONE) {
         throw ffmpeg::Error{"Decoded frame with invalid pixel format received"};
@@ -374,20 +412,24 @@ bool VideoFilterer::send(AVFrame* decoded_frame) {
       pixel_format_ = static_cast<AVPixelFormat>(decoded_frame->format);
       must_reinit = true;
     }
+
     if (color_space_ != decoded_frame->colorspace) {
       color_space_ = static_cast<AVColorSpace>(decoded_frame->colorspace);
       must_reinit = true;
     }
+
     if (color_range_ != decoded_frame->color_range) {
       color_range_ = static_cast<AVColorRange>(decoded_frame->color_range);
       must_reinit = true;
     }
+
 #if LIBAVFILTER_VERSION_INT >= AV_VERSION_INT(12, 4, 102)
     if (chroma_location_ != decoded_frame->chroma_location) {
       chroma_location_ = decoded_frame->chroma_location;
       must_reinit = true;
     }
 #endif
+
     if (decoded_frame->sample_aspect_ratio.num > 0 && decoded_frame->sample_aspect_ratio.den > 0) {
       AVRational new_sar = decoded_frame->sample_aspect_ratio;
       av_reduce(&new_sar.num, &new_sar.den, new_sar.num, new_sar.den, MAX_AVRATIONAL_REDUCE);
@@ -424,12 +466,14 @@ bool VideoFilterer::send(AVFrame* decoded_frame) {
     // The right filter can be fed by the left decoder. Its own decoder
     // then has no end timestamp, and may also be flushing during a seek.
     next_input_pts_ = decoded_frame->pts - fps_origin_ticks_ + ffmpeg::frame_duration(decoded_frame);
+
     if (fps_origin_ticks_ != 0) {
       // Some demuxers end the last packet at the stream duration instead
       // of start + duration. Only correct that exact signature when the
       // missing ticks complete one nominal frame. Never use container EOF.
       if (fps_origin_ticks_ > 0 && next_input_pts_ + fps_origin_ticks_ == demuxer_->stream_duration_ticks()) {
         const AVRational rate = demuxer_->guess_frame_rate();
+
         if (rate.num > 0 && rate.den > 0 && ffmpeg::frame_duration(decoded_frame) + fps_origin_ticks_ == av_rescale_q(1, av_inv_q(rate), time_base_)) {
           next_input_pts_ = demuxer_->stream_duration_ticks();
         }
@@ -441,9 +485,13 @@ bool VideoFilterer::send(AVFrame* decoded_frame) {
       if (relative == nullptr) {
         throw ffmpeg::Error{"Cannot reference frame for frame rate conversion"};
       }
+
       relative->pts -= fps_origin_ticks_;
+
       const int ret = av_buffersrc_add_frame_flags(buffersrc_ctx_, relative, 0);
+
       av_frame_free(&relative);
+
       return ret >= 0;
     }
   }
@@ -455,25 +503,51 @@ void VideoFilterer::close_src() {
   av_buffersrc_close(buffersrc_ctx_, next_input_pts_, AV_BUFFERSRC_FLAG_PUSH);
 }
 
+AVRational VideoFilterer::output_frame_rate() const {
+  // The fps filter publishes its own rational clock. Unmodified graphs
+  // can leave this unset. Validate the estimate against the output PTS.
+  const auto filtered = av_buffersink_get_frame_rate(buffersink_ctx_);
+
+  return filtered.num > 0 && filtered.den > 0 ? filtered : demuxer_->guess_frame_rate();
+}
+
+int64_t VideoFilterer::seek_preroll_pts(int64_t target_pts) const {
+  if (!has_fps_filter_) {
+    return target_pts;
+  }
+
+  // The fps filter can round a keyframe forward. Start no later than the
+  // preceding output tick so both candidates are available at a midpoint.
+  const AVRational period = av_inv_q(comparison_frame_rate_);
+  const int64_t tick = av_rescale_q_rnd(target_pts, AV_R_MICROSECONDS, period, AV_ROUND_DOWN);
+
+  return av_rescale_q(tick, period, AV_R_MICROSECONDS);
+}
+
 bool VideoFilterer::receive(AVFrame* filtered_frame) {
   // Filters such as fps change the time base. Frame duration uses the same
   // units as the output PTS, while legacy packet duration uses the input clock.
   const AVRational output_time_base = av_buffersink_get_time_base(buffersink_ctx_);
+
   for (;;) {
     const int ret = av_buffersink_get_frame_flags(buffersink_ctx_, filtered_frame, 0);
     if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF) {
       return false;
     }
+
     ffmpeg::check(ret);
 
     filtered_frame->pts = av_rescale_q(filtered_frame->pts, output_time_base, AV_R_MICROSECONDS) - (fps_origin_ticks_ == 0 ? demuxer_->video_start_time() : 0);
+
     if (discard_through_pts_ == AV_NOPTS_VALUE) {
       break;
     }
+
     if (filtered_frame->pts > discard_through_pts_) {
       discard_through_pts_ = AV_NOPTS_VALUE;
       break;
     }
+
     av_frame_unref(filtered_frame);
   }
 
@@ -490,13 +564,15 @@ bool VideoFilterer::receive(AVFrame* filtered_frame) {
       filtered_frame->color_trc = AVCOL_TRC_BT709;
     }
   }
+
   if (native_hdr_presentation_ && filtered_frame->color_primaries == AVCOL_PRI_UNSPECIFIED) {
-    filtered_frame->color_primaries = native_color_tags_.primaries != AVCOL_PRI_UNSPECIFIED ? native_color_tags_.primaries :
-                                      (dynamic_range_ == DynamicRange::Standard ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020);
+    filtered_frame->color_primaries = native_color_tags_.primaries != AVCOL_PRI_UNSPECIFIED ? native_color_tags_.primaries : (dynamic_range_ == DynamicRange::Standard ? AVCOL_PRI_BT709 : AVCOL_PRI_BT2020);
   }
+
   if (native_hdr_presentation_ && filtered_frame->colorspace == AVCOL_SPC_UNSPECIFIED) {
     filtered_frame->colorspace = native_color_tags_.matrix;
   }
+
   if (native_hdr_presentation_ && filtered_frame->color_range == AVCOL_RANGE_UNSPECIFIED) {
     filtered_frame->color_range = native_color_tags_.range;
   }
@@ -552,12 +628,15 @@ void VideoFilterer::capture_crop_geometry() {
   geometry.height = buffersink_ctx_->inputs[0]->h;
   geometry.crop_space = video_filter_state::crop_space_from_configured_chain(buffersrc_ctx_, buffersink_ctx_, count, width_, height_);
   geometry.interactive_supported = video_filterer_detail::interactive_crop_supported_from_configured_chain(buffersrc_ctx_, buffersink_ctx_, count, crop_.enabled);
+
   std::lock_guard<std::mutex> lock(crop_mutex_);
+
   crop_geometry_ = geometry;
 }
 
 VideoFilterer::CropGeometry VideoFilterer::crop_geometry() const {
   std::lock_guard<std::mutex> lock(crop_mutex_);
+
   return crop_geometry_;
 }
 
@@ -573,9 +652,11 @@ bool VideoFilterer::set_crop_state(const CropState& state) {
   const CropState next = video_filter_state::copied_crop_state(state);
 
   std::lock_guard<std::mutex> lock(crop_mutex_);
+
   if (video_filter_state::crop_states_equal(pending_crop_, next)) {
     return false;
   }
+
   pending_crop_ = next;
 
   mark_filter_changed();
@@ -584,6 +665,7 @@ bool VideoFilterer::set_crop_state(const CropState& state) {
 
 CropState VideoFilterer::crop_state() const {
   std::lock_guard<std::mutex> lock(crop_mutex_);
+
   return pending_crop_;
 }
 
@@ -594,10 +676,12 @@ bool VideoFilterer::consume_filter_change() {
   }
 
   CropState snapshot;
+
   {
     std::lock_guard<std::mutex> lock(crop_mutex_);
     snapshot = pending_crop_;
   }
+
   crop_ = snapshot;
 
   return true;

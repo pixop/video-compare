@@ -37,6 +37,7 @@ const char* keyframe_navigation_message(const KeyframeNavigationStatus status) {
 void KeyframeNavigation::reset_session() {
   reset_keyframe_navigation_cursor(cursor_);
   sync_pending_ = false;
+
   pending_steps_.clear();
 }
 
@@ -44,8 +45,10 @@ void KeyframeNavigation::enqueue_steps(const int delta) {
   if (delta == 0) {
     return;
   }
+
   const int direction = delta > 0 ? 1 : -1;
   const int steps = std::abs(delta);
+
   for (int i = 0; i < steps && pending_steps_.size() < kMaxPendingSteps; ++i) {
     pending_steps_.push_back(direction);
   }
@@ -56,9 +59,12 @@ KeyframeNavigationBegin KeyframeNavigation::begin_frame(const int keyframe_navig
 
   if (keyframe_navigation_delta != 0) {
     const size_t pending_before = pending_steps_.size();
+
     enqueue_steps(keyframe_navigation_delta);
+
     const size_t enqueued = pending_steps_.size() - pending_before;
     const int requested = std::abs(keyframe_navigation_delta);
+
     if (enqueued < static_cast<size_t>(requested)) {
       result.queue_overflow = requested - static_cast<int>(enqueued);
     }
@@ -80,15 +86,16 @@ KeyframeNavigationBegin KeyframeNavigation::begin_frame(const int keyframe_navig
   return result;
 }
 
-KeyframeNavigationResolve KeyframeNavigation::resolve_step(const int step_direction,
-                                                           Demuxer& left_demuxer,
-                                                           Demuxer& right_demuxer,
-                                                           const playback_seek::SeekRequest& seek_request,
-                                                           const size_t active_right_index,
-                                                           const float displayed_left_demuxer_seconds,
-                                                           const bool displayed_left_valid,
-                                                           const float displayed_right_demuxer_seconds,
-                                                           const bool displayed_right_valid) {
+KeyframeNavigationResolve KeyframeNavigation::resolve_step(
+    const int step_direction,
+    Demuxer& left_demuxer,
+    Demuxer& right_demuxer,
+    const playback_seek::SeekRequest& seek_request,
+    const size_t active_right_index,
+    const float displayed_left_demuxer_seconds,
+    const bool displayed_left_valid,
+    const float displayed_right_demuxer_seconds,
+    const bool displayed_right_valid) {
   KeyframeNavigationResolve resolved;
 
   if (step_direction == 0) {
@@ -98,11 +105,12 @@ KeyframeNavigationResolve KeyframeNavigation::resolve_step(const int step_direct
   if (!left_demuxer.keyframe_navigation_seekable() || !right_demuxer.keyframe_navigation_seekable()) {
     pending_steps_.clear();
     resolved.status = KeyframeNavigationStatus::Unavailable;
+
     return resolved;
   }
 
-  const float reference_comparison_timeline = keyframe_navigation_reference_comparison_timeline(cursor_, active_right_index, seek_request, displayed_left_demuxer_seconds, displayed_left_valid, displayed_right_demuxer_seconds,
-                                                                                                displayed_right_valid, seek_request.shortest_duration);
+  const float reference_comparison_timeline = keyframe_navigation_reference_comparison_timeline(
+      cursor_, active_right_index, seek_request, displayed_left_demuxer_seconds, displayed_left_valid, displayed_right_demuxer_seconds, displayed_right_valid, seek_request.shortest_duration);
 
   const bool left_indexed = left_demuxer.index_navigation_supported();
   const bool right_indexed = right_demuxer.index_navigation_supported();
@@ -110,12 +118,14 @@ KeyframeNavigationResolve KeyframeNavigation::resolve_step(const int step_direct
   if (!left_indexed && !right_indexed) {
     pending_steps_.clear();
     resolved.status = KeyframeNavigationStatus::Unavailable;
+
     return resolved;
   }
 
   if (!keyframe_navigation_seek_plan_supported(seek_request, active_right_index)) {
     pending_steps_.clear();
     resolved.status = KeyframeNavigationStatus::Unavailable;
+
     return resolved;
   }
 
@@ -126,6 +136,7 @@ KeyframeNavigationResolve KeyframeNavigation::resolve_step(const int step_direct
 
   const AdjacentKeyframe left_adjacent = left_indexed ? left_demuxer.adjacent_keyframe(step_direction, left_adjacent_reference) : AdjacentKeyframe{};
   AdjacentKeyframe right_adjacent;
+
   if (right_indexed && right_reference.query_adjacent) {
     const float right_adjacent_reference = union_right_adjacent_reference_demuxer_seconds(seek_request, active_right_index, reference_comparison_timeline, step_direction, right_reference.demuxer_seconds, seek_request.shortest_duration);
     right_adjacent = right_demuxer.adjacent_keyframe(step_direction, right_adjacent_reference);
@@ -139,6 +150,7 @@ KeyframeNavigationResolve KeyframeNavigation::resolve_step(const int step_direct
   if (!selection.found) {
     pending_steps_.clear();
     resolved.status = selection.at_boundary ? KeyframeNavigationStatus::AtBoundary : KeyframeNavigationStatus::Unavailable;
+
     return resolved;
   }
 
@@ -146,6 +158,7 @@ KeyframeNavigationResolve KeyframeNavigation::resolve_step(const int step_direct
   if (!solved.ok) {
     pending_steps_.clear();
     resolved.status = KeyframeNavigationStatus::SeekSolveFailed;
+
     return resolved;
   }
 
@@ -154,15 +167,12 @@ KeyframeNavigationResolve KeyframeNavigation::resolve_step(const int step_direct
   resolved.target_demuxer_position = selection.candidate.owner_demuxer_position;
   resolved.comparison_timeline_position = selection.candidate.comparison_timeline_position;
   resolved.candidate_owner = selection.candidate.owner;
+
   return resolved;
 }
 
-KeyframeNavigationStatus KeyframeNavigation::verify_landing_from_frames(const KeyframeNavigationResolve& resolve,
-                                                                        const size_t active_right_index,
-                                                                        const AVFrame* left_frame,
-                                                                        const Demuxer& left_demuxer,
-                                                                        const AVFrame* right_frame,
-                                                                        const Demuxer& right_demuxer) {
+KeyframeNavigationStatus
+KeyframeNavigation::verify_landing_from_frames(const KeyframeNavigationResolve& resolve, const size_t active_right_index, const AVFrame* left_frame, const Demuxer& left_demuxer, const AVFrame* right_frame, const Demuxer& right_demuxer) {
   const bool owner_left = resolve.candidate_owner == SideType::Left;
   float landed_demuxer = 0.0F;
   bool landed_valid = false;
@@ -182,17 +192,23 @@ KeyframeNavigationStatus KeyframeNavigation::verify_landing_from_frames(const Ke
 
 KeyframeNavigationStatus KeyframeNavigation::verify_landing(const size_t active_right_index, const float landed_demuxer_seconds, const bool landed_valid, const float target_demuxer_position, const float comparison_timeline_position) {
   (void)active_right_index;
+
   constexpr float kKeyframeLandingTol = 0.002F;
+
   const bool keyframe_landing_ok = landed_valid && std::fabs(landed_demuxer_seconds - target_demuxer_position) <= kKeyframeLandingTol;
+
   if (keyframe_landing_ok) {
     commit_keyframe_navigation_cursor(cursor_, active_right_index, comparison_timeline_position);
     sync_pending_ = true;
+
     return KeyframeNavigationStatus::None;
   }
 
   reset_keyframe_navigation_cursor(cursor_);
   sync_pending_ = false;
+
   pending_steps_.clear();
+
   return KeyframeNavigationStatus::LandingFailed;
 }
 

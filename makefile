@@ -1,4 +1,5 @@
-CXXFLAGS = -g3 $(OPTFLAGS) -std=c++14 -D__STDC_CONSTANT_MACROS \
+DEBUG_FLAGS ?= -g3
+CXXFLAGS = $(DEBUG_FLAGS) $(OPTFLAGS) -std=c++14 -D__STDC_CONSTANT_MACROS \
 		   -Wall -Wextra -Wno-deprecated -Wno-deprecated-declarations \
 		   -Wdisabled-optimization -Wctor-dtor-privacy \
 		   -Woverloaded-virtual -Wno-unused -Wno-missing-field-initializers
@@ -9,11 +10,16 @@ EXE =
 ifneq ($(filter MINGW%,$(shell uname)),)
   EXE = .exe
   ifeq ($(MSYSTEM),UCRT64)
-    # MSYS2 UCRT64 toolchain packages (CI integration). Headers/libs are on the
-    # default g++ search path; do not pull the Gyan/MinGW download layout.
     CXX = g++
     LDLIBS = -pthread
   else
+    CXX = x86_64-w64-mingw32-g++
+    USE_PINNED_WINDOWS_DEPS ?= 1
+  endif
+
+  # UCRT64 normally uses MSYS2 packages. Release builds opt into the
+  # downloaded Gyan/SDL headers and import libraries with the same compiler.
+  ifeq ($(USE_PINNED_WINDOWS_DEPS),1)
     include windows_deps.mk
     FFMPEG_VERSION = $(GYAN_FFMPEG_VERSION)-$(GYAN_FFMPEG_VARIANT)
 
@@ -21,7 +27,6 @@ ifneq ($(filter MINGW%,$(shell uname)),)
     SDL3_PATH = SDL3-devel-$(SDL3_VERSION)-mingw/SDL3-$(SDL3_VERSION)/x86_64-w64-mingw32
     SDL3_TTF_PATH = SDL3_ttf-devel-$(SDL3_TTF_VERSION)-mingw/SDL3_ttf-$(SDL3_TTF_VERSION)/x86_64-w64-mingw32
 
-    CXX = x86_64-w64-mingw32-g++
     CXXFLAGS += -I$(FFMPEG_PATH)/include/ \
                 -I$(SDL3_PATH)/include/ \
                 -I$(SDL3_TTF_PATH)/include/
@@ -74,13 +79,13 @@ endif
 USE_PKG_CONFIG ?= 0
 
 ifeq ($(USE_PKG_CONFIG),1)
-  SDL3_CFLAGS := $(shell pkg-config --cflags sdl3 sdl3-ttf 2>/dev/null)
-  SDL3_LIBS := $(shell pkg-config --libs sdl3 sdl3-ttf 2>/dev/null)
-  ifeq ($(SDL3_LIBS),)
-    $(error SDL3 pkg-config modules sdl3 and sdl3-ttf are required; set SDL3_PREFIX or install SDL3 development packages)
+  modules := libavformat libavcodec libavfilter libavutil libswscale libswresample sdl3 sdl3-ttf
+  module_libs := $(shell pkg-config --libs $(modules))
+  ifeq ($(module_libs),)
+    $(error FFmpeg, SDL3 and SDL3_ttf development packages are required; check PKG_CONFIG_PATH)
   endif
-  CXXFLAGS += $(SDL3_CFLAGS)
-  LDLIBS += $(shell pkg-config --libs libavformat libavcodec libavfilter libavutil libswscale libswresample) $(SDL3_LIBS)
+  CXXFLAGS := $(shell pkg-config --cflags $(modules)) $(CXXFLAGS)
+  LDLIBS := $(module_libs) $(LDLIBS)
 else
   LDLIBS += -lavformat -lavcodec -lavfilter -lavutil -lswscale -lswresample -lSDL3_ttf -lSDL3
 endif
@@ -97,8 +102,8 @@ $(target): $(obj)
 
 -include $(dep)
 
-%.d: %.cpp
-	@$(CXX) $(CXXFLAGS) $< -MM -MT $(@:.d=.o) >$@
+%.o: %.cpp
+	$(COMPILE.cpp) -MMD -MP -o $@ $<
 
 include tests/tests.mk
 

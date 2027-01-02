@@ -25,6 +25,7 @@ static void expect_true(const char* label, const bool got) {
     failures++;
     return;
   }
+
   std::printf("PASS %s\n", label);
 }
 
@@ -34,6 +35,7 @@ static void expect_int(const char* label, const int got, const int expected) {
     failures++;
     return;
   }
+
   std::printf("PASS %s -> %d\n", label, got);
 }
 
@@ -43,6 +45,7 @@ static void expect_chord(const char* label, const WindowSizeChord got, const Win
     failures++;
     return;
   }
+
   std::printf("PASS %s\n", label);
 }
 
@@ -56,11 +59,13 @@ struct ContentRect {
 
 static ContentRect content_window_for_aspect(const int window_w, const int window_h, const float content_aspect, const bool stretch) {
   ContentRect content{0, 0, window_w, window_h};
+
   if (stretch) {
     return content;
   }
 
   const float window_aspect = static_cast<float>(window_w) / static_cast<float>(window_h);
+
   if (window_aspect > content_aspect) {
     content.h = window_h;
     content.w = std::max(1, static_cast<int>(std::lround(static_cast<float>(content.h) * content_aspect)));
@@ -70,6 +75,7 @@ static ContentRect content_window_for_aspect(const int window_w, const int windo
     content.h = std::max(1, static_cast<int>(std::lround(static_cast<float>(content.w) / content_aspect)));
     content.y = (window_h - content.h) / 2;
   }
+
   return content;
 }
 
@@ -82,12 +88,15 @@ static FitWindowInput make_input(const float content_w, const float content_h, c
   input.content_w = content_w;
   input.content_h = content_h;
   input.zoom_factor = zoom;
+
   input.drawable_to_window_width_factor = drawable_x;
   input.drawable_to_window_height_factor = drawable_y;
+
   input.max_window_w = max_w;
   input.max_window_h = max_h;
   input.min_window_w = kMinW;
   input.min_window_h = kMinH;
+
   return input;
 }
 
@@ -101,17 +110,20 @@ static void expect_size(const char* label, const FitWindowResult& got, const int
     failures++;
     return;
   }
+
   std::printf("PASS %s -> %dx%d\n", label, got.width, got.height);
 }
 
 static void expect_aspect_close(const char* label, const FitWindowResult& got, const float src_w, const float src_h) {
   const float src_aspect = src_w / src_h;
   const float dst_aspect = static_cast<float>(got.width) / static_cast<float>(got.height);
+
   if (std::fabs(src_aspect - dst_aspect) > 0.002F) {
     std::fprintf(stderr, "FAIL %s: aspect %.5f vs source %.5f\n", label, dst_aspect, src_aspect);
     failures++;
     return;
   }
+
   std::printf("PASS %s aspect %.5f\n", label, dst_aspect);
 }
 
@@ -126,6 +138,7 @@ static void test_zoom_one_is_size_noop_then_normalize() {
   const FitWindowResult split = fit_stretch(kUhdW, kUhdH, 1.0F);
   const FitWindowResult hstack = fit_stretch(kUhdW * 2.0F, kUhdH, 1.0F);
   const FitWindowResult vstack = fit_stretch(kUhdW, kUhdH * 2.0F, 1.0F);
+
   expect_size("split 1.0x size no-op", split, 3840, 2160, false);
   expect_size("hstack 1.0x size no-op", hstack, 7680, 2160, false);
   expect_size("vstack 1.0x size no-op", vstack, 3840, 4320, false);
@@ -135,8 +148,10 @@ static void test_zoom_one_is_size_noop_then_normalize() {
   expect_true("pan does not change the fitted size", again.width == hstack.width && again.height == hstack.height);
 
   expect_true("zoom normalizes to 1", window_fit::zoom_factor_after_fit() == 1.0F);
+
   const auto pan = window_fit::pan_after_fit();
   expect_true("pan recenters to the origin", pan.move_x == 0.0F && pan.move_y == 0.0F);
+
   const auto center = zoom_transform::zoom_global_center_from_move_offset({pan.move_x, pan.move_y}, kUhdW, kUhdH);
   expect_true("recenter matches zoom global center", std::fabs(center.x - pan.center_x) < 1.0e-6F && std::fabs(center.y - pan.center_y) < 1.0e-6F);
 }
@@ -155,6 +170,7 @@ static void test_display_cap_preserves_aspect_and_zoom_one() {
   expect_true("capped size is smaller than the uncapped zoom", capped.width < 3840 && capped.height < 2160);
   expect_aspect_close("capped split keeps 16:9", capped, 16.0F, 9.0F);
   expect_int("capped width uses the limiting axis", capped.width, 3000);
+
   // 2160 * (3000/3840) is 1687.5. Fast-math may land on either side of the tie.
   expect_true("capped height stays on the 16:9 line", capped.height == 1687 || capped.height == 1688);
 
@@ -188,21 +204,25 @@ static void test_letterboxed_aspect_modes() {
   const ContentRect letter = content_window_for_aspect(1440, 1080, 16.0F / 9.0F, false);
   expect_int("16:9 letter content width", letter.w, 1440);
   expect_int("16:9 letter content height", letter.h, 810);
+
   const FitWindowResult letter_half = window_fit::compute_fit_window_size(make_input(static_cast<float>(letter.w), static_cast<float>(letter.h), 0.5F, 1.0F, 1.0F, 100000, 100000));
   expect_size("letterboxed 16:9 at 0.5x wraps the video", letter_half, 720, 405, false);
 
   // HStack / VStack apply the layout multiplier before fitting the viewport.
   const int hstack_window_w = static_cast<int>(kUhdW * 2.0F);
   const int hstack_window_h = static_cast<int>(kUhdH);
+
   const ContentRect hstack_43 = content_window_for_aspect(hstack_window_w, hstack_window_h, layout_aspect(4.0F / 3.0F, 2, 1), false);
   expect_int("hstack 4:3 content width", hstack_43.w, 5760);
   expect_int("hstack 4:3 content height", hstack_43.h, 2160);
+
   const FitWindowResult hstack_fit = window_fit::compute_fit_window_size(make_input(static_cast<float>(hstack_43.w), static_cast<float>(hstack_43.h), 0.5F, 1.0F, 1.0F, 100000, 100000));
   expect_size("hstack 4:3 at 0.5x", hstack_fit, 2880, 1080, false);
 
   const ContentRect vstack_43 = content_window_for_aspect(static_cast<int>(kUhdW), static_cast<int>(kUhdH * 2.0F), layout_aspect(4.0F / 3.0F, 1, 2), false);
   expect_int("vstack 4:3 content width", vstack_43.w, 2880);
   expect_int("vstack 4:3 content height", vstack_43.h, 4320);
+
   const FitWindowResult vstack_fit = window_fit::compute_fit_window_size(make_input(static_cast<float>(vstack_43.w), static_cast<float>(vstack_43.h), 0.5F, 1.0F, 1.0F, 100000, 100000));
   expect_size("vstack 4:3 at 0.5x", vstack_fit, 1440, 2160, false);
 
@@ -219,6 +239,7 @@ static void test_high_dpi_uses_logical_window_coordinates() {
   const float content_h = 1080.0F;
   const float zoom = 0.5F;
   const float dpi = 2.0F;
+
   const FitWindowResult fitted = fit_stretch(content_w, content_h, zoom, dpi, dpi);
   expect_size("high-DPI hstack 0.5x stays in logical pixels", fitted, 1920, 540, false);
 
@@ -226,6 +247,7 @@ static void test_high_dpi_uses_logical_window_coordinates() {
   const float physical_before_h = content_h * dpi * zoom;
   const float physical_after_w = static_cast<float>(fitted.width) * dpi * window_fit::zoom_factor_after_fit();
   const float physical_after_h = static_cast<float>(fitted.height) * dpi * window_fit::zoom_factor_after_fit();
+
   expect_true("high-DPI physical width is unchanged", std::fabs(physical_before_w - physical_after_w) < 0.5F);
   expect_true("high-DPI physical height is unchanged", std::fabs(physical_before_h - physical_after_h) < 0.5F);
   expect_true("result is not the video-pixel layout", !(fitted.width == 3840 && fitted.height == 1080));
@@ -233,8 +255,10 @@ static void test_high_dpi_uses_logical_window_coordinates() {
   // Non-uniform drawable scale still cancels back to content * zoom.
   const FitWindowResult nonuniform = fit_stretch(1000.0F, 500.0F, 0.5F, 2.0F, 3.0F);
   expect_size("non-uniform DPI cancels to logical content * zoom", nonuniform, 500, 250, false);
+
   const float nu_before_w = 1000.0F * 2.0F * 0.5F;
   const float nu_before_h = 500.0F * 3.0F * 0.5F;
+
   expect_true("non-uniform physical width is unchanged", std::fabs(nu_before_w - static_cast<float>(nonuniform.width) * 2.0F) < 0.5F);
   expect_true("non-uniform physical height is unchanged", std::fabs(nu_before_h - static_cast<float>(nonuniform.height) * 3.0F) < 0.5F);
 }
@@ -244,6 +268,7 @@ static void test_usable_bounds_match_startup_allowance() {
   expect_int("usable width subtracts the frame border", limits.max_w, 1920 - window_fit::kFrameBorderWidth);
   expect_int("usable height subtracts the title border", limits.max_h, 1080 - window_fit::kFrameBorderHeight);
   expect_int("frame border width matches -W", window_fit::kFrameBorderWidth, 10);
+
 #ifdef __linux__
   expect_int("linux title border matches -W", window_fit::kFrameBorderHeight, 40);
 #else
@@ -261,6 +286,7 @@ static void expect_inside_usable_display(const char* label, const window_fit::Wi
     failures++;
     return;
   }
+
   std::printf("PASS %s\n", label);
 }
 
@@ -270,11 +296,13 @@ static void test_centers_fitted_window_on_usable_display() {
   const window_fit::DisplayBounds primary{0, 0, 1920, 1080};
   const auto primary_pos = window_fit::centered_window_position(primary, 800, 450, kMinW, kMinH);
   expect_int("primary display centered x", primary_pos.x, 560);
+
 #ifdef __linux__
   expect_int("primary display centered y", primary_pos.y, 301);
 #else
   expect_int("primary display centered y", primary_pos.y, 325);
 #endif
+
   expect_inside_usable_display("primary fitted window is fully on screen", primary_pos, primary, 800, 450);
 
   // A display that does not start at the desktop origin. The old off-screen
@@ -282,22 +310,26 @@ static void test_centers_fitted_window_on_usable_display() {
   const window_fit::DisplayBounds secondary{1920, 100, 2560, 1440};
   const auto secondary_pos = window_fit::centered_window_position(secondary, 1280, 720, kMinW, kMinH);
   expect_int("secondary display centered x", secondary_pos.x, 2560);
+
 #ifdef __linux__
   expect_int("secondary display centered y", secondary_pos.y, 446);
 #else
   expect_int("secondary display centered y", secondary_pos.y, 470);
 #endif
+
   expect_inside_usable_display("secondary fitted window is fully on screen", secondary_pos, secondary, 1280, 720);
 
   // Oversized window brought back: 3840x2160 desktop, fitted 1920x1080 view.
   const window_fit::DisplayBounds desktop{0, 0, 3840, 2160};
   const auto brought_back = window_fit::centered_window_position(desktop, 1920, 1080, kMinW, kMinH);
   expect_int("oversized window recenters x", brought_back.x, 960);
+
 #ifdef __linux__
   expect_int("oversized window recenters y", brought_back.y, 526);
 #else
   expect_int("oversized window recenters y", brought_back.y, 550);
 #endif
+
   expect_inside_usable_display("oversized window is brought fully on screen", brought_back, desktop, 1920, 1080);
 
   // Odd remainder truncates the same way as the startup integer division.
@@ -311,6 +343,7 @@ static void test_existing_window_size_chords_and_fullscreen() {
   expect_chord("Shift+W restores saved", window_fit::window_size_chord(false, true, false, false), WindowSizeChord::RestoreSaved);
   expect_chord("Ctrl+W restores startup", window_fit::window_size_chord(true, false, false, false), WindowSizeChord::RestoreStartup);
   expect_chord("Ctrl+Shift+W saves", window_fit::window_size_chord(true, true, false, false), WindowSizeChord::SaveCurrent);
+
   expect_chord("Alt+W does not fit", window_fit::window_size_chord(false, false, true, false), WindowSizeChord::None);
   expect_chord("Cmd/GUI+W does not fit", window_fit::window_size_chord(false, false, false, true), WindowSizeChord::None);
   expect_chord("Alt+Shift+W is not a window-size binding", window_fit::window_size_chord(false, true, true, false), WindowSizeChord::None);
@@ -322,6 +355,7 @@ static void test_existing_window_size_chords_and_fullscreen() {
     state.borderless = borderless;
     state.maximized = maximized;
     state.fullscreen_like = fullscreen_like;
+
     return window_fit::fit_surface_action(state);
   };
 
@@ -340,6 +374,7 @@ int main() {
   test_zoom_above_one();
   test_display_cap_preserves_aspect_and_zoom_one();
   test_letterboxed_aspect_modes();
+
   test_high_dpi_uses_logical_window_coordinates();
   test_usable_bounds_match_startup_allowance();
   test_centers_fitted_window_on_usable_display();
@@ -351,5 +386,6 @@ int main() {
   }
 
   std::printf("All window fit tests passed\n");
+
   return EXIT_SUCCESS;
 }

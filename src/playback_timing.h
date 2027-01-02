@@ -16,7 +16,9 @@ inline uint64_t pts_distance(int64_t first, int64_t second) {
 
 inline bool is_behind(int64_t frame1_pts, int64_t frame2_pts, int64_t delta_pts) {
   constexpr int64_t margin_us = 10;
+
   const int64_t tolerance = std::max(delta_pts, sync_floor_us + margin_us) - margin_us;
+
   return frame1_pts < frame2_pts && pts_distance(frame1_pts, frame2_pts) > static_cast<uint64_t>(tolerance);
 }
 
@@ -28,6 +30,7 @@ inline int64_t comparison_tick_us(int64_t source_tick_us, AVRational multiplier)
 inline bool within_half_frame(int64_t reference_pts, int64_t pts, int64_t duration, int64_t tick_us = 0, int64_t reference_tick_us = 0) {
   // Each PTS can round by half a tick in opposite directions.
   const int64_t rounding_us = std::max<int64_t>(1, std::min<int64_t>(tick_us / 2, 500) + std::min<int64_t>(reference_tick_us / 2, 500));
+
   return pts_distance(reference_pts, pts) <= static_cast<uint64_t>(std::max(sync_floor_us, duration / 2 + rounding_us));
 }
 
@@ -53,6 +56,7 @@ inline int64_t calculate_dynamic_time_shift(const AVRational& multiplier, const 
   if (multiplier.num == multiplier.den) {
     return 0;
   }
+
   // Calculate the time shift as the difference between original and scaled PTS
   const int64_t time_shift =
       inverse ? (original_pts - av_rescale_q(original_pts, AVRational{multiplier.den, multiplier.num}, AVRational{1, 1})) : (av_rescale_q(original_pts, AVRational{multiplier.num, multiplier.den}, AVRational{1, 1}) - original_pts);

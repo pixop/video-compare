@@ -1,11 +1,11 @@
 #pragma once
 
-#include "conversion_geometry.h"
-#include "hdr_color.h"
-#include "hdr_scope_options.h"
 #include <array>
 #include <cstdint>
 #include <vector>
+#include "conversion_geometry.h"
+#include "hdr_color.h"
+#include "hdr_scope_options.h"
 
 extern "C" {
 #include <libavutil/frame.h>
@@ -56,11 +56,20 @@ struct AxisTick {
 
 // Endpoints and the most useful reference levels get first choice of label space.
 constexpr std::array<AxisTick, 9> kAxisTicks{{
-    {0.0F, "0"}, {100.0F, "100"}, {203.0F, "203"}, {1000.0F, "1,000"}, {10.0F, "10"},
-    {1.0F, "1"}, {0.1F, "0.1"}, {400.0F, "400"}, {4000.0F, "4,000"},
+    {0.0F, "0"},
+    {100.0F, "100"},
+    {203.0F, "203"},
+    {1000.0F, "1,000"},
+    {10.0F, "10"},
+    {1.0F, "1"},
+    {0.1F, "0.1"},
+    {400.0F, "400"},
+    {4000.0F, "4,000"},
 }};
 
-inline bool reference_tick(float nits) { return nits == 100.0F || nits == 203.0F || nits == 1000.0F; }
+inline bool reference_tick(float nits) {
+  return nits == 100.0F || nits == 203.0F || nits == 1000.0F;
+}
 
 struct PanePlotParams {
   int plot_x{0};
@@ -69,8 +78,20 @@ struct PanePlotParams {
   int plot_h{0};
 };
 
-void raster_waveform_pane(const AVFrame& frame, const WaveformHorizon& horizon, ConversionFit fit, int content_w, int content_h, int pane_width, int pane_height, AVColorTransferCharacteristic trc,
-                          std::vector<uint8_t>& rgb, PanePlotParams& params_out, PaneStats& stats_out, hdr_color::ReferenceLevels levels = {}, const hdr_scope::WaveformOptions& options = {});
+void raster_waveform_pane(
+    const AVFrame& frame,
+    const WaveformHorizon& horizon,
+    ConversionFit fit,
+    int content_w,
+    int content_h,
+    int pane_width,
+    int pane_height,
+    AVColorTransferCharacteristic trc,
+    std::vector<uint8_t>& rgb,
+    PanePlotParams& params_out,
+    PaneStats& stats_out,
+    hdr_color::ReferenceLevels levels = {},
+    const hdr_scope::WaveformOptions& options = {});
 
 // PQ-spaced plot row with exact fallback at bucket boundaries.
 int pq_spaced_plot_row_lookup(float nits, int plot_y, int plot_h, int max_nits = hdr_scope::kMaxNits);
@@ -89,9 +110,25 @@ struct HstackLayout {
 
 HstackLayout hstack_layout(int pane_width, int pane_height);
 
-bool build_hstack_waveform_bitmap(const AVFrame& left, const AVFrame& right, ConversionFit fit, int left_content_w, int left_content_h, int right_content_w, int right_content_h, int roi_x, int roi_y,
-                                  int roi_w, int roi_h, int pane_width, int pane_height, std::vector<uint8_t>& rgb, HstackLayout& layout_out, std::array<PaneStats, 2>& stats_out, hdr_color::ReferencePair levels = {},
-                                  const hdr_scope::WaveformOptions& options = {});
+bool build_hstack_waveform_bitmap(
+    const AVFrame& left,
+    const AVFrame& right,
+    ConversionFit fit,
+    int left_content_w,
+    int left_content_h,
+    int right_content_w,
+    int right_content_h,
+    int roi_x,
+    int roi_y,
+    int roi_w,
+    int roi_h,
+    int pane_width,
+    int pane_height,
+    std::vector<uint8_t>& rgb,
+    HstackLayout& layout_out,
+    std::array<PaneStats, 2>& stats_out,
+    hdr_color::ReferencePair levels = {},
+    const hdr_scope::WaveformOptions& options = {});
 
 // Exposed for unit tests (PQ-spaced Y from nits).
 int nits_to_pq_spaced_plot_y(float nits, const PanePlotParams& pane);

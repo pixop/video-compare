@@ -13,6 +13,7 @@ static void expect_i(const char* label, const int got, const int expected) {
     failures++;
     return;
   }
+
   std::printf("PASS %s -> %d\n", label, got);
 }
 
@@ -22,6 +23,7 @@ static void expect_bool(const char* label, const bool got, const bool expected) 
     failures++;
     return;
   }
+
   std::printf("PASS %s -> %s\n", label, got ? "true" : "false");
 }
 
@@ -31,16 +33,19 @@ static void expect_near(const char* label, const float got, const float expected
     failures++;
     return;
   }
+
   std::printf("PASS %s -> %.8g\n", label, static_cast<double>(got));
 }
 
 static void expect_ping_pong(const char* label, const int offset, const int last, const bool forward, const int expected_offset, const bool expected_forward) {
   const playback_navigation::PingPongStep step = playback_navigation::next_ping_pong_step(offset, last, forward);
+
   if (step.offset != expected_offset || step.forward != expected_forward) {
     std::fprintf(stderr, "FAIL %s: expected offset=%d forward=%d, got offset=%d forward=%d\n", label, expected_offset, static_cast<int>(expected_forward), step.offset, static_cast<int>(step.forward));
     failures++;
     return;
   }
+
   std::printf("PASS %s -> offset=%d forward=%s\n", label, step.offset, step.forward ? "true" : "false");
 }
 
@@ -88,5 +93,6 @@ int main() {
   }
 
   std::printf("All playback navigation tests passed\n");
+
   return EXIT_SUCCESS;
 }
