@@ -441,9 +441,14 @@ These are the selections in the matching PixVQA release.
 With `--hdr` the comparison frames remain in the original transfer even
 when playback uses an SDR preview. Specify `--hdr-output sdr` to force
 that preview. The response to **M** is independent of preview exposure,
-HUD, magnification and subtraction. For mixed SDR/HDR material select
-`--metrics builtin` for PQ-luminance comparison. **Shift+M** and
-**Ctrl+Shift+M** still cycle display modes.
+HUD, magnification and subtraction. **Shift+M** and **Ctrl+Shift+M** still
+cycle display modes.
+
+Use `--hdr --metrics builtin` for PQ-luminance comparisons of mixed SDR/HDR
+pairs, BT.2020 SDR, Display P3 or linear-light inputs. The player preserves
+the source tags for PixVQA. The FIPC/3.5 worker reports unsupported SDR
+primaries or transfers as unavailable for the affected scores. To keep PSNR
+and SSIM alongside the worker scores, use `--metrics builtin,auto`.
 
 ### How HLG is handled
 

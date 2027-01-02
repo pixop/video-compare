@@ -549,7 +549,7 @@ void check_sdr_grid(const AVColorTransferCharacteristic trc, const AVColorPrimar
 
 void test_sdr_derived_probes() {
   // Bin pairs independently calculated with D65 RGB→XYZ matrices from the H.273
-  // primaries, the BT.1886/sRGB/2.8 curves, ST 2084, and BT.2100 Table 6.
+  // primaries, the source transfer, ST 2084, and BT.2100 Table 6.
   struct Probe {
     AVColorTransferCharacteristic trc;
     AVColorPrimaries primaries;
@@ -561,6 +561,10 @@ void test_sdr_derived_probes() {
 
   constexpr Probe probes[] = {
       {AVCOL_TRC_BT709, AVCOL_PRI_BT709, AVCOL_SPC_BT709, {32768, 12000, 3000}, "BT.709 SDR", 112, 143, 110, 144},
+      {AVCOL_TRC_BT2020_10, AVCOL_PRI_BT2020, AVCOL_SPC_BT2020_NCL, {32768, 12000, 3000}, "BT.2020 SDR", 105, 152, 101, 154},
+      {AVCOL_TRC_GAMMA22, AVCOL_PRI_BT709, AVCOL_SPC_BT709, {32768, 12000, 3000}, "gamma 2.2", 112, 142, 110, 144},
+      {AVCOL_TRC_LINEAR, AVCOL_PRI_BT2020, AVCOL_SPC_RGB, {8192, 32768, 61440}, "linear BT.2020", 140, 112, 141, 110},
+      {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_SMPTE432, AVCOL_SPC_RGB, {65535, 0, 0}, "Display P3 red", 89, 161, 81, 164},
       // sRGB's full-range YCbCr JPEG matrix is not a BT.601 gamut.
       {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_BT709, AVCOL_SPC_BT470BG, {1024, 512, 0}, "sRGB", 123, 130, 122, 130},
       {AVCOL_TRC_BT709, AVCOL_PRI_BT470BG, AVCOL_SPC_BT470BG, {50000, 32768, 10000}, "BT.601 625-line SDR", 109, 137, 107, 137},

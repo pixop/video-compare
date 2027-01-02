@@ -101,7 +101,18 @@ void check_video(RowWorkers& workers, hdr_color::HlgReference hlg) {
   settings.levels.right = {203, hlg};
 
   const std::pair<AVColorTransferCharacteristic, AVColorPrimaries> tags[] = {
-      {AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020}, {AVCOL_TRC_BT709, AVCOL_PRI_BT709}, {AVCOL_TRC_SMPTE170M, AVCOL_PRI_SMPTE170M}, {AVCOL_TRC_GAMMA28, AVCOL_PRI_BT470BG}, {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_BT709}};
+      {AVCOL_TRC_ARIB_STD_B67, AVCOL_PRI_BT2020},
+      {AVCOL_TRC_BT709, AVCOL_PRI_BT709},
+      {AVCOL_TRC_SMPTE170M, AVCOL_PRI_SMPTE170M},
+      {AVCOL_TRC_GAMMA28, AVCOL_PRI_BT470BG},
+      {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_BT709},
+      {AVCOL_TRC_BT2020_10, AVCOL_PRI_BT2020},
+      {AVCOL_TRC_BT2020_12, AVCOL_PRI_BT2020},
+      {AVCOL_TRC_BT709, AVCOL_PRI_BT2020},
+      {AVCOL_TRC_GAMMA22, AVCOL_PRI_BT709},
+      {AVCOL_TRC_LINEAR, AVCOL_PRI_SMPTE432},
+      {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_SMPTE432},
+  };
 
   for (const auto& tag : tags) {
     right.frame.color_trc = tag.first;

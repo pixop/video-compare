@@ -20,6 +20,14 @@ expect_error 'Left: --hdr requires -T off' --hdr -T on --hdr-gain .5:2 --sdr-whi
     __ 'right::hdr-gain=1.5::sdr-white-nits=80::hlg-peak-nits=400' __
 expect_error 'Right: --hdr requires -T off' --hdr -T off:on --hdr-gain 1 --sdr-white-nits 1 --hlg-peak-nits 10000 left right
 
+# Check the actual rejected tags before a file-open error can hide a typo.
+expect_error 'Right: --hdr unknown transfer (transfer=bad, primaries=bt2020, matrix=bt2020nc)' --hdr -P :bt2020 -C :bt2020nc -N :bad left right
+# Earlier libavutil releases match a valid color name at the start of a typo.
+expect_error 'Right: --hdr unknown transfer (transfer=bt2020-100, primaries=auto, matrix=auto)' --hdr -N :bt2020-100 left right
+expect_error 'Left: --hdr unknown primaries (transfer=linear, primaries=bt2020nc, matrix=auto)' --hdr -P bt2020nc: -N linear: left right
+expect_error 'Right: --hdr unknown matrix (transfer=auto, primaries=auto, matrix=bt2020ncc)' --hdr left right::color-space=bt2020ncc
+expect_error 'Right: --hdr unsupported BT.2020 constant-luminance matrix (transfer=bt2020-10, primaries=bt2020, matrix=bt2020c)' --hdr -N :bt2020-10 -P :bt2020 -C :bt2020c left right
+
 for opt in hdr-gain sdr-white-nits hlg-peak-nits; do
     expect_error "--$opt requires --hdr" "--$opt" 1 left right
     expect_error "--$opt requires --hdr" left "right::$opt=1"

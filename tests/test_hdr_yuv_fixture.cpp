@@ -247,7 +247,7 @@ int test_limited_rgb48() {
   return EXIT_SUCCESS;
 }
 
-int test_limited_bt709_display() {
+int test_limited_sdr_display() {
   const auto deleter = [](AVFrame* frame) { av_frame_free(&frame); };
 
   const std::unique_ptr<AVFrame, decltype(deleter)> input(av_frame_alloc(), deleter), output(av_frame_alloc(), deleter);
@@ -306,6 +306,40 @@ int test_limited_bt709_display() {
   if (!near(nits_at(2, 203.0F), 0.0F, 0.2F) || !near(nits_at(7, 203.0F), 38.46F, 0.5F) || !near(nits_at(7, 100.0F), 18.95F, 0.3F) || !near(nits_at(14, 203.0F), 203.0F, 2.5F)) {
     std::cerr << "SDR fixture nits: " << nits_at(2, 203.0F) << ", " << nits_at(7, 203.0F) << ", " << nits_at(7, 100.0F) << ", " << nits_at(14, 203.0F) << "\n";
     return fail("limited SDR black/midgray/white must map to the BT.1886 reference");
+  }
+
+  // Switch the same converter to 10-bit limited BT.2020 NCL. Y'=0.5,
+  // Cb=-0.125 and Cr=0.125 give R'G'B'=(0.684325, 0.44915, 0.264825).
+  const uint16_t ycc[] = {502, 400, 624};
+
+  for (int plane = 0; plane < 3; ++plane) {
+    const int subsample = plane == 0 ? 1 : 2;
+
+    for (int y = 0; y < kH / subsample; ++y) {
+      std::fill_n(reinterpret_cast<uint16_t*>(input->data[plane] + y * input->linesize[plane]), kW / subsample, ycc[plane]);
+    }
+  }
+
+  input->colorspace = AVCOL_SPC_BT2020_NCL;
+  input->color_primaries = AVCOL_PRI_BT2020;
+
+  for (const auto transfer : {AVCOL_TRC_BT2020_10, AVCOL_TRC_BT2020_12, AVCOL_TRC_BT709}) {
+    input->color_trc = transfer;
+
+    hdr_metadata::validate_hdr_filtered_frame("Right", *input);
+    converter(input.get(), output.get());
+    hdr_metadata::validate_hdr_converted_frame("Right", *output);
+
+    if (output->color_trc != transfer || output->color_primaries != AVCOL_PRI_BT2020 || output->colorspace != AVCOL_SPC_BT2020_NCL) {
+      return fail("BT.2020 SDR conversion lost source tags");
+    }
+
+    const auto* px = reinterpret_cast<const uint16_t*>(output->data[0]);
+    const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(px[0], px[1], px[2], output->color_trc, {}, output->color_primaries);
+
+    if (!near(nits[0], 40.2374F, 0.5F) || !near(nits[1], 14.6467F, 0.25F) || !near(nits[2], 4.1219F, 0.15F)) {
+      return fail("BT.2020 SDR must use the NCL matrix and preserve its primaries");
+    }
   }
 
   return EXIT_SUCCESS;
@@ -581,7 +615,7 @@ int main() {
   av_freep(&wrong->data[0]);
   av_frame_free(&wrong);
 
-  if (test_limited_rgb48() != EXIT_SUCCESS || test_limited_bt709_display() != EXIT_SUCCESS || test_jpeg_matrix_srgb() != EXIT_SUCCESS || test_bt2111_main_bars_through_converter() != EXIT_SUCCESS) {
+  if (test_limited_rgb48() != EXIT_SUCCESS || test_limited_sdr_display() != EXIT_SUCCESS || test_jpeg_matrix_srgb() != EXIT_SUCCESS || test_bt2111_main_bars_through_converter() != EXIT_SUCCESS) {
     return EXIT_FAILURE;
   }
 

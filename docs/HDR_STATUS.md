@@ -4,20 +4,20 @@ See the [playback review and benchmarks](benchmark_hdr_playback.md) for correctn
 
 ## What works (software-verified)
 
-- SDR remains the default. Opt into `--hdr` to mix BT.601/BT.709 SDR, PQ HDR10 and HLG. The 625-line and 525-line SD gamuts are distinct. SDR uses ideal-black BT.1886 with configurable reference white (default 100 nits).
+- SDR remains the default. Use `--hdr` to mix [SDR inputs](#hdr-inputs), HDR10 (PQ) and HLG. Each SDR input has a configurable reference white (default 100 nits).
 - Native PQ and HLG inputs require BT.2020 primaries and a supported matrix (`bt2020nc` for YUV). BT.2020 CL is rejected. SDR and JPEG inputs are qualified separately.
 - With `hdr_force_full_range_rgb_output`, `FormatConverter` converts limited-range YUV and explicitly limited RGB to **full-range RGB48** and preserves transfer metadata (`tests/test_hdr_yuv_fixture`).
 - Native output converts each input to absolute linear nits, transforms BT.2020 to BT.709 and scales for `SDL_PIXELFORMAT_RGBA64_FLOAT` upload. Nominal scRGB content white is 80 nits on Windows and 100 nits on macOS. Video and magnification compensate for SDL's SDR white multiplier. The HUD follows the system SDR brightness setting. Overlay text gets an additional linear luminance multiplier (`--hdr-text-boost`, default 2). Use 1 for the original brightness.
 - HLG uses a [configurable reference display](#hlg-reference-display). At the default 1,000-nit peak, 75% neutral gray measures about 203 nits and 75% red measures about 40.85 nits.
 - With `--hdr`, the console reports either native HDR or HDR analysis with a tone-mapped SDR display. Use `-v` for the renderer, texture format, reference levels and HDR headroom or preview exposure.
 - **Shift+X** reports the current output mode, native HDR headroom or SDR preview exposure, input gains, SDR reference white, HLG reference peak and system gamma. Gains and reference levels follow the original left input and the selected right input even when you swap their positions.
-- **P** prints full-range 16-bit RGB and YUV (Y′, Cb, Cr) after conversion and any `--hdr-gain`. YUV uses each input’s matrix (BT.601 or BT.709 for SDR, BT.2020 for PQ and HLG), with neutral chroma at 32768. The nits value is linear BT.2020 content luminance before the OS and display process it. When both sides contain picture data, `ΔY` is left minus right in nits.
+- **P** prints full-range 16-bit RGB and YUV (Y′, Cb, Cr) after conversion and any `--hdr-gain`. YUV uses each input’s matrix, with neutral chroma at 32768. For RGB sources the readout uses BT.2020 coefficients for BT.2020 primaries, BT.601 for SD primaries and BT.709 for BT.709 or Display P3. The nits value is linear BT.2020 content luminance before the OS and display process it. When both sides contain picture data, `ΔY` is left minus right in nits.
 - By default **M** reports PSNR and SSIM for `[PQ luminance]` and includes the compared coordinates for a crop. It computes BT.2020 luminance in nits, encodes it with PQ and compares the resulting values with a peak of 1. Sampling runs on demand on a grid capped at 1920×1080.
 - Use [PixVQA](PIXVQA.md#compare-hlg-and-pq) for HDR VMAF and no-reference CVQA-HDR-NR scores on HLG and PQ video.
 - **F** saves both input frames with any `--hdr-gain` adjustment as tagged 16-bit PNGs. The `_osd_` PNG includes visible overlays and captures the app’s output before OS or monitor processing. It uses BT.2020 PQ for native HDR and sRGB for the SDR preview. Export requires an FFmpeg PNG encoder that writes color tags. HDR framebuffer readback still needs macOS and Windows testing.
 - **Shift+F** saves both tagged input cutouts and a joined PNG. When color tags or the applicable reference levels differ, the joined image uses full-range BT.2020 PQ with each side at its own playback level. PQ values already include input gain and are copied directly.
 - **F1** (histogram), **F2** (vectorscope) and **F3** (waveform) share one asynchronous worker that starts on demand. Only open scopes contribute to the job. Resizing reuses the latest counts or waveform preview. Closing one scope while paused keeps the other previews until the worker refreshes them.
-- **F2** by default projects native PQ/HLG directly from full-range nonlinear RGB48 to signed BT.2100 Table 6 Cb/Cr on a fixed **257×257** grid (−0.5…+0.5). The BT.2111-2 (2020) main chromatic bar targets use 10-bit HLG 75% narrow-range R′G′B′ (721 on, 64 off; normalize by subtracting 64 and dividing by 876) or PQ 58% full-range R′G′B′ (593 on, 0 off; divide by 1023). Tagged BT.709, sRGB and both BT.601 gamuts use their SDR transfer and gamut to reach linear BT.2020 at the configured reference white, then are encoded to BT.2020 PQ RGB48 for the common projection (labeled derived and referenced to the PQ bars). Unsupported metadata makes only that pane unavailable. Equal signal coordinates do not imply appearance matching across PQ/HLG. See `tests/test_hdr_vectorscope` and `tests/test_hdr_yuv_fixture`.
+- **F2** by default projects native PQ/HLG directly from full-range nonlinear RGB48 to signed BT.2100 Table 6 Cb/Cr on a fixed **257×257** grid (−0.5…+0.5). The BT.2111-2 (2020) main chromatic bar targets use 10-bit HLG 75% narrow-range R′G′B′ (721 on, 64 off; normalize by subtracting 64 and dividing by 876) or PQ 58% full-range R′G′B′ (593 on, 0 off; divide by 1023). The vectorscope converts each SDR input to linear BT.2020 at the configured reference white, then encodes it to BT.2020 PQ RGB48 for the common projection (labeled derived and referenced to the PQ bars). Unsupported metadata makes only that pane unavailable. Equal signal coordinates do not imply appearance matching across PQ/HLG. See `tests/test_hdr_vectorscope` and `tests/test_hdr_yuv_fixture`.
 
 ## HDR scopes
 
@@ -153,16 +153,39 @@ the same curve at a fixed 0 EV so adjusting picture exposure keeps the HUD reada
 `--hdr` enables 10-bit processing and disables FFmpeg tone mapping. Use
 `--sdr-white-nits` to set the SDR content reference white (default 100 nits).
 
+The transfer curve determines how code values map to light. The primaries determine
+the gamut. `--hdr` uses both tags, including when you select `--hdr-output sdr`.
+
+| FFmpeg transfer (`--color-trc`) | How the player interprets it |
+|---|---|
+| `bt709`, `smpte170m`, `bt2020-10`, `bt2020-12` | SDR video, ideal-black BT.1886 (gamma 2.4) |
+| `iec61966-2-1` | sRGB curve, including Display P3 |
+| `bt470m` (`gamma22`), `bt470bg` (`gamma28`) | Gamma 2.2 and gamma 2.8, respectively |
+| `linear` | Display-linear light from black to SDR reference white. At 100 nits, 0.5 represents 50 nits. |
+| `smpte2084`, `arib-std-b67` | PQ and HLG, respectively, with BT.2020 primaries |
+
+BT.2020 SDR can carry a `bt709` transfer tag. The player keeps the BT.2020
+primaries and uses the `bt2020nc` matrix for YCbCr. A `bt2020-10` or
+`bt2020-12` transfer defaults to BT.2020 primaries when they are missing.
+For video with wide-gamut primaries and no transfer, supply the known curve.
+For example, if the right input is known to be 10-bit BT.2020 SDR, use
+
+    video-compare --hdr --color-trc :bt2020-10 hdr10.mkv wide-sdr.mp4
+
+Display P3 uses P3-D65 primaries (`smpte432`) and the sRGB curve. The player
+also accepts linear P3-D65. It preserves signed components when converting to
+scRGB. RGB scope plots show components below zero at the bottom of the scale.
+DCI-P3 (`smpte431`) uses a different white point and remains unsupported.
+
 Untagged YUV video defaults to limited-range BT.709 with a warning. A BT.601 matrix
 alone cannot distinguish BT.470BG (625-line PAL) from SMPTE 170M (525-line NTSC).
-Supply the source primaries when they are missing, and specify ambiguous wide-gamut
-color tags explicitly.
+Supply the source primaries when they are missing.
 
-Untagged JPEG stills default to sRGB and full-range JPEG YCbCr. Embedded JPEG ICC
-profiles are ignored with a warning, so non-sRGB colors may differ. This example
-loops a still image alongside an HDR video.
+Untagged JPEG stills default to sRGB and full-range JPEG YCbCr. The player
+ignores embedded JPEG ICC profiles with a warning. For a known Display P3
+JPEG on the left, specify the primaries explicitly.
 
-    video-compare --hdr --left-demuxer image2:loop=1 still.jpg hdr10.mkv
+    video-compare --hdr --left-demuxer image2:loop=1 --color-primaries smpte432: still.jpg hdr10.mkv
 
 ### Per-video reference levels
 

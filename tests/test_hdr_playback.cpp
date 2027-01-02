@@ -165,9 +165,30 @@ bool check_reference_levels() {
     return false;
   }
 
+  // Half-scale gray at 100 and 203 nits of SDR reference white.
+  input.fill(32768);
+  frame.color_trc = AVCOL_TRC_BT2020_10;
+
+  if (!check_split(18.947F, 38.463F)) {
+    return false;
+  }
+
+  frame.color_trc = AVCOL_TRC_LINEAR;
+  frame.color_primaries = AVCOL_PRI_SMPTE432;
+
+  if (!check_split(50.001F, 101.502F)) {
+    return false;
+  }
+
+  frame.color_trc = AVCOL_TRC_GAMMA22;
+  frame.color_primaries = AVCOL_PRI_BT709;
+
+  if (!check_split(21.764F, 44.182F)) {
+    return false;
+  }
+
   input.fill(65535);
   frame.color_trc = AVCOL_TRC_BT709;
-  frame.color_primaries = AVCOL_PRI_BT709;
 
   // Both converters retain pointers into the same cache until the rows finish.
   for (float white : {203.0F, 100.0F, 80.0F, 203.0F}) {

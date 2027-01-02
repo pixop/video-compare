@@ -8,6 +8,7 @@
 #include <memory>
 #include <random>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 #include "format_converter.h"
 #include "hdr_color.h"
@@ -50,7 +51,7 @@ void verify_png(const std::string& path, AVColorTransferCharacteristic trc, AVCo
       break;
     }
 
-    const bool srgb_chunk = n == 1 && trc == AVCOL_TRC_IEC61966_2_1 && std::memcmp(bytes.data() + i + 4, "sRGB", 4) == 0;
+    const bool srgb_chunk = n == 1 && primaries == AVCOL_PRI_BT709 && trc == AVCOL_TRC_IEC61966_2_1 && std::memcmp(bytes.data() + i + 4, "sRGB", 4) == 0;
 
     if (srgb_chunk || (n == 4 && std::memcmp(bytes.data() + i + 4, expected_cicp.data(), expected_cicp.size()) == 0)) {
       tagged = true;
@@ -220,6 +221,19 @@ void test_mixed_cutout() {
   for (int i = 0; i < 6; ++i) {
     check(std::abs(int(AV_RL16(pair->data[0] + i * 2)) - pq[i]) <= 1, "combined PNG shared HLG luminance gain");
   }
+
+  // Encode the same RGB codes as Display P3 at 100 nits and linear BT.2020
+  // at 203 nits. P3 red has a negative BT.2020 blue component before PQ.
+  left.color_trc = AVCOL_TRC_IEC61966_2_1;
+  left.color_primaries = AVCOL_PRI_SMPTE432;
+  right.color_trc = AVCOL_TRC_LINEAR;
+
+  const uint16_t wide_pq[] = {31457, 15834, 0, 24764, 33395, 37614};
+  const std::unique_ptr<AVFrame, decltype(free_frame)> wide(PngSaver::concatenate_as_pq(left, right, {{100}, {203}}), free_frame);
+
+  for (int i = 0; i < 6; ++i) {
+    check(std::abs(int(AV_RL16(wide->data[0] + i * 2)) - wide_pq[i]) <= 1, "combined PNG P3 and linear BT.2020");
+  }
 }
 
 }  // namespace
@@ -259,14 +273,26 @@ int main() {
       verify_png(file.path, trc, frame.color_primaries);
     }
 
-    for (const auto primaries : {AVCOL_PRI_BT470BG, AVCOL_PRI_SMPTE170M}) {
+    const std::pair<AVColorTransferCharacteristic, AVColorPrimaries> sdr[] = {
+        {AVCOL_TRC_SMPTE170M, AVCOL_PRI_BT470BG},
+        {AVCOL_TRC_SMPTE170M, AVCOL_PRI_SMPTE170M},
+        {AVCOL_TRC_BT2020_10, AVCOL_PRI_BT2020},
+        {AVCOL_TRC_BT2020_12, AVCOL_PRI_BT2020},
+        {AVCOL_TRC_BT709, AVCOL_PRI_BT2020},
+        {AVCOL_TRC_GAMMA22, AVCOL_PRI_BT709},
+        {AVCOL_TRC_LINEAR, AVCOL_PRI_SMPTE432},
+        {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_SMPTE432},
+    };
+
+    for (const auto& tags : sdr) {
       TempFile file;
 
-      frame.color_trc = AVCOL_TRC_SMPTE170M;
-      frame.color_primaries = primaries;
+      frame.color_trc = tags.first;
+      frame.color_primaries = tags.second;
+      frame.colorspace = AVCOL_SPC_RGB;
 
       PngSaver::save_native_color(&frame, file.path);
-      verify_png(file.path, frame.color_trc, primaries);
+      verify_png(file.path, frame.color_trc, frame.color_primaries);
     }
 
     {

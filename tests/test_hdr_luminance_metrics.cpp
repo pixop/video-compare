@@ -214,6 +214,29 @@ int test_sdr_midgray_reference_white() {
     return fail("SDR midgray must match 38.46 nits at 203-nit white, but not at 100-nit white");
   }
 
+  const struct {
+    AVColorTransferCharacteristic trc;
+    AVColorPrimaries primaries;
+    float midgray_nits;
+  } inputs[] = {
+      {AVCOL_TRC_BT2020_10, AVCOL_PRI_BT2020, 38.4627F},
+      {AVCOL_TRC_BT2020_12, AVCOL_PRI_BT2020, 38.4627F},
+      {AVCOL_TRC_GAMMA22, AVCOL_PRI_BT709, 44.1819F},
+      {AVCOL_TRC_LINEAR, AVCOL_PRI_SMPTE432, 101.5015F},
+  };
+
+  for (const auto& input : inputs) {
+    sdr.frame->color_trc = input.trc;
+    sdr.frame->color_primaries = input.primaries;
+    pq.fill_neutral_pq(input.midgray_nits);
+
+    const auto scores = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *sdr.frame, 32, 32, {{}, {203}});
+
+    if (!scores.ok || (scores.psnr != "inf" && std::atof(scores.psnr.c_str()) < 75.0) || std::atof(scores.ssim.c_str()) < 0.999) {
+      return fail("SDR midgray at 203-nit white must match the equivalent PQ sample");
+    }
+  }
+
   const auto hdr_only = hdr_luminance_metrics::compare_rgb48_crops(*pq.frame, *pq.frame, 32, 32, {{203, hdr_color::HlgReference(400)}, {}});
 
   if (!hdr_only.ok || hdr_only.psnr != "inf") {
@@ -314,8 +337,8 @@ int test_invalid_transfer() {
   right.fill_neutral_pq(100.0F);
 
   const auto m = hdr_luminance_metrics::compare_rgb48_crops(*left.frame, *right.frame, 16, 16);
-  if (m.ok) {
-    return fail("invalid transfer must not compute metrics");
+  if (m.ok || m.error.find("transfer=unknown, primaries=unknown, matrix=unknown") == std::string::npos) {
+    return fail("invalid transfer must identify the rejected color tags");
   }
 
   return EXIT_SUCCESS;

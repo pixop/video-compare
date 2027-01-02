@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -23,12 +24,46 @@ constexpr float kDefaultSdrWhiteNits = 100.0F;
 // Reference-display BT.1886 with ideal black, in linear BT.709.
 float sdr_rgb48_sample_to_relative_linear(uint16_t sample);
 
+// The same display curve can be signalled by several different transfer tags.
+// Keep the original tags for export and select the curve independently of gamut.
+enum class SdrCurve { Bt1886, Srgb, Gamma22, Gamma28, Linear, Unsupported };
+
+constexpr SdrCurve sdr_curve(AVColorTransferCharacteristic trc) {
+  switch (trc) {
+    case AVCOL_TRC_BT709:
+    case AVCOL_TRC_SMPTE170M:
+    case AVCOL_TRC_BT2020_10:
+    case AVCOL_TRC_BT2020_12:
+      return SdrCurve::Bt1886;
+    case AVCOL_TRC_IEC61966_2_1:
+      return SdrCurve::Srgb;
+    case AVCOL_TRC_GAMMA22:
+      return SdrCurve::Gamma22;
+    case AVCOL_TRC_GAMMA28:
+      return SdrCurve::Gamma28;
+    case AVCOL_TRC_LINEAR:
+      return SdrCurve::Linear;
+    default:
+      return SdrCurve::Unsupported;
+  }
+}
+
 constexpr bool is_sdr_comparison_transfer(AVColorTransferCharacteristic trc) {
-  return trc == AVCOL_TRC_BT709 || trc == AVCOL_TRC_IEC61966_2_1 || trc == AVCOL_TRC_SMPTE170M || trc == AVCOL_TRC_GAMMA28;
+  return sdr_curve(trc) != SdrCurve::Unsupported;
 }
 
 constexpr bool is_bt601_primaries(const AVColorPrimaries primaries) {
   return primaries == AVCOL_PRI_BT470BG || primaries == AVCOL_PRI_SMPTE170M;
+}
+
+constexpr bool is_supported_sdr_color(AVColorTransferCharacteristic trc, AVColorPrimaries primaries) {
+  if (!is_sdr_comparison_transfer(trc)) {
+    return false;
+  }
+
+  const bool sd = trc != AVCOL_TRC_IEC61966_2_1 && is_bt601_primaries(primaries);
+
+  return sd || primaries == AVCOL_PRI_BT709 || primaries == AVCOL_PRI_BT2020 || primaries == AVCOL_PRI_SMPTE432;
 }
 
 constexpr float kPqSignalMaxNits = 10000.0F;
@@ -160,7 +195,8 @@ inline std::array<float, 3> mat3_mul(const std::array<float, 9>& m, const std::a
   };
 }
 
-// Display-referred SDR decoding. LUT entries are relative to SDR white.
+// Display-referred SDR decoding. Linear RGB48 code 65535 is 1.0 at SDR white.
+// Unsupported transfers return nullptr.
 const float* sdr_linearization_lut(AVColorTransferCharacteristic trc);
 const std::array<float, 9>& sdr_to_bt2020_matrix(AVColorPrimaries primaries);
 
@@ -176,7 +212,7 @@ HdrUploadRow select_hdr_upload_row(AVColorTransferCharacteristic transfer);
 
 // Per-display cache for channel-independent SDR upload in native HDR mode.
 // Prepare on the display thread; workers may read the selected table until
-// the next select() call. BT.601 and non-SDR inputs keep their existing paths.
+// the next select() call. Only BT.709 primaries can skip the gamut transform.
 class SdrUploadLut {
  public:
   using Table = std::array<uint16_t, 65536>;
@@ -190,9 +226,8 @@ class SdrUploadLut {
     std::unique_ptr<Table> table;
   };
 
-  // Each transfer can have two simultaneous whites in a split upload.
-  // BT.1886 (shared by BT.709 and SMPTE170M), sRGB, and gamma 2.8.
-  std::array<std::array<Entry, 2>, 3> tables_;
+  // Each curve can have two simultaneous whites in a split upload.
+  std::array<std::array<Entry, 2>, static_cast<std::size_t>(SdrCurve::Unsupported)> tables_;
 };
 
 uint16_t float_to_fp16(float value);

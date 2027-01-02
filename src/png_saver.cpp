@@ -14,7 +14,7 @@ extern "C" {
 
 namespace {
 bool is_supported_native_color(const AVFrame& frame) {
-  const bool sdr = hdr_color::is_sdr_comparison_transfer(frame.color_trc) && (frame.color_primaries == AVCOL_PRI_BT709 || (frame.color_trc != AVCOL_TRC_IEC61966_2_1 && hdr_color::is_bt601_primaries(frame.color_primaries)));
+  const bool sdr = hdr_color::is_supported_sdr_color(frame.color_trc, frame.color_primaries);
   const bool bt2020_hdr = frame.color_primaries == AVCOL_PRI_BT2020 && (frame.color_trc == AVCOL_TRC_SMPTE2084 || frame.color_trc == AVCOL_TRC_ARIB_STD_B67);
 
   return frame.format == AV_PIX_FMT_RGB48LE && frame.color_range == AVCOL_RANGE_JPEG && (sdr || bt2020_hdr);
@@ -67,7 +67,7 @@ void PngSaver::save(const AVFrame* frame, const std::string& filename) {
 
 void PngSaver::save_native_color(const AVFrame* frame, const std::string& filename) {
   if (!is_supported_native_color(*frame)) {
-    throw EncodingException("Native-color PNG requires full-range RGB48 with BT.601/BT.709 SDR, sRGB, or BT.2020 PQ/HLG tags");
+    throw EncodingException("Native-color PNG requires full-range RGB48 with supported SDR, PQ or HLG color tags");
   }
 
   // stb can write the pixels but cannot write the color tags.

@@ -222,7 +222,8 @@ VideoFilterer::VideoFilterer(
         notes.push_back("'Transfer characteristics' (color_trc)");
       }
 
-      setparams_options.push_back("color_trc=" + (custom_color_trc.empty() ? default_trc() : custom_color_trc));
+      // Native tags include any override in the canonical spelling used by setparams.
+      setparams_options.push_back("color_trc=" + (native_color_tags || custom_color_trc.empty() ? default_trc() : custom_color_trc));
     }
 
     if (!notes.empty()) {

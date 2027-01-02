@@ -21,6 +21,7 @@ extern "C" {
 #include "metrics_output.h"
 #include "pixvqa/fipc.hpp"
 #include "pixvqa_client.h"
+#include "pixvqa_picture.h"
 #include "video_frame_buffer_pool.h"
 
 namespace {
@@ -1437,11 +1438,41 @@ void check_preload_inputs(const string& path) {
   }
 }
 
+void check_sdr_pictures() {
+  AVFrame frame{};
+  frame.width = frame.height = 32;
+  frame.format = AV_PIX_FMT_RGB48LE;
+  frame.color_range = AVCOL_RANGE_JPEG;
+
+  const struct {
+    AVColorTransferCharacteristic trc;
+    AVColorPrimaries primaries;
+    const char* transfer;
+    const char* gamut;
+  } inputs[] = {
+      {AVCOL_TRC_BT2020_10, AVCOL_PRI_BT2020, "bt2020-10", "bt2020"},
+      {AVCOL_TRC_BT2020_12, AVCOL_PRI_BT2020, "bt2020-12", "bt2020"},
+      {AVCOL_TRC_BT709, AVCOL_PRI_BT2020, "bt709", "bt2020"},
+      {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_SMPTE432, "srgb", "smpte432"},
+      {AVCOL_TRC_LINEAR, AVCOL_PRI_SMPTE432, "linear", "smpte432"},
+      {AVCOL_TRC_GAMMA22, AVCOL_PRI_BT709, "gamma22", "bt709"},
+  };
+
+  for (const auto& input : inputs) {
+    frame.color_trc = input.trc;
+    frame.color_primaries = input.primaries;
+
+    const auto picture = describe_picture(frame, ConversionFit::Stretch, {1, {203}}, nullptr);
+    expect(!picture.hdr() && picture.white == 203 && picture.transfer == input.transfer && picture.primaries == input.gamut, "lost SDR color tags");
+  }
+}
+
 void check_fake(const string& path) {
   const Timeouts deadlines{milliseconds(750), milliseconds(500), milliseconds(500)};
   const auto options = metrics::parse({"psnr"}, {}, {}, {path});
 
   check_discovery();
+  check_sdr_pictures();
   check_preload_inputs(path);
   check_sequence(path, false);
   check_learned(path);

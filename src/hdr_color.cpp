@@ -74,57 +74,52 @@ void build_hlg_rgb48_lut() {
   }
 }
 
-const float* bt1886_lut() {
-  static const auto lut = [] {
-    std::array<float, 65536> values{};
+template <typename Decode>
+std::array<float, 65536> make_sdr_lut(Decode decode) {
+  std::array<float, 65536> values{};
 
-    for (size_t i = 0; i < values.size(); ++i) {
-      values[i] = std::pow(static_cast<float>(i) / 65535.0F, 2.4F);
-    }
+  for (size_t i = 0; i < values.size(); ++i) {
+    values[i] = decode(static_cast<float>(i) / 65535.0F);
+  }
 
-    return values;
-  }();
+  return values;
+}
 
-  return lut.data();
+bool uses_scrgb_primaries(AVColorPrimaries primaries) {
+  return primaries == AVCOL_PRI_BT709 || primaries == AVCOL_PRI_UNSPECIFIED;
 }
 
 }  // namespace
 
 const float* sdr_linearization_lut(const AVColorTransferCharacteristic trc) {
-  if (trc == AVCOL_TRC_GAMMA28) {
-    static const auto lut28 = [] {
-      std::array<float, 65536> values{};
-
-      for (size_t i = 0; i < values.size(); ++i) {
-        values[i] = std::pow(static_cast<float>(i) / 65535.0F, 2.8F);
-      }
-
-      return values;
-    }();
-
-    return lut28.data();
-  }
-
-  if (trc != AVCOL_TRC_IEC61966_2_1) {
-    return bt1886_lut();
-  }
-
-  static const auto lut = [] {
-    std::array<float, 65536> values{};
-
-    for (size_t i = 0; i < values.size(); ++i) {
-      const float v = static_cast<float>(i) / 65535.0F;
-      values[i] = v <= 0.04045F ? v / 12.92F : std::pow((v + 0.055F) / 1.055F, 2.4F);
+  switch (sdr_curve(trc)) {
+    case SdrCurve::Bt1886: {
+      static const auto lut = make_sdr_lut([](float v) { return std::pow(v, 2.4F); });
+      return lut.data();
     }
-
-    return values;
-  }();
-
-  return lut.data();
+    case SdrCurve::Srgb: {
+      static const auto lut = make_sdr_lut([](float v) { return v <= 0.04045F ? v / 12.92F : std::pow((v + 0.055F) / 1.055F, 2.4F); });
+      return lut.data();
+    }
+    case SdrCurve::Gamma22: {
+      static const auto lut = make_sdr_lut([](float v) { return std::pow(v, 2.2F); });
+      return lut.data();
+    }
+    case SdrCurve::Gamma28: {
+      static const auto lut = make_sdr_lut([](float v) { return std::pow(v, 2.8F); });
+      return lut.data();
+    }
+    case SdrCurve::Linear: {
+      static const auto lut = make_sdr_lut([](float v) { return v; });
+      return lut.data();
+    }
+    default:
+      return nullptr;
+  }
 }
 
 float sdr_rgb48_sample_to_relative_linear(const uint16_t sample) {
-  return bt1886_lut()[sample];
+  return sdr_linearization_lut(AVCOL_TRC_BT709)[sample];
 }
 
 float platform_scrgb_content_white_nits() {
@@ -285,7 +280,34 @@ const std::array<float, 9>& sdr_to_bt2020_matrix(const AVColorPrimaries primarie
   }};
   // clang-format on
 
-  return primaries == AVCOL_PRI_BT470BG ? pal_to_2020 : (primaries == AVCOL_PRI_SMPTE170M ? ntsc_to_2020 : to_bt2020);
+  // P3-D65 (SMPTE EG 432-1) -> XYZ -> BT.2020. Preserve negative
+  // components until encoding so saturated P3 red survives scRGB upload.
+  // clang-format off
+  static constexpr std::array<float, 9> p3_to_2020{{
+      0.75383303F, 0.19859737F, 0.04756960F,
+      0.04574385F, 0.94177722F, 0.01247893F,
+     -0.00121034F, 0.01760172F, 0.98360862F,
+  }};
+
+  static constexpr std::array<float, 9> identity{{
+      1, 0, 0,
+      0, 1, 0,
+      0, 0, 1,
+  }};
+  // clang-format on
+
+  switch (primaries) {
+    case AVCOL_PRI_BT470BG:
+      return pal_to_2020;
+    case AVCOL_PRI_SMPTE170M:
+      return ntsc_to_2020;
+    case AVCOL_PRI_SMPTE432:
+      return p3_to_2020;
+    case AVCOL_PRI_BT2020:
+      return identity;
+    default:
+      return to_bt2020;
+  }
 }
 
 std::array<float, 3> hdr_rgb48_pixel_to_display_linear_nits(const uint16_t r, const uint16_t g, const uint16_t b, const AVColorTransferCharacteristic trc, const ReferenceLevels levels, const AVColorPrimaries primaries) {
@@ -351,8 +373,17 @@ const char* native_hdr_transfer_label(const AVColorTransferCharacteristic trc) {
   if (trc == AVCOL_TRC_SMPTE170M) {
     return "SDR BT.601";
   }
+  if (trc == AVCOL_TRC_BT2020_10 || trc == AVCOL_TRC_BT2020_12) {
+    return "SDR BT.2020";
+  }
+  if (trc == AVCOL_TRC_GAMMA22) {
+    return "SDR gamma 2.2";
+  }
   if (trc == AVCOL_TRC_GAMMA28) {
     return "SDR gamma 2.8";
+  }
+  if (trc == AVCOL_TRC_LINEAR) {
+    return "SDR linear";
   }
 
   return "?";
@@ -368,7 +399,7 @@ std::array<float, 3> hdr_rgb48_full_range_pixel_to_scrgb_linear(
     const AVColorPrimaries primaries) {
   const float denom = std::max(scrgb_content_white_nits, 1.0F);
 
-  if (is_sdr_comparison_transfer(trc) && !is_bt601_primaries(primaries)) {
+  if (is_sdr_comparison_transfer(trc) && uses_scrgb_primaries(primaries)) {
     const float scale = levels.sdr_white_nits / denom;
     const auto* lut = sdr_linearization_lut(trc);
 
@@ -491,12 +522,14 @@ HdrUploadRow select_hdr_upload_row(const AVColorTransferCharacteristic transfer)
 }
 
 const SdrUploadLut::Table* SdrUploadLut::select(const AVColorTransferCharacteristic transfer, const AVColorPrimaries primaries, const float scrgb_white_nits, const float sdr_white_nits) {
-  if (!is_sdr_comparison_transfer(transfer) || is_bt601_primaries(primaries)) {
+  const auto curve = sdr_curve(transfer);
+
+  if (curve == SdrCurve::Unsupported || !uses_scrgb_primaries(primaries)) {
     return nullptr;
   }
 
   const float scale = sdr_white_nits / std::max(scrgb_white_nits, 1.0F);
-  auto& entries = tables_[transfer == AVCOL_TRC_IEC61966_2_1 ? 1 : (transfer == AVCOL_TRC_GAMMA28 ? 2 : 0)];
+  auto& entries = tables_[static_cast<std::size_t>(curve)];
 
   // Keep the most recent table alive while selecting the other pane.
   if (entries[0].scale != scale) {

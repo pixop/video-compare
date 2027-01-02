@@ -15,15 +15,17 @@ extern "C" {
 namespace display_readout {
 namespace {
 
-// Convert the nonlinear, full-range RGB48 samples before linearizing for nits.
+// Convert full-range RGB48 signal values before linearizing for nits.
 // The converter retains the input matrix. RGB sources fall back to their gamut.
 std::array<int, 3> to_yuv(const AVFrame& frame, int r, int g, int b) {
   int kr = 2126, kb = 722;  // BT.709
 
-  if (frame.color_trc == AVCOL_TRC_SMPTE2084 || frame.color_trc == AVCOL_TRC_ARIB_STD_B67) {
+  const bool use_primaries = frame.colorspace == AVCOL_SPC_RGB || frame.colorspace == AVCOL_SPC_UNSPECIFIED;
+
+  if (frame.colorspace == AVCOL_SPC_BT2020_NCL || (use_primaries && frame.color_primaries == AVCOL_PRI_BT2020)) {
     kr = 2627;
     kb = 593;  // BT.2020 non-constant luminance
-  } else if (frame.colorspace == AVCOL_SPC_SMPTE170M || frame.colorspace == AVCOL_SPC_BT470BG || ((frame.colorspace == AVCOL_SPC_RGB || frame.colorspace == AVCOL_SPC_UNSPECIFIED) && hdr_color::is_bt601_primaries(frame.color_primaries))) {
+  } else if (frame.colorspace == AVCOL_SPC_SMPTE170M || frame.colorspace == AVCOL_SPC_BT470BG || (use_primaries && hdr_color::is_bt601_primaries(frame.color_primaries))) {
     kr = 2990;
     kb = 1140;  // BT.601
   }

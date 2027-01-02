@@ -86,6 +86,14 @@ void test_matrices() {
   input.set(12345, 34567, 54321);
   expect_yuv("YUV(29901,45748,20863)");
 
+  input.frame.color_trc = AVCOL_TRC_BT709;
+  expect_yuv("YUV(29901,45748,20863)");
+
+  input.frame.color_trc = AVCOL_TRC_BT2020_10;
+  input.frame.colorspace = AVCOL_SPC_BT2020_NCL;
+  expect_yuv("YUV(29901,45748,20863)");
+
+  input.frame.colorspace = AVCOL_SPC_RGB;
   input.frame.color_trc = AVCOL_TRC_SMPTE170M;
   input.frame.color_primaries = AVCOL_PRI_SMPTE170M;
   expect_yuv("YUV(30175,46395,20051)");

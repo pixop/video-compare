@@ -25,10 +25,16 @@ std::string transfer(const AVFrame& frame) {
       return "gamma22";
     case AVCOL_TRC_GAMMA28:
       return "gamma28";
+    case AVCOL_TRC_BT2020_10:
+      return "bt2020-10";
+    case AVCOL_TRC_BT2020_12:
+      return "bt2020-12";
+    case AVCOL_TRC_LINEAR:
+      return "linear";
     case AVCOL_TRC_UNSPECIFIED:
       // The ordinary SDR pipeline can supply untagged comparison pixels.
       // Never use this default to guess a transfer for wide gamut material.
-      return frame.color_primaries == AVCOL_PRI_BT2020 ? "unknown" : "bt709";
+      return frame.color_primaries == AVCOL_PRI_BT2020 || frame.color_primaries == AVCOL_PRI_SMPTE432 ? "unknown" : "bt709";
     default:
       return "unknown";
   }

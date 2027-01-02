@@ -182,9 +182,13 @@ PqLuminanceCompareResult compare_rgb48_crops(const AVFrame& left, const AVFrame&
     return result;
   }
 
-  if (!hdr_metadata::is_native_comparison_transfer(left.color_trc) || !hdr_metadata::is_native_comparison_transfer(right.color_trc)) {
-    result.error = "native HDR metrics require BT.601/BT.709 SDR, sRGB, PQ, or HLG";
-    return result;
+  for (const auto* frame : {&left, &right}) {
+    if (!hdr_metadata::is_native_comparison_transfer(frame->color_trc)) {
+      const std::string side = frame == &left ? "Left" : "Right";
+      result.error = side + ": unsupported transfer for HDR metrics" + hdr_metadata::describe_color_tags(*frame);
+
+      return result;
+    }
   }
 
   // Build each side using its own transfer before comparing in the shared PQ(Y) domain.

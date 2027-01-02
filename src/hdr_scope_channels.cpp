@@ -80,9 +80,15 @@ void visit_row(const AVFrame& frame, const float* lut, hdr_color::ReferenceLevel
   if (!lut) {
     // Match playback for SDR primaries, and F2's derived PQ signal for Y′CbCr.
     for (int x = first; x < end; ++x, p += 3) {
-      const auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(p[0], p[1], p[2], frame.color_trc, levels, frame.color_primaries);
+      auto nits = hdr_color::hdr_rgb48_pixel_to_display_linear_nits(p[0], p[1], p[2], frame.color_trc, levels, frame.color_primaries);
 
       if (rgb) {
+        // P3 red can put blue below zero in BT.2020. Plot it at the floor,
+        // keeping negative peak values reserved for columns without samples.
+        for (auto& channel : nits) {
+          channel = std::max(0.0F, channel);
+        }
+
         visit(x, nits, nullptr);
       } else {
         visit(x, yuv(hdr_color::linear_bt2020_nits_to_pq_rgb48(nits).data()), nullptr);

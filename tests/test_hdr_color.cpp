@@ -21,7 +21,20 @@ int fail(const std::string& msg) {
 int test_input_gain() {
   using namespace hdr_color;
 
-  for (const auto trc : {AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67, AVCOL_TRC_BT709, AVCOL_TRC_SMPTE170M, AVCOL_TRC_GAMMA28, AVCOL_TRC_IEC61966_2_1}) {
+  const AVColorTransferCharacteristic transfers[] = {
+      AVCOL_TRC_SMPTE2084,
+      AVCOL_TRC_ARIB_STD_B67,
+      AVCOL_TRC_BT709,
+      AVCOL_TRC_SMPTE170M,
+      AVCOL_TRC_GAMMA22,
+      AVCOL_TRC_GAMMA28,
+      AVCOL_TRC_IEC61966_2_1,
+      AVCOL_TRC_BT2020_10,
+      AVCOL_TRC_BT2020_12,
+      AVCOL_TRC_LINEAR,
+  };
+
+  for (const auto trc : transfers) {
     for (const float gain : {0.5F, 1.0F, 2.03F}) {
       const auto table = make_rgb48_gain_lut(trc, gain);
       if (table->front() != 0 || (gain > 1.0F && table->back() != 65535) || !std::is_sorted(table->begin(), table->end())) {
@@ -36,12 +49,15 @@ int test_input_gain() {
 
       // Check the final display light, including the shared HLG OOTF on non-neutral pixels.
       const auto sdr_primaries = trc == AVCOL_TRC_SMPTE170M ? AVCOL_PRI_SMPTE170M : AVCOL_PRI_BT709;
-      const auto primaries = is_sdr_comparison_transfer(trc) ? sdr_primaries : AVCOL_PRI_BT2020;
+      const bool bt2020 = trc == AVCOL_TRC_BT2020_10 || trc == AVCOL_TRC_BT2020_12;
+      const auto primaries = is_sdr_comparison_transfer(trc) && !bt2020 ? sdr_primaries : AVCOL_PRI_BT2020;
 
       const auto decode = [&](uint16_t r, uint16_t g, uint16_t b) { return hdr_rgb48_pixel_to_display_linear_nits(r, g, b, trc, {203.0F}, primaries); };
 
-      const auto before = decode(42500, 30000, 16000);
-      const auto after = decode((*table)[42500], (*table)[30000], (*table)[16000]);
+      // Leave headroom for 2.03x even with a linear transfer.
+      const uint16_t red = trc == AVCOL_TRC_LINEAR ? 32000 : 42500;
+      const auto before = decode(red, 30000, 16000);
+      const auto after = decode((*table)[red], (*table)[30000], (*table)[16000]);
 
       for (size_t c = 0; c < before.size(); ++c) {
         const float expected = before[c] * gain;
@@ -60,6 +76,72 @@ int test_input_gain() {
   const auto srgb = make_rgb48_gain_lut(AVCOL_TRC_IEC61966_2_1, 2.0F);
   if ((*srgb)[1000] != 2000) {
     return fail("sRGB input gain in the linear toe");
+  }
+
+  return EXIT_SUCCESS;
+}
+
+int test_sdr_color() {
+  using namespace hdr_color;
+
+  // Independent reference values for RGB48 (32768, 12000, 3000), using
+  // D65 RGB -> XYZ -> BT.2020 with the H.273 primary chromaticities.
+  const struct {
+    AVColorTransferCharacteristic transfer;
+    AVColorPrimaries primaries;
+    std::array<float, 3> nits;
+  } probes[] = {
+      {AVCOL_TRC_BT2020_10, AVCOL_PRI_BT2020, {18.947151F, 1.700196F, 0.061032F}},
+      {AVCOL_TRC_BT2020_12, AVCOL_PRI_BT2020, {18.947151F, 1.700196F, 0.061032F}},
+      {AVCOL_TRC_BT709, AVCOL_PRI_BT2020, {18.947151F, 1.700196F, 0.061032F}},
+      {AVCOL_TRC_GAMMA22, AVCOL_PRI_BT709, {14.446216F, 3.700626F, 0.668173F}},
+      {AVCOL_TRC_IEC61966_2_1, AVCOL_PRI_SMPTE432, {16.710360F, 3.628439F, 0.374345F}},
+      {AVCOL_TRC_LINEAR, AVCOL_PRI_SMPTE432, {41.546468F, 19.589071F, 4.764456F}},
+  };
+
+  for (const auto& probe : probes) {
+    if (!is_sdr_comparison_transfer(probe.transfer) || std::string(native_hdr_transfer_label(probe.transfer)) == "?") {
+      return fail("missing SDR transfer or scope label " + std::to_string(probe.transfer));
+    }
+
+    for (const float white : {100.0F, 203.0F}) {
+      const auto nits = hdr_rgb48_pixel_to_display_linear_nits(32768, 12000, 3000, probe.transfer, {white}, probe.primaries);
+
+      for (size_t i = 0; i < 3; ++i) {
+        if (!near(nits[i], probe.nits[i] * white / 100, 0.0002F)) {
+          return fail("wrong SDR linear RGB for transfer " + std::to_string(probe.transfer) + ", primaries " + std::to_string(probe.primaries));
+        }
+      }
+    }
+  }
+
+  for (const auto trc : {AVCOL_TRC_BT2020_10, AVCOL_TRC_BT2020_12}) {
+    if (sdr_linearization_lut(trc) != sdr_linearization_lut(AVCOL_TRC_BT709)) {
+      return fail("BT.2020 SDR should share BT.1886 linearization");
+    }
+  }
+
+  const auto* linear = sdr_linearization_lut(AVCOL_TRC_LINEAR);
+  const auto* gamma22 = sdr_linearization_lut(AVCOL_TRC_GAMMA22);
+
+  for (int i = 0; i <= 65535; ++i) {
+    const double v = i / 65535.0;
+
+    if (!near(linear[i], v, 1e-7F) || !near(gamma22[i], std::pow(v, 2.2), 3e-7F)) {
+      return fail("linear or gamma 2.2 ramp at code " + std::to_string(i));
+    }
+  }
+
+  // P3 red lies slightly outside BT.2020. Keep signed channels until output.
+  const auto p3 = hdr_rgb48_full_range_pixel_to_scrgb_linear(65535, 0, 0, AVCOL_TRC_IEC61966_2_1, 100, {}, AVCOL_PRI_SMPTE432);
+  const auto wide = hdr_rgb48_full_range_pixel_to_scrgb_linear(65535, 0, 0, AVCOL_TRC_BT709, 100, {}, AVCOL_PRI_BT2020);
+
+  if (!near(p3[0], 1.224940F, 0.00001F) || !near(p3[1], -0.042057F, 0.00001F) || !near(p3[2], -0.019638F, 0.00001F)) {
+    return fail("P3 red must reach signed scRGB");
+  }
+
+  if (!near(wide[0], 1.660496F, 0.00001F) || !near(wide[1], -0.124547F, 0.00001F) || !near(wide[2], -0.018154F, 0.00001F)) {
+    return fail("BT.2020 SDR red must reach signed scRGB");
   }
 
   return EXIT_SUCCESS;
@@ -492,9 +574,9 @@ int test_sdr_upload_lut() {
 
   SdrUploadLut cache;
 
-  for (const auto primaries : {AVCOL_PRI_SMPTE170M, AVCOL_PRI_BT470BG}) {
+  for (const auto primaries : {AVCOL_PRI_SMPTE170M, AVCOL_PRI_BT470BG, AVCOL_PRI_BT2020, AVCOL_PRI_SMPTE432}) {
     if (cache.select(AVCOL_TRC_BT709, primaries, 80.0F, 100.0F)) {
-      return fail("BT.601 must keep the matrix conversion");
+      return fail("non-BT.709 primaries must keep the matrix conversion");
     }
   }
 
@@ -531,7 +613,7 @@ int test_sdr_upload_lut() {
       return fail("BT.709 and SMPTE170M must reuse the shared BT.1886 table");
     }
 
-    for (const auto transfer : {AVCOL_TRC_BT709, AVCOL_TRC_IEC61966_2_1, AVCOL_TRC_GAMMA28, AVCOL_TRC_SMPTE170M}) {
+    for (const auto transfer : {AVCOL_TRC_BT709, AVCOL_TRC_IEC61966_2_1, AVCOL_TRC_GAMMA28, AVCOL_TRC_SMPTE170M, AVCOL_TRC_GAMMA22, AVCOL_TRC_LINEAR}) {
       const auto* table = cache.select(transfer, AVCOL_PRI_BT709, white, sdr_white);
       if (!table || table != cache.select(transfer, AVCOL_PRI_BT709, white, sdr_white)) {
         return fail("SDR upload table must be present and cached");
@@ -567,6 +649,7 @@ int main() {
     const char* name;
     int (*fn)();
   } cases[] = {
+      {"sdr_color", test_sdr_color},
       {"input_gain", test_input_gain},
       {"pq_reference", test_pq_reference_luminance},
       {"half_truncation", test_half_truncation},

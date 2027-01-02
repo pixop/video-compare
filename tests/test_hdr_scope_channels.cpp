@@ -108,6 +108,35 @@ void test_rgb() {
   check(wave.stats[1].peak_rows[0] == kPeakAboveRange && wave.stats[1].peak_rows[100] == kNoPeak, "muted waveform keeps only over-range markers");
 }
 
+void test_wide_sdr() {
+  auto job = fixture(100, 8, Mode::Rgb);
+  auto& p3 = *job.left.frame;
+  p3.color_primaries = AVCOL_PRI_SMPTE432;
+  p3.color_trc = AVCOL_TRC_IEC61966_2_1;
+  p3.colorspace = AVCOL_SPC_RGB;
+
+  job.right.frame->color_trc = AVCOL_TRC_BT2020_12;
+  job.levels.right.sdr_white_nits = 203;
+
+  NativeHdrScopeCompleted result;
+  compute_native_hdr_scope_job(job, result);
+
+  // Saturated P3 red has a negative BT.2020 blue component. The RGB plots
+  // have a zero floor, and a column at the floor still contains a sample.
+  const auto& hist = result.histogram.histograms;
+  check_spike(hist[0].left, bin_index_for_display_nits(75.3833F), 800);
+  check_spike(hist[1].left, bin_index_for_display_nits(4.57438F), 800);
+  check_spike(hist[2].left, 0, 800);
+  check(result.waveform.stats[0].peak_rows[200] == 256, "P3 red has a blue trace at zero");
+  check_spike(hist[2].right, bin_index_for_display_nits(203), 800);
+
+  job.options.color_modes = {Mode::Luminance, Mode::Yuv, Mode::Luminance};
+  compute_native_hdr_scope_job(job, result);
+
+  check(std::abs(result.waveform.stats[0].peak_nits - 22.89745F) < 0.001F, "P3 luminance uses signed BT.2020 channels");
+  check(std::abs(result.waveform.stats[1].peak_nits - 203 * 0.0593F) < 0.001F, "BT.2020 SDR blue luminance");
+}
+
 void test_hlg_peak() {
   auto job = fixture(100, 8, Mode::Luminance);
   job.right.frame->color_trc = AVCOL_TRC_ARIB_STD_B67;
@@ -503,6 +532,7 @@ int main(int argc, char** argv) {
 
   try {
     test_rgb();
+    test_wide_sdr();
     test_hlg_peak();
     test_signal();
     test_pq_grid();
